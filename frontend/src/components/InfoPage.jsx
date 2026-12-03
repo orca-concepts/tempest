@@ -39,6 +39,17 @@ const UsingOrcaContent = ({ onImageClick, navigate }) => {
         so scrolling through a goal question shows how it has been pursued. Each answer links its paper and 
         states the finding.
       </p>
+      <div style={{ marginBottom: '28px' }}>
+        <img
+          src="/images/using-orca/question-graph-growth.gif"
+          alt="Animated illustration: closed soil carbon research questions are grouped under goal questions, then restructured as the literature grows, with new intermediate and higher-level goal questions added."
+          loading="lazy"
+          style={{ ...usingOrcaStyles.heroImage, cursor: 'default', maxWidth: '640px', margin: '0 auto' }}
+        />
+      </div>
+      <p style={usingOrcaStyles.intro}>
+        Interacting with the live development of these goal-derived question categories while exploring research papers could help researchers by strengthening their concept of ‘research question’ into a more complex, configurable, and extensible tool for reasoning about their field.
+      </p>
       {showImage('goal-page.png', 'A goal question page with answered and open child questions')}
 
       <div style={usingOrcaStyles.sectionTitle}>Curated communities with researcher feedback</div>

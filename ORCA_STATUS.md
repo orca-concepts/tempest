@@ -1,6 +1,6 @@
 # ORCA — Project Status & Technical Reference
 
-**Last Updated:** November 8, 2026 (privacy/legal fixes: fuller data export, owner roster owner-only, admin restore for legal removals; legal docs redlined)
+**Last Updated:** December 5, 2026 (Question Extraction Tool page added; closed question extraction framework published as a separate repo, `orca-concepts/question-extraction`)
 
 This file is the canonical technical reference for Orca. It describes the system **as it is now**. Completed-phase narratives, commit lists, and the design history of removed features live in `ORCA_HISTORY.md`. `CLAUDE.md` holds the conventions loaded into every Claude Code session. `ORCA_TESTS.md` is the testing checklist.
 
@@ -26,6 +26,7 @@ What is live:
 - **Restructuring curated graphs (Phase 73).** In Edit mode owners tick cards (root list or question page) and use an action bar to **Group under a new question** (inserts a goal question above the selection at the same level), **Move into…** (an existing sibling), or **Ungroup** a question (its children move up; it is soft-deleted). These are true moves: answers and feedback stay attached. Every action shows a dry-run preview first. Supports the recommended journal method: collect leaf questions from recent publications, then build upward.
 - **Nest under sibling (open communities only since Phase 73).** Copy selected sibling questions' subtrees (with their links) under another sibling.
 - **Auth.** ORCID-first registration plus email/password; Resend for transactional email.
+- **Question Extraction Tool page (December 5, 2026).** A static page at `/question-extraction`, opened from a "Question Extraction Tool" header tab placed after "What is Orca?" (shown in outreach mode too). Four paragraphs describing the framework and a link to github.com/orca-concepts/question-extraction. No comments section. See "Closed Question Extraction Framework" below.
 - **Moderation and legal.** Community flagging (10 flags hides an edge), admin legal removal with `legal_hold`, DMCA strikes, and copyright infringement / counter-notice forms.
 
 What is next: no phase is scheduled. Candidates: production deploy of Phases 72–73 (run `npm run migrate` on Railway; outreach mode OFF), Crossref auto-fill for DOIs, and the header-crowding fix.
@@ -70,7 +71,7 @@ Backend code for some of these remains intact and must not be "fixed up" into us
 ## Operational Modes
 
 ### Outreach Mode (Phase 59a)
-A Vite build-time flag, `VITE_OUTREACH_MODE` in `frontend/.env` (`"true"` to enable; default `false`, documented in `frontend/.env.example`). When ON, `AppShell.jsx` hides the Legal nav and login/signup section and replaces the sidebar and main content with `<OutreachLanding />`. The info pages (`/using-orca`, `/thoroughly-conscious-ignorance`) and direct legal-page URLs stay reachable. Flipping it requires a redeploy (a new Railway build), not a restart.
+A Vite build-time flag, `VITE_OUTREACH_MODE` in `frontend/.env` (`"true"` to enable; default `false`, documented in `frontend/.env.example`). When ON, `AppShell.jsx` hides the Legal nav and login/signup section and replaces the sidebar and main content with `<OutreachLanding />`. The info pages (`/using-orca`, `/thoroughly-conscious-ignorance`), the Question Extraction Tool page (`/question-extraction`, its header tab included) and direct legal-page URLs stay reachable. Flipping it requires a redeploy (a new Railway build), not a restart.
 
 **Phase 72 note:** journals will post community share links on their sites. Outreach mode must be OFF in production for those links to work.
 
@@ -277,7 +278,7 @@ All external-service utilities share one contract: **never throw**; return a res
 ## Frontend Component Map
 
 ### Routing
-`App.jsx` routes `/profile/:userId`, `/orcid/callback`, `/reset-password`, `/email-verification`; `/login` and `/register` redirect to `/`; everything else goes to `AppShell`. AppShell handles info slugs (`thoroughly-conscious-ignorance`, `using-orca`), legal slugs, and deep links `/c/:slug` (Phase 72a), `/concept/:id?path=`, `/link/:id`, `/tunnel/:id` (dead), `/situation/:id` (redirects to `/`). The active community is held in AppShell state and remembered in `localStorage` (`orca_active_community`, a slug). `/c/:slug` resolves the slug, selects the community through the same path as choosing it in Communities, opens its root page, and replaces the URL with `/`; an unknown slug shows the unavailable-link toast. Works for guests.
+`App.jsx` routes `/profile/:userId`, `/orcid/callback`, `/reset-password`, `/email-verification`; `/login` and `/register` redirect to `/`; everything else goes to `AppShell`. AppShell handles info slugs (`thoroughly-conscious-ignorance`, `using-orca`), legal slugs, the static `/contact` and `/question-extraction` pages (flags `isContactPage`, `isQuestionExtractionPage`; the "Use Orca" tab is active only when none of these apply), and deep links `/c/:slug` (Phase 72a), `/concept/:id?path=`, `/link/:id`, `/tunnel/:id` (dead), `/situation/:id` (redirects to `/`). The active community is held in AppShell state and remembered in `localStorage` (`orca_active_community`, a slug). `/c/:slug` resolves the slug, selects the community through the same path as choosing it in Communities, opens its root page, and replaces the URL with `/`; an unknown slug shows the unavailable-link toast. Works for guests.
 
 ### Pages (`frontend/src/pages/`)
 - **Root.jsx** — root questions of the active community; shows a "No community selected" nudge and hides search/create when none is active.
@@ -306,6 +307,7 @@ All external-service utilities share one contract: **never throw**; return a res
 - **SearchField.jsx** (add/search, community-scoped; search-only in curated communities), **AddConceptModal.jsx**, **Breadcrumb.jsx**, **DiffModal.jsx**, **SwapModal.jsx**, **VoteSetBar.jsx**, **HiddenConceptsView.jsx**.
 - **LoginModal.jsx** (ORCID-first registration, password login, forgot password), **OrcidBadge.jsx**, **OrcidCallback.jsx**, **ProfilePage.jsx**, **DeleteAccountFlow.jsx**, **ProtectedRoute.jsx**, **SidebarDndContext.jsx**.
 - **InfoPage.jsx** — generic info page with comments (used for both info slugs). **OutreachLanding.jsx**.
+- **ContactPage.jsx** — static contact page. **QuestionExtractionPage.jsx** (December 2026) — static page modeled on ContactPage (same inline styles): the framework blurb and the GitHub link (new tab, `noopener noreferrer`). Copy lives in the component.
 - **LegalPage.jsx**, **TermsPage.jsx**, **PrivacyPage.jsx**, **CopyrightPage.jsx**, **CopyrightPolicyPage.jsx**, **InfringementNoticePage.jsx**, **CounterNoticePage.jsx**, **AdminLegalRemovalsPanel.jsx**.
 - **Dead code:** `ComboListView.jsx`, `ComboTabContent.jsx`, `TunnelView.jsx`.
 
@@ -405,6 +407,23 @@ All external-service utilities share one contract: **never throw**; return a res
 
 ---
 
+## Closed Question Extraction Framework (separate repository)
+
+A companion project, published December 5, 2026, that uses AI to extract the closed (leaf) questions a paper answers and group them under open (goal) questions, with authors and editors confirming. It supplies the bottom-up journal method that Phase 73 restructuring supports: collect leaf questions from a lookback period, then group upward.
+
+- **Repo:** github.com/orca-concepts/question-extraction (public). Local path `C:\Users\17wil\orca\question-extraction`. It has its own `CLAUDE.md`; nothing in it is part of the Orca app.
+- **Licence:** MIT for code and prompts; CC BY 4.0 for `SPEC.md` and the evaluation set. Deliberately not AGPL, so journals and publishers can adopt it.
+- **Source of truth:** `SPEC.md` in that repo. A Claude Doc draft of the spec exists but `SPEC.md` is canonical; edit `SPEC.md` only on explicit instruction, and bump `prompt_version` whenever a prompt changes.
+- **Version:** 0.2.0. Stage 1 prompt v0.1, stage 2 prompt v0.2.
+- **Pipeline:** stage 1 (one paper → closed questions, each with answer, answer type, evidence anchor, optional suggested open questions, confidence, review status) → author/editor review → stage 2 (many stage 1 records → merged closed questions keeping each paper's answer, plus proposed open questions) → editor review. Stage 2 skips rejected questions; merged closed questions carry their own confidence and review status.
+- **Core rules:** a question qualifies only if the paper presents its own evidence; seven answer types (`direct`, `partial`, `null`, `method`, `replication`, `dispute`, `theoretical`); the divergence test (split a paper's questions only when they would sit under different open questions); writing rules (self-contained, scoped, one question, neutral, no answer in the question); open questions never a conjunction of their children (same rule as Orca).
+- **Contents:** `SPEC.md`; `schema/stage1.schema.json`, `schema/stage2.schema.json`; paste-ready `prompts/stage1.md`, `prompts/stage2.md`; the `qx` Node CLI (`extract`, `group`, `validate`, `--dry-run`; no AI SDKs, built-in fetch; Ajv 2020 for validation); an Agent Skill in `skill/closed-question-extraction/`; a fictional example paper and records; `evaluation/README.md`; a GitHub issue template for question corrections. 46 tests (`npm test`), none of which call a real API.
+- **CLI settings (environment variables):** `QX_PROVIDER` (`anthropic` or `openai`), `QX_MODEL`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` (any OpenAI-compatible service or a local model), optional `QX_MAX_TOKENS` (default 16000 for Anthropic). Invalid model output is retried once with the validation errors, then written as `<name>.invalid.json`.
+- **Decisions:** the prototype was published before any evaluation set exists; the evaluation set grows from corrections submitted after publication (authors' corrections weigh most). No restriction on what it is run on; users handle their own confidentiality obligations. The prototype runs on any paper and will be tuned first for the field of the first journal that pilots it.
+- **Not built yet:** an Orca import (stage records → a curated community), example outputs from real open-access papers (needs an API key), a scoring script, PDF input.
+
+---
+
 ## Forward Roadmap
 
 ### Phase 72 — Curated communities (complete; full spec in `PHASE_72_CURATED_COMMUNITIES.md`)
@@ -433,6 +452,7 @@ Purpose: the recommended journal method is bottom-up — collect leaf questions 
 
 ### Other
 - Phase 63b: `robots.txt` + `sitemap.xml` (unscheduled).
+- Question extraction framework: import stage 1/2 records into a curated community; publish example outputs on open-access papers; journal pilot running both stages on a lookback period.
 - Welcome banner / verification reminder for unverified users.
 - Revised legal documents (Copyright Policy review for pre-Phase-58 references, user-removal pathway).
 - Public data API; federated / connected community graphs (the long arc: connecting journal "islands").

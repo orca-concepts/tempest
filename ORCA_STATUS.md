@@ -54,7 +54,7 @@ Backend code for some of these remains intact and must not be "fixed up" into us
 - **Transactional email:** Resend, from `noreply@orcaconcepts.org`.
 - **Hosting:** Railway (backend + Postgres), Cloudflare (DNS + registrar).
 - **Styling:** Inline styles only. CSS lists `EB Garamond, Georgia, serif`; Georgia is the intentionally rendered brand font — do not "fix" EB Garamond loading.
-- **License / repo:** AGPL-3.0-only, github.com/orca-concepts/orca (public). Local path `C:\Users\17wil\orca\orca-public`; the developer uses Windows Command Prompt.
+- **License / repo:** AGPL-3.0-only, github.com/orca-concepts/tempest (public). Local path `C:\Users\17wil\orca\orca-public`; the developer uses Windows Command Prompt.
 
 ---
 

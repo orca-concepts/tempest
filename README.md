@@ -50,8 +50,8 @@ Live at [orcaconcepts.org](https://orcaconcepts.org) (launching soon).
 Clone the repository:
 
 ```bash
-git clone https://github.com/orca-concepts/orca.git
-cd orca
+git clone https://github.com/orca-concepts/tempest.git
+cd tempest
 ```
 
 Install backend and frontend dependencies:

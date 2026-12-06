@@ -16,6 +16,7 @@ import ComboListView from '../components/ComboListView';
 import ComboTabContent from '../components/ComboTabContent';
 import LegalPage from '../components/LegalPage';
 import ContactPage from '../components/ContactPage';
+import QuestionExtractionPage from '../components/QuestionExtractionPage';
 import TermsPage from '../components/TermsPage';
 import PrivacyPage from '../components/PrivacyPage';
 import CopyrightPolicyPage from '../components/CopyrightPolicyPage';
@@ -53,6 +54,7 @@ const AppShell = () => {
   const infoSlug = INFO_SLUGS.find(s => location.pathname === `/${s}`);
   const isLegalPage = LEGAL_SLUGS.some(s => location.pathname === `/${s}`);
   const isContactPage = location.pathname === '/contact';
+  const isQuestionExtractionPage = location.pathname === '/question-extraction';
 
   // Graph tabs (new Phase 5c — persistent navigation panes)
   const [graphTabs, setGraphTabs] = useState([]);
@@ -1596,9 +1598,10 @@ const AppShell = () => {
         <div style={styles.headerContent}>
           <div style={styles.titleRow}>
             <h1 style={styles.title} onClick={() => navigate('/')} role="button" tabIndex={0}>orca</h1>
-            <button style={{ ...styles.navLink, ...(!infoSlug && !isLegalPage && !isContactPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/')}>Use Orca</button>
+            <button style={{ ...styles.navLink, ...(!infoSlug && !isLegalPage && !isContactPage && !isQuestionExtractionPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/')}>Use Orca</button>
             <button style={{ ...styles.navLink, ...(infoSlug === 'thoroughly-conscious-ignorance' ? styles.navLinkActive : {}) }} onClick={() => navigate('/thoroughly-conscious-ignorance')}>Thoroughly Conscious Ignorance</button>
             <button style={{ ...styles.navLink, ...(infoSlug === 'using-orca' ? styles.navLinkActive : {}) }} onClick={() => navigate('/using-orca')}>What is Orca?</button>
+            <button style={{ ...styles.navLink, ...(isQuestionExtractionPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/question-extraction')}>Question Extraction Tool</button>
             {!isOutreachMode && <button style={{ ...styles.navLink, ...(isLegalPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/legal')}>Legal/Copyright Info</button>}
             <button style={{ ...styles.navLink, ...(isContactPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/contact')}>Contact Me</button>
           </div>
@@ -1659,11 +1662,12 @@ const AppShell = () => {
 
       {/* Phase 30g: Info pages replace normal layout */}
       {/* Legal pages also replace normal layout */}
-      {infoSlug || isLegalPage || isContactPage ? (
+      {infoSlug || isLegalPage || isContactPage || isQuestionExtractionPage ? (
         <div style={styles.mainLayout}>
           <div style={styles.contentArea}>
             {infoSlug && <InfoPage slug={infoSlug} onRequestLogin={handleRequestLogin} />}
             {location.pathname === '/contact' && <ContactPage />}
+            {location.pathname === '/question-extraction' && <QuestionExtractionPage />}
             {location.pathname === '/legal' && <LegalPage />}
             {location.pathname === '/terms' && <TermsPage />}
             {location.pathname === '/privacy' && <PrivacyPage />}

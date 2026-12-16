@@ -1,6 +1,6 @@
 # ORCA — Project Status & Technical Reference
 
-**Last Updated:** December 5, 2026 (Question Extraction Tool page added; closed question extraction framework published as a separate repo, `orca-concepts/question-extraction`)
+**Last Updated:** December 16, 2026 (question-extraction framework rebuilt as a graph builder, SPEC v0.7; local preview import script `backend/scripts/import-qx.js`; Windows Smart App Control note; extractor-related app changes planned)
 
 This file is the canonical technical reference for Orca. It describes the system **as it is now**. Completed-phase narratives, commit lists, and the design history of removed features live in `ORCA_HISTORY.md`. `CLAUDE.md` holds the conventions loaded into every Claude Code session. `ORCA_TESTS.md` is the testing checklist.
 
@@ -29,7 +29,7 @@ What is live:
 - **Question Extraction Tool page (December 5, 2026).** A static page at `/question-extraction`, opened from a "Question Extraction Tool" header tab placed after "What is Orca?" (shown in outreach mode too). Four paragraphs describing the framework and a link to github.com/orca-concepts/question-extraction. No comments section. See "Closed Question Extraction Framework" below.
 - **Moderation and legal.** Community flagging (10 flags hides an edge), admin legal removal with `legal_hold`, DMCA strikes, and copyright infringement / counter-notice forms.
 
-What is next: no phase is scheduled. Candidates: production deploy of Phases 72–73 (run `npm run migrate` on Railway; outreach mode OFF), Crossref auto-fill for DOIs, and the header-crowding fix.
+What is next: the extractor's first full run (mechanistic interpretability, see "Closed Question Extraction Framework"), then one app phase grouping the extractor-related changes (see "Forward Roadmap > Other"): community-configured tags, an import feature, "papers" counts on cards, and "sub-questions" wording. Other candidates: production deploy of Phases 72–73 (run `npm run migrate` on Railway; outreach mode OFF), Crossref auto-fill for DOIs, and the header-crowding fix.
 
 ### Retired / dead code — do NOT surface as live or propose using
 Backend code for some of these remains intact and must not be "fixed up" into use:
@@ -272,6 +272,7 @@ All external-service utilities share one contract: **never throw**; return a res
 - **`utils/inOrcaLinks.js`** — in-orca URL grammar. The same regex is inlined in `frontend/src/components/LinkifiedText.jsx`; keep them identical.
 - **`utils/userRateLimiter.js`**, **`utils/pgRateLimitStore.js`** — per-user and global rate limiting.
 - **Scripts:** `backend/scripts/test-email.js <address>`, `backend/scripts/manual-verify-email.js <user-id>`.
+- **`backend/scripts/import-qx.js`** (December 16, 2026) — local preview import of a question-extraction `graph.json` as a curated community: `node scripts/import-qx.js <graph.json> --community "<name>" --owner <username> [--dry-run] [--replace]`, run from `backend/`. Refuses to run unless the database host is localhost/127.0.0.1 and `NODE_ENV` is not production. One transaction: community (mode `curated`, owner row, app slug rules), one concept per distinct question (case-insensitive reuse), one edge per placement (`graph_path` root-to-parent inclusive), each closed question's answers as `concept_links` (url = paper link, title, `published_on`, comment = answer text, `added_by` = owner). Questions over 255 characters and over-long titles are shortened at a word boundary with "…" and listed. `--dry-run` rolls back; `--replace` hard-deletes an existing community of that name first (local only). Currently imports every active node, gaps included; the planned import feature replaces it (see "Forward Roadmap > Other").
 
 ---
 
@@ -381,6 +382,7 @@ All external-service utilities share one contract: **never throw**; return a res
 - **Privacy surfaces follow features.** Every new user-authored table must be added to the data export, to account-deletion behavior (CASCADE vs SET NULL, documented), and to the Privacy Policy. Every new third-party call (e.g. Google Safe Browsing) needs a Privacy Policy entry. Check what public endpoints return, not just what the UI shows.
 - **Prefer in-place rewrites that keep ids.** Phase 73 moved subtrees by rewriting paths on existing edge rows rather than copying, so every id-keyed attachment (answers, feedback) followed automatically. Copying (nest-under-sibling) would have needed a remap for each.
 - **Dry runs make previews trustworthy.** Running the real transaction and rolling it back means the preview and the action can never disagree.
+- **Windows Smart App Control blocks PostgreSQL's `pg_trgm.dll`** (December 16, 2026). Symptom: `could not load library ".../PostgreSQL/18/lib/pg_trgm.dll": An Application Control policy has blocked this file` on any concept insert (the `idx_concepts_name_trgm` index) or trigram search from a new connection. A running backend can mask it, because pooled connections loaded the DLL earlier; it appears after a restart or in a script. Smart App Control can switch itself from Evaluation to On without asking. Fixed on the dev machine by turning Smart App Control off (Windows Security > App & browser control); the alternative is PostgreSQL in WSL. Production (Railway, Linux) is unaffected. Anyone self-hosting Orca on Windows will hit the same thing.
 
 ---
 
@@ -409,18 +411,24 @@ All external-service utilities share one contract: **never throw**; return a res
 
 ## Closed Question Extraction Framework (separate repository)
 
-A companion project, published December 5, 2026, that uses AI to extract the closed (leaf) questions a paper answers and group them under open (goal) questions, with authors and editors confirming. It supplies the bottom-up journal method that Phase 73 restructuring supports: collect leaf questions from a lookback period, then group upward.
+A companion project, first published December 5, 2026 and rebuilt in December as a graph builder. Given a corpus of papers and a seed review, it extracts the closed questions each paper answers, checks the answers against the text, and builds a graph of open (goal) questions over them in publication order, with every structural decision checked by a separate AI review. It supplies the bottom-up journal method that Phase 73 restructuring supports.
 
-- **Repo:** github.com/orca-concepts/question-extraction (public). Local path `C:\Users\17wil\orca\question-extraction`. It has its own `CLAUDE.md`; nothing in it is part of the Orca app.
-- **Licence:** MIT for code and prompts; CC BY 4.0 for `SPEC.md` and the evaluation set. Deliberately not AGPL, so journals and publishers can adopt it.
-- **Source of truth:** `SPEC.md` in that repo. A Claude Doc draft of the spec exists but `SPEC.md` is canonical; edit `SPEC.md` only on explicit instruction, and bump `prompt_version` whenever a prompt changes.
-- **Version:** 0.2.0. Stage 1 prompt v0.1, stage 2 prompt v0.2.
-- **Pipeline:** stage 1 (one paper → closed questions, each with answer, answer type, evidence anchor, optional suggested open questions, confidence, review status) → author/editor review → stage 2 (many stage 1 records → merged closed questions keeping each paper's answer, plus proposed open questions) → editor review. Stage 2 skips rejected questions; merged closed questions carry their own confidence and review status.
-- **Core rules:** a question qualifies only if the paper presents its own evidence; seven answer types (`direct`, `partial`, `null`, `method`, `replication`, `dispute`, `theoretical`); the divergence test (split a paper's questions only when they would sit under different open questions); writing rules (self-contained, scoped, one question, neutral, no answer in the question); open questions never a conjunction of their children (same rule as Orca).
-- **Contents:** `SPEC.md`; `schema/stage1.schema.json`, `schema/stage2.schema.json`; paste-ready `prompts/stage1.md`, `prompts/stage2.md`; the `qx` Node CLI (`extract`, `group`, `validate`, `--dry-run`; no AI SDKs, built-in fetch; Ajv 2020 for validation); an Agent Skill in `skill/closed-question-extraction/`; a fictional example paper and records; `evaluation/README.md`; a GitHub issue template for question corrections. 46 tests (`npm test`), none of which call a real API.
-- **CLI settings (environment variables):** `QX_PROVIDER` (`anthropic` or `openai`), `QX_MODEL`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` (any OpenAI-compatible service or a local model), optional `QX_MAX_TOKENS` (default 16000 for Anthropic). Invalid model output is retried once with the validation errors, then written as `<name>.invalid.json`.
-- **Decisions:** the prototype was published before any evaluation set exists; the evaluation set grows from corrections submitted after publication (authors' corrections weigh most). No restriction on what it is run on; users handle their own confidentiality obligations. The prototype runs on any paper and will be tuned first for the field of the first journal that pilots it.
-- **Not built yet:** an Orca import (stage records → a curated community), example outputs from real open-access papers (needs an API key), a scoring script, PDF input.
+- **Repo:** github.com/orca-concepts/question-extraction (public). Local path `C:\Users\17wil\orca\question-extraction`. It has its own `CLAUDE.md`; nothing in it is part of the Orca app. Claude Code never commits there or edits `SPEC.md`.
+- **Licence:** MIT for code and prompts; CC BY 4.0 for `SPEC.md` and the evaluation set. Copyright holder Orca Concepts LLC. Deliberately not AGPL, so journals and publishers can adopt it.
+- **Source of truth:** `SPEC.md`, **version 0.7** (December 16, 2026). Implementation plan and per-phase build notes: `docs/GRAPH_MODE_BUILD.md` (Phases A to I). Every prompt carries a `prompt_version`, bumped on any change; `extract-run` re-extracts papers whose stage 1 record predates the current prompt.
+- **Pipeline** (`node src/cli.js <step> <run>`; each step resumable; a run lives in `runs/<name>/` with `config.json`): `corpus search` (arXiv or OpenAlex) → `corpus screen` → `corpus fetch` (arXiv HTML, then PDF, then abstract) → `extract-run` (per paper: closed questions with answers and evidence anchors, exactly one central question, the paper's stated motivation, and its stated open questions by kind) → `verify` (each answer checked against the text; corrected or removed, originals kept) → `seed` (top goals and their ideals from the seed review) → `notes` (goal notes: ideal, provisional aspects and routes, thread, disputes, dependencies, surprises) → `place` (chronological; notes refreshed every N papers) → `source` (searches for missing papers; they then go through screen to place again) → `restructure` → `gaps` → `roots` → `report`. Also `corpus redate` (fixes OpenAlex year-only dates from the arXiv id month), `paper-summary` (plain-text summary of one paper's questions for emails), and `cost`.
+- **Core rules (SPEC v0.7):**
+  - Goals are categories: a question sits under a goal because it is part of achieving it (part-of, not kind-of), recorded as a one-sentence `relation`. Children are provisional aspects (sides of a goal) and alternatives (routes), never claimed complete.
+  - Breadth test: a goal must be an aim beyond one paper, never named after one paper's method, model or testbed; restructure may not create a goal from one paper's questions.
+  - Divergence and granularity: a paper is split only when its parts serve different goals; a method's ablations, design choices and repeats on other models belong to one question.
+  - Writing rules: questions at most 250 characters (Orca stores 255); answers at most two sentences and about 40 words, with no abbreviations the paper coined.
+  - Stated open questions: `explicit`, `future_work` and `dependency` are reviewed and placed (usually beside their paper's own questions); `vague`, `implementation` and `scope_extension` ("does our method scale") are recorded but never placed.
+  - Prediction and surprise (after Lisa Feldman Barrett's concept cascade): each goal note is an expectation; each new closed question is checked against it (expected, new route, new aspect, conflict); surprise flows to parent goals and directs where restructuring looks. It reads what papers ask, not yet what they found; SPEC "Future direction" records the aim of results reshaping the graph once graphs are in use.
+  - AI-written gaps are a finishing touch: only under goals with at least three answered questions from at least two papers, at most one per goal, each typed and grounded on real nodes.
+- **Models:** Claude Sonnet 5.5 for screening, extraction, placement and notes; Claude Haiku 5.5 for answer checking; Claude Opus 5.5 for self-review and gaps. Settings in Command Prompt only, never in files: `QX_PROVIDER=anthropic`, `QX_MODEL`, `ANTHROPIC_API_KEY`, `OPENALEX_API_KEY` (OpenAlex requires a key since February 2026). Each run tracks cost in `usage.jsonl` and stops at `max_cost_usd`.
+- **First run: `mechinterp-decomposition`.** Mechanistic interpretability, seeded by section 2.1.2 ("Neural network decomposition") of "Open Problems in Mechanistic Interpretability" (Sharkey et al., arXiv:2501.16496); papers from 2025 to 2026 (plus some late-2024 preprints formally published in 2025). OpenAlex search: 4,760 candidates, 561 in scope. Several small pilots (up to 13 papers) shaped v0.4 to v0.7 (about $28 spent, including screening). Full run pending as of December 16, 2026, with a $250 cap. The `runs/` folder is not yet committed; `runs/*/cache/` (paper text) is gitignored and never redistributed.
+- **Seeing a graph in Orca:** `backend/scripts/import-qx.js` (see "Backend Utilities") loads a run's `graph.json` locally. Planned for the import feature: include the papers' questions, the goals above them, the review's goals and the papers' own stated open questions (the shape suggested by the review and the papers); include AI-written gaps only once tags can label them as AI-written.
+- **Tests:** 262 (`npm test`), none calling a real API.
 
 ---
 
@@ -452,7 +460,13 @@ Purpose: the recommended journal method is bottom-up — collect leaf questions 
 
 ### Other
 - Phase 63b: `robots.txt` + `sitemap.xml` (unscheduled).
-- Question extraction framework: import stage 1/2 records into a curated community; publish example outputs on open-access papers; journal pilot running both stages on a lookback period.
+- **Extractor-related app changes (one phase, planned December 16, 2026; spec not yet written):**
+  - Community-configured tags: owners define tag groups (for example answer type, central question, stated vs AI-written gap, gap type) for questions (per edge) and links, with filtering and sorting. Open decisions: who applies tags in open communities; whether owners may delete a tag group in use.
+  - Import of extractor output into a curated community: a documented import format owned by this repo (plus `qx export orca` in the extractor), dry-run preview, and recurring updates keyed on stable node ids, with owners' edits winning and conflicts listed. Never re-seed a run after its first import (ids reset).
+  - Curated cards show "papers" instead of "answers": the number of distinct papers on the question and all its descendants (path-scoped), as a navigation aid.
+  - "children" becomes "sub-questions" throughout the interface.
+  - Later: a "submit your paper here" suggestion kind, possibly running the extractor on the submitted paper to propose its placement.
+- Question extraction framework: the full mechanistic interpretability run, then an email to the authors of its papers asking for feedback; publish example outputs.
 - Welcome banner / verification reminder for unverified users.
 - Revised legal documents (Copyright Policy review for pre-Phase-58 references, user-removal pathway).
 - Public data API; federated / connected community graphs (the long arc: connecting journal "islands").

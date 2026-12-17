@@ -2566,4 +2566,14 @@ const conceptsController = {
   },
 };
 
+// Phase 74c: the import controller reuses the Phase 73 in-place path-rewrite
+// machinery (so an import "move" keeps edge ids and rewrites graph_tabs just like
+// an owner move does). Exposed as a sibling export rather than inlining a second
+// copy of the rewrite logic.
+conceptsController._restructure = {
+  applyPathRewrite,
+  anyLegalHoldInSet,
+  RESTRUCTURE_EDGE_CAP,
+};
+
 module.exports = conceptsController;

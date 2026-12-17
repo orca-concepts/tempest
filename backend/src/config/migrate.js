@@ -489,6 +489,56 @@ const createTables = async () => {
       CREATE INDEX IF NOT EXISTS idx_link_tags_value ON link_tags(value_id);
     `);
 
+    // ── Phase 74c: importing extractor output into a curated community ──
+    // One import_source per (community, external source key). Re-imports of the
+    // same source reconcile against import_map (keyed on the source's stable ids)
+    // so questions/answers update in place instead of duplicating.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS import_sources (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        source_key VARCHAR(255) NOT NULL,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (community_id, source_key)
+      );
+    `);
+
+    // One row per real (non-dry-run) import. counts is the JSON summary.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS import_runs (
+        id SERIAL PRIMARY KEY,
+        source_id INTEGER NOT NULL REFERENCES import_sources(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        file_sha256 CHAR(64),
+        counts JSONB,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // The mapping from an external id (within a source) to the Orca row it created,
+    // plus the "as last imported" snapshot used to tell source changes from
+    // owner edits in Orca. kind is one of question/answer/tag_group/tag_value.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS import_map (
+        source_id INTEGER NOT NULL REFERENCES import_sources(id) ON DELETE CASCADE,
+        kind VARCHAR(16) NOT NULL,
+        external_id VARCHAR(512) NOT NULL,
+        edge_id INTEGER REFERENCES edges(id) ON DELETE SET NULL,
+        link_id INTEGER REFERENCES concept_links(id) ON DELETE SET NULL,
+        tag_group_id INTEGER REFERENCES tag_groups(id) ON DELETE SET NULL,
+        tag_value_id INTEGER REFERENCES tag_values(id) ON DELETE SET NULL,
+        imported_text TEXT,
+        imported_parent VARCHAR(512),
+        imported_hash CHAR(64),
+        last_run_id INTEGER REFERENCES import_runs(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (source_id, kind, external_id),
+        CONSTRAINT import_map_kind_check CHECK (kind IN ('question', 'answer', 'tag_group', 'tag_value'))
+      );
+    `);
+
     // Votes table (saves)
     await client.query(`
       CREATE TABLE IF NOT EXISTS votes (

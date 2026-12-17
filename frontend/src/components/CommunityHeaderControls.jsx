@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { communitiesAPI, feedbackAPI } from '../services/api';
 import OrcidBadge from './OrcidBadge';
 import TagSettingsOverlay from './TagSettingsOverlay';
+import ImportOverlay from './ImportOverlay';
 
 // Phase 72a: community header controls — a Share button (copies the /c/:slug
 // share URL) for everyone, and an owners panel (add/remove owners) for owners.
@@ -10,10 +11,11 @@ import TagSettingsOverlay from './TagSettingsOverlay';
 const CommunityHeaderControls = ({
   communityId, communitySlug, isOwner, onCommunitiesChanged,
   communityMode = 'open', onOpenInbox, inboxRefreshKey = 0,
-  onTagsChanged,
+  onTagsChanged, onImported,
 }) => {
   const [shareCopied, setShareCopied] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [inboxOpenCount, setInboxOpenCount] = useState(0);
 
   // Phase 72e-2: the Inbox badge (curated owners only). Re-reads when the inbox
@@ -166,11 +168,23 @@ const CommunityHeaderControls = ({
           Tags
         </button>
       )}
+      {communityMode === 'curated' && isOwner && (
+        <button style={styles.button} onClick={() => setImportOpen(true)} title="Import questions from an orca-import file">
+          Import
+        </button>
+      )}
       {tagsOpen && (
         <TagSettingsOverlay
           communityId={communityId}
           onClose={() => setTagsOpen(false)}
           onChanged={onTagsChanged}
+        />
+      )}
+      {importOpen && (
+        <ImportOverlay
+          communityId={communityId}
+          onClose={() => setImportOpen(false)}
+          onImported={onImported}
         />
       )}
       {isOwner && (

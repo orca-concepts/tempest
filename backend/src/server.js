@@ -45,6 +45,17 @@ app.use(cors({
   },
   credentials: true,
 }));
+// Phase 74c: the community-import route carries a whole orca-import/1 file, so it
+// needs a larger body limit (15 MB) than the rest of the API. express.json sets
+// req._body once it parses, so running this matching parser BEFORE the default one
+// means the import path gets 15 MB and every other route keeps the default limit.
+const importJsonParser = express.json({ limit: '15mb' });
+app.use((req, res, next) => {
+  if (req.method === 'POST' && /^\/api\/communities\/\d+\/import\/?$/.test(req.path)) {
+    return importJsonParser(req, res, next);
+  }
+  return next();
+});
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

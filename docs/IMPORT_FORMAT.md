@@ -1,0 +1,177 @@
+# Orca import format — `orca-import/1`
+
+This document defines the file an external tool produces to populate a **curated**
+Orca community. The Question Extraction Framework's `qx export orca` command writes
+it, but any exporter can target it. The format is owned by the Orca repository; this
+file is the source of truth.
+
+Phase 74c. December 17, 2026.
+
+## At a glance
+
+- A single **JSON** file, **UTF-8**, at most **15 MB**.
+- It describes three things: **questions** (a tree), **answers** (papers attached to
+  questions), and **tag groups** (optional, with values).
+- Every item carries a **stable id** (`id` for questions and answers, `key` for tag
+  groups and values). Ids are strings, unique within their kind, and must stay the
+  same across exports of the same source so that re-imports update the right rows
+  instead of duplicating them.
+- Imports go only into curated communities, through the community's **Import** button
+  (owners only). Re-importing a newer file updates what changed and never removes
+  anything on its own (see "Re-imports" below).
+
+## Top-level shape
+
+```json
+{
+  "format": "orca-import/1",
+  "source": {
+    "key": "question-extraction:mechinterp-decomposition",
+    "name": "question-extraction",
+    "version": "0.7",
+    "generated_on": "2026-12-18"
+  },
+  "tag_groups": [
+    {
+      "key": "kind",
+      "name": "Kind",
+      "applies_to": "question",
+      "multi": false,
+      "show_on_cards": true,
+      "values": [
+        { "key": "answered", "label": "Answered question" },
+        { "key": "ai_gap", "label": "AI-written open question" }
+      ]
+    }
+  ],
+  "questions": [
+    { "id": "o1", "text": "How can a neural network be decomposed into interpretable parts?", "parent": null, "tags": { "kind": ["goal"] } },
+    { "id": "c7", "text": "Do sparse autoencoders recover ground-truth features?", "parent": "o4", "tags": { "kind": ["answered"] } }
+  ],
+  "answers": [
+    {
+      "id": "c7:arxiv-2409.14507",
+      "question": "c7",
+      "url": "https://arxiv.org/abs/2409.14507",
+      "title": "A is for Absorption: Studying Feature Splitting and Absorption in SAEs",
+      "published_on": "2024-09-01",
+      "comment": "Yes — but feature absorption degrades recovery as dictionary size grows.",
+      "tags": { "answer_type": ["direct"] }
+    }
+  ]
+}
+```
+
+## Fields
+
+### `format` (required)
+Must be exactly `"orca-import/1"`. Any other value stops the import.
+
+### `source` (required)
+- `key` (required, string, ≤255 chars): identifies this source across imports. The
+  importer keys all of its bookkeeping on `(community, source.key)`, so the same
+  export pipeline must always use the same `key`. Changing it makes the next import
+  look like a brand-new source (everything created again).
+- `name`, `version`, `generated_on` (optional): recorded for display only. Dates are
+  `YYYY-MM-DD`.
+
+### `questions` (required, array)
+Each question:
+- `id` (required, string, non-empty, unique among questions): the stable id.
+- `text` (required, string, 1–255 characters): the question wording. A question over
+  255 characters is a validation error — shorten it in the exporter (the extractor
+  caps questions at 250 and shortens at a word boundary with "…").
+- `parent` (required, `null` or a question `id`): the question's single parent.
+  `null` makes it a root. The parent id must be another question in the same file.
+  **One parent per question in this format version.** A source that places one
+  question under several parents exports its *first* parent here and lists the rest in
+  `warnings` (see below); Orca stores the one placement.
+- `tags` (optional, object): a map of **tag group key → array of tag value keys**.
+  Every group key and value key must be declared in `tag_groups`. Values must respect
+  the group's `multi` flag (a single-value group takes at most one value) and
+  `applies_to` (a question can only carry groups whose `applies_to` is `question` or
+  `both`).
+
+The questions form a tree: parents must be acyclic. A question that is its own
+ancestor through the `parent` chain is a validation error.
+
+### `answers` (required, array; may be empty)
+Each answer is a paper attached to one question. It becomes a curated **answer**
+(`concept_links` row) on that question's edge.
+- `id` (required, string, non-empty, unique among answers): the stable id. A natural
+  choice is `"<question id>:<paper id>"`.
+- `question` (required, string): the `id` of the question it answers. Must be a
+  question in the same file.
+- `url` (required, string): `http://` or `https://`, ≤2048 characters.
+- `title` (required, string, 1–255 characters).
+- `published_on` (required, string, `YYYY-MM-DD`): a real calendar date, at most one
+  year in the future.
+- `comment` (optional, string): the answer text (for the extractor, the checked
+  answer to the closed question).
+- `publisher` (optional, string, ≤200 characters): the publication venue ("Published
+  in"). Orca shows it before the date when present; it is left blank when omitted.
+- `tags` (optional, object): same shape as question `tags`, but only groups whose
+  `applies_to` is `answer` or `both` may be used.
+
+### `tag_groups` (optional, array)
+Owners can create tag groups by hand in Orca; this section lets an exporter ship them.
+Each group:
+- `key` (required, string, unique among groups): the stable key the importer maps on.
+- `name` (required, string, ≤60 characters): the display name. On re-import an
+  owner-edited name is kept — the group is matched by `key`, not `name`.
+- `applies_to` (required): `"question"`, `"answer"`, or `"both"`.
+- `multi` (optional, boolean, default `false`): whether a question/answer may carry
+  more than one value from this group.
+- `show_on_cards` (optional, boolean, default `true`): whether chips show on cards.
+- `values` (required, array): each `{ "key": <stable key>, "label": <display label ≤60 chars> }`.
+  Value `key`s are unique within their group.
+
+Limits match the in-app tag limits: at most **20 groups per community** and **30
+values per group**. Exceeding them stops the import.
+
+### `warnings` (optional, array of strings)
+Free-text notes from the exporter (for example, "question c7 also placed under o2;
+only the first parent was exported"). They are shown to the owner in the import
+preview and are never acted on.
+
+## Validation rules (checked before any change)
+
+The whole file is validated first. If anything below fails, the import makes **no
+changes** and returns `400 invalid_import` with a list of the offending items (each
+with its id, text, and the reason):
+
+1. `format` is exactly `orca-import/1`.
+2. `source.key` is a non-empty string (≤255 chars).
+3. Question `id`s are present, non-empty, and unique; answer `id`s likewise; tag group
+   `key`s unique; value `key`s unique within a group.
+4. Every question `text` is 1–255 characters; every answer has a valid `url`, a
+   `title` of 1–255 characters, and a valid `published_on`.
+5. Every `parent` is `null` or references a question in the file (no missing parents).
+6. The question tree has no cycles.
+7. Every tag reference in `questions[].tags` / `answers[].tags` names a group and value
+   declared in `tag_groups`, respects `applies_to`, and respects `multi`.
+
+## Re-imports (how the importer treats each item)
+
+Imports are compared against what the previous import of the same `source.key` left
+behind (the `import_map` bookkeeping). Per item:
+
+- **New** (never imported before): created. A question reuses an existing
+  same-text concept in the community (case-insensitive) and gets a new edge under its
+  parent's edge; an answer becomes a new `concept_links` row (`added_by` = the
+  importer). Answer URLs are checked by Google Safe Browsing; an unsafe URL is skipped
+  and listed.
+- **Changed in the source, untouched in Orca since the last import**: applied. A text
+  change renames the question; a parent change moves it; an answer change edits the
+  link; tag changes are set.
+- **Changed in Orca since the last import** (an owner renamed, moved, edited, or
+  deleted it): **skipped and listed as a conflict.** Owner edits always win; a question
+  an owner deleted is never re-added.
+- **No longer in the source**: **listed, and kept** unless the owner ticks it for
+  removal in the preview. Removal soft-deletes the question (and its subtree) or hard-
+  deletes the answer.
+
+Tag groups and values are created by `key` when missing; existing ones keep their
+owner-edited names. The preview is produced by a **dry run** that performs the whole
+import in a transaction and rolls it back, so the preview and the real import can never
+disagree.

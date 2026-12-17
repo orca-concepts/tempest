@@ -708,4 +708,75 @@ then cleaned up.
 
 ---
 
+## Phase 74c — Importing extractor output (orca-import/1) into a curated community
+
+Scripted API coverage was run with throwaway curated + open communities and
+owner/reader users on a separate-port backend (PORT 5050), 34 checks all passing,
+then cleaned up (`backend/phase74c-test.js`; fixtures written to and removed from
+`backend/tmp-74c-fixtures/`). No Safe Browsing key is configured locally, so
+`checkUrls()` fails open and the unsafe-URL skip path is exercised by the code
+branch, not a live rejection. Re-run with the backend on PORT 5050:
+`PORT=5050 node src/server.js` then `node phase74c-test.js`.
+
+### 74c-1 — Format document
+- [ ] `docs/IMPORT_FORMAT.md` describes `orca-import/1` exactly: top-level `format`,
+  `source` (`key` across imports), `questions` (stable `id`, `text` ≤255, one
+  `parent`), `answers` (`url`/`title`/`published_on` required, `comment`/`publisher`
+  optional), `tag_groups`/`tag_values` keyed by `key`, the limits, the validation
+  rules, the re-import behaviour, and the spec's example
+
+### 74c-2 — Schema
+- [ ] `npm run migrate` runs twice cleanly
+- [ ] `\d import_sources` — `community_id` (FK communities CASCADE), `source_key`
+  VARCHAR(255), `created_by` (FK users SET NULL); UNIQUE `(community_id, source_key)`
+- [ ] `\d import_runs` — `source_id` (FK import_sources CASCADE), `user_id` (SET NULL),
+  `file_sha256`, `counts` JSONB
+- [ ] `\d import_map` — PK `(source_id, kind, external_id)`; `kind` CHECK
+  (question/answer/tag_group/tag_value); `edge_id`/`link_id`/`tag_group_id`/
+  `tag_value_id` (all FK SET NULL); `imported_text`, `imported_parent`,
+  `imported_hash`, `last_run_id`
+
+### 74c-3 — API (`POST /api/communities/:id/import`, curated owners only)
+- [ ] 15 MB JSON body limit applies to this route only (a matching parser runs before
+  the default 100 KB `express.json`); every other route keeps the default
+- [ ] Rate-limited (`importLimiter`)
+- [ ] Permissions: owner → 200; reader → 403 `curated_owner_only`; guest → 401; open
+  community → 403 `curated_only`; owner of a different community → 403
+  `curated_owner_only`
+- [ ] Invalid files return 400 `invalid_import` with a list and change nothing: wrong
+  `format`, duplicate id, missing parent, cycle, over-long text (>255), answer missing
+  `published_on` (and invalid url/title/date, unknown tag references)
+- [ ] First import into an empty curated community creates the questions (reusing a
+  same-text concept), new edges under the parent's mapped edge with the correct
+  `graph_path`, answers as `concept_links` with `published_on` and `added_by` = the
+  importer, and tags on edges/links; the dry run beforehand reports the same counts
+  and leaves no rows
+- [ ] Re-import of a changed file: a renamed question and a moved question untouched in
+  Orca are applied (rename via the concept rename, move via the Phase 73 path rewrite);
+  a question the owner renamed in Orca is skipped and listed as a conflict (keeps the
+  owner name); a question the owner deleted is a conflict and never re-added; an item
+  missing from the new file is listed under `notInSource` and kept, then soft-deleted
+  only when its id is in `removeIds`; dry-run and real counts agree
+- [ ] Safe Browsing runs in one batch over new/changed answer URLs; unsafe URLs are
+  skipped and listed in `unsafeUrls` (with no key locally the check fails open)
+- [ ] `dryRun: true` performs everything in the transaction and rolls back; a real run
+  commits and writes an `import_runs` row; the response is
+  `{ counts: { newQuestions, newAnswers, renamed, moved, answersChanged, tagsChanged,
+  conflicts, notInSource, unsafeUrls }, lists: { conflicts, notInSource, unsafeUrls,
+  warnings }, lastImport }`
+
+### 74c-4 — Interface
+- [ ] An "Import" button in `CommunityHeaderControls` (curated owners) opens
+  `ImportOverlay`
+- [ ] Choosing a `.json` file reads it in the browser, parses it, and runs the dry run
+  automatically; invalid JSON and `invalid_import` lists are shown without changing
+  anything
+- [ ] The preview shows the counts and the lists (conflicts, unsafe URLs, notes), each
+  list collapsing after 20 items with "Show all"
+- [ ] "No longer in the source" items have checkboxes (none ticked by default); Confirm
+  runs the real import with the ticked ids and shows the result counts
+- [ ] The overlay shows the last import's date and counts (no usernames)
+- [ ] All controls are `<button>`s / native checkboxes; inline styles with explicit
+  `fontFamily`; no colored buttons, emoji, or italics; `npm run build` passes
+
 **END OF TESTING CHECKLIST**

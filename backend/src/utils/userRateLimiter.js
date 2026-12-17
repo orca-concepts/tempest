@@ -38,4 +38,8 @@ module.exports = {
   // Phase 74b: tag writes (curated owners only). Owners apply many tags in a
   // session, so the budget is generous; it only guards against runaway loops.
   tagWriteLimiter: perUserHourly(300, 'tag'),
+
+  // Phase 74c: community imports (curated owners only). Each call can be a large
+  // file; a tight budget (dry runs plus the occasional real run) is plenty.
+  importLimiter: perUserHourly(30, 'import'),
 };

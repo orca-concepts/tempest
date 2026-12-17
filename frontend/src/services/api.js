@@ -167,6 +167,11 @@ export const communitiesAPI = {
 
   removeOwner: (communityId, userId) =>
     api.post(`/communities/${communityId}/owners/remove`, { userId }),
+
+  // Phase 74c: import an orca-import/1 file (curated owners only). dryRun previews;
+  // removeIds carries the external ids the owner ticked for removal on Confirm.
+  importGraph: (communityId, { file, dryRun, removeIds }) =>
+    api.post(`/communities/${communityId}/import`, { file, dryRun: !!dryRun, removeIds: removeIds || [] }),
 };
 
 // Phase 74b: tags (curated communities only)

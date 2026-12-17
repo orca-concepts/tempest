@@ -90,6 +90,9 @@ const Root = ({
   });
   const clearTagFilterSort = () => { setTagFilter(new Map()); setTagSort(null); };
   const handleTagsChanged = () => { loadTagGroups(); loadRootConcepts({ silent: true }); };
+  // Phase 74c: after an import, reload roots and tag groups (an import can create
+  // roots, answers and tags).
+  const handleImported = () => { loadTagGroups(); loadRootConcepts(); };
 
   // Phase 16c: Hidden root concepts state
   const [hiddenCount, setHiddenCount] = useState(0);
@@ -414,6 +417,7 @@ const Root = ({
                   onOpenInbox={onOpenInbox}
                   inboxRefreshKey={inboxRefreshKey}
                   onTagsChanged={handleTagsChanged}
+                  onImported={handleImported}
                 />
               )}
             </div>

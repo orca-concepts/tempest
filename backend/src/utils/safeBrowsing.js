@@ -63,4 +63,62 @@ async function checkUrl(url) {
   }
 }
 
-module.exports = { checkUrl };
+/**
+ * Check many URLs in one API round-trip (chunked). Used by the importer, which
+ * validates every new/changed answer URL at once. Fail-open like checkUrl: any
+ * error (network, timeout, missing key) yields an empty unsafe set.
+ * @param {string[]} urls
+ * @returns {Promise<Map<string, string[]>>} map of unsafe url → threat types
+ *          (only unsafe URLs appear; a safe URL is simply absent).
+ */
+async function checkUrls(urls) {
+  const unsafe = new Map();
+  const unique = [...new Set((urls || []).filter((u) => typeof u === 'string' && u))];
+  if (unique.length === 0 || !API_KEY) {
+    return unsafe;
+  }
+
+  // Safe Browsing accepts up to 500 threat entries per request.
+  const CHUNK = 500;
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const chunk = unique.slice(i, i + CHUNK);
+    const body = JSON.stringify({
+      client: { clientId: 'orca-concepts', clientVersion: '1.0.0' },
+      threatInfo: {
+        threatTypes: ['MALWARE', 'SOCIAL_ENGINEERING', 'UNWANTED_SOFTWARE', 'POTENTIALLY_HARMFUL_APPLICATION'],
+        platformTypes: ['ANY_PLATFORM'],
+        threatEntryTypes: ['URL'],
+        threatEntries: chunk.map((url) => ({ url })),
+      },
+    });
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(
+        `https://safebrowsing.googleapis.com/v4/threatMatches:find?key=${API_KEY}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: controller.signal }
+      );
+      clearTimeout(timeout);
+      if (!response.ok) {
+        console.warn(`[safeBrowsing] batch API returned ${response.status}`);
+        continue; // fail open for this chunk
+      }
+      const data = await response.json();
+      for (const m of (data.matches || [])) {
+        const u = m.threat && m.threat.url;
+        if (!u) continue;
+        const list = unsafe.get(u) || [];
+        if (!list.includes(m.threatType)) list.push(m.threatType);
+        unsafe.set(u, list);
+      }
+    } catch (err) {
+      clearTimeout(timeout);
+      console.warn(`[safeBrowsing] batch check failed: ${err.message}`);
+      // fail open for this chunk
+    }
+  }
+  return unsafe;
+}
+
+module.exports = { checkUrl, checkUrls };

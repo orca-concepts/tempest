@@ -1,8 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const communitiesController = require('../controllers/communitiesController');
+const importController = require('../controllers/importController');
 const authenticateToken = require('../middleware/auth');
 const { optionalAuth } = require('../middleware/auth');
+const { importLimiter } = require('../utils/userRateLimiter');
 
 // GET routes use optionalAuth — guests can browse read-only.
 // POST requires login.
@@ -12,6 +14,10 @@ router.get('/', optionalAuth, communitiesController.listCommunities);
 router.post('/:id/rename', authenticateToken, communitiesController.renameCommunity);
 router.post('/:id/owners/add', authenticateToken, communitiesController.addOwner);
 router.post('/:id/owners/remove', authenticateToken, communitiesController.removeOwner);
+// Phase 74c: import an orca-import/1 file into a curated community (owners only).
+// The 15 MB body limit for this route is applied in server.js, before the default
+// 100 KB JSON parser.
+router.post('/:id/import', authenticateToken, importLimiter, importController.importGraph);
 router.get('/:slug', optionalAuth, communitiesController.getCommunityBySlug);
 router.post('/', authenticateToken, communitiesController.createCommunity);
 

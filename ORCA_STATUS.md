@@ -1,6 +1,6 @@
 # ORCA — Project Status & Technical Reference
 
-**Last Updated:** December 16, 2026 (question-extraction framework rebuilt as a graph builder, SPEC v0.7; local preview import script `backend/scripts/import-qx.js`; Windows Smart App Control note; extractor-related app changes planned)
+**Last Updated:** December 16, 2026 (question-extraction framework rebuilt as a graph builder, SPEC v0.7; local preview import script `backend/scripts/import-qx.js`; Windows Smart App Control note; extractor-related app changes planned; two new Using Orca GIFs)
 
 This file is the canonical technical reference for Orca. It describes the system **as it is now**. Completed-phase narratives, commit lists, and the design history of removed features live in `ORCA_HISTORY.md`. `CLAUDE.md` holds the conventions loaded into every Claude Code session. `ORCA_TESTS.md` is the testing checklist.
 
@@ -27,6 +27,7 @@ What is live:
 - **Nest under sibling (open communities only since Phase 73).** Copy selected sibling questions' subtrees (with their links) under another sibling.
 - **Auth.** ORCID-first registration plus email/password; Resend for transactional email.
 - **Question Extraction Tool page (December 5, 2026).** A static page at `/question-extraction`, opened from a "Question Extraction Tool" header tab placed after "What is Orca?" (shown in outreach mode too). Four paragraphs describing the framework and a link to github.com/orca-concepts/question-extraction. No comments section. See "Closed Question Extraction Framework" below.
+- **"Using Orca" illustrations (December 2026).** The "what is orca?" page's Using Orca section (`InfoPage.jsx`) opens, after its one-paragraph intro, with three titled sections, each a short paragraph and a looping GIF at 640 px: "How a graph grows" (`question-graph-growth.gif`), "How papers fill a goal" (`papers-filling-a-goal.gif`) and "AI restructuring from results (in development)" (`results-reshaping-the-graph.gif`), all in `frontend/public/images/using-orca/`. "Goal questions as categories" (its two paragraphs and the `goal-page.png` screenshot) follows them, before "Curated communities with researcher feedback". They are illustrations with invented soil-carbon questions, not screenshots. The source animation pages are claude.ai artifacts ("How a question graph grows"; "Question graph animations" for the two newer GIFs) and can be re-recorded if the wording changes.
 - **Moderation and legal.** Community flagging (10 flags hides an edge), admin legal removal with `legal_hold`, DMCA strikes, and copyright infringement / counter-notice forms.
 
 What is next: the extractor's first full run (mechanistic interpretability, see "Closed Question Extraction Framework"), then one app phase grouping the extractor-related changes (see "Forward Roadmap > Other"): community-configured tags, an import feature, "papers" counts on cards, and "sub-questions" wording. Other candidates: production deploy of Phases 72–73 (run `npm run migrate` on Railway; outreach mode OFF), Crossref auto-fill for DOIs, and the header-crowding fix.

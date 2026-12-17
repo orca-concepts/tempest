@@ -32,25 +32,56 @@ const UsingOrcaContent = ({ onImageClick, navigate }) => {
         the more concrete questions that pursue it and the linked research that answers them.
       </p>
   
-      <div style={usingOrcaStyles.sectionTitle}>Goal questions as categories</div>
+      <div style={usingOrcaStyles.sectionTitle}>How a graph grows</div>
       <p style={usingOrcaStyles.intro}>
-        Exploring the relationship between members of the same goal category can inspire new ideas.
-        Answered questions are ordered by the publication date of their research, with open questions on top,
-        so scrolling through a goal question shows how it has been pursued. Each answer links its paper and 
-        states the finding.
+        Closed questions from published papers are grouped under the open questions they serve. As research accumulates, an open question's list of sub-questions grows long, so an intermediate question groups some of them and becomes an open question with gaps of its own. The same move at the top gathers open questions under a broader parent, so the graph keeps showing the shape of the field.
       </p>
       <div style={{ marginBottom: '28px' }}>
         <img
           src="/images/using-orca/question-graph-growth.gif"
-          alt="Animated illustration: closed soil carbon research questions are grouped under goal questions, then restructured as the literature grows, with new intermediate and higher-level goal questions added."
+          alt="Animated illustration: closed soil carbon research questions are grouped under open questions, then restructured as the literature grows, with new intermediate and higher-level open questions added."
           loading="lazy"
           style={{ ...usingOrcaStyles.heroImage, cursor: 'default', maxWidth: '640px', margin: '0 auto' }}
         />
       </div>
+
+      <div style={usingOrcaStyles.sectionTitle}>How papers fill an open question</div>
+      <p style={usingOrcaStyles.intro}>
+        Each paper answers the questions it has evidence for, and often raises new ones, which appear as open questions beside its answers. Later papers answer some of those, and a question too broad for one paper becomes an open question of its own. Read in order, an open question's sub-questions show how the field has pursued it.
+      </p>
+      <div style={{ marginBottom: '28px' }}>
+        <img
+          src="/images/using-orca/papers-filling-a-goal.gif"
+          alt="Animated illustration: papers answer questions under a soil carbon open question, raise new open questions beside their answers, and one open question becomes an open question of its own."
+          loading="lazy"
+          style={{ ...usingOrcaStyles.heroImage, cursor: 'default', maxWidth: '640px', margin: '0 auto' }}
+        />
+      </div>
+
+      <div style={usingOrcaStyles.sectionTitle}>AI restructuring from results (in development)</div>
+      <p style={usingOrcaStyles.intro}>
+        In future, an AI model will restructure graphs based on what papers find, not just what they ask. A run of null results could mark a route as weakening, a dispute could become a question of its own, and an unexpected finding could split an open question in two. The AI proposes each change; in a curated community, the owners decide.
+      </p>
+      <div style={{ marginBottom: '28px' }}>
+        <img
+          src="/images/using-orca/results-reshaping-the-graph.gif"
+          alt="Animated illustration: results labeled replicated, disputed, null and unexpected reshape a soil carbon open question, marking a route as weakening, adding a question from a dispute, and splitting the open question in two."
+          loading="lazy"
+          style={{ ...usingOrcaStyles.heroImage, cursor: 'default', maxWidth: '640px', margin: '0 auto' }}
+        />
+      </div>
+
+      <div style={usingOrcaStyles.sectionTitle}>Open questions as categories</div>
+      <p style={usingOrcaStyles.intro}>
+        Exploring the relationship between members of the same open question category can inspire new ideas.
+        Answered questions are ordered by the publication date of their research, with open questions on top,
+        so scrolling through an open question shows how it has been pursued. Each answer links its paper and
+        states the finding.
+      </p>
       <p style={usingOrcaStyles.intro}>
         Interacting with the live development of these goal-derived question categories while exploring research papers could help researchers by strengthening their concept of ‘research question’ into a more complex, configurable, and extensible tool for reasoning about their field.
       </p>
-      {showImage('goal-page.png', 'A goal question page with answered and open child questions')}
+      {showImage('goal-page.png', 'An open question page with answered and open child questions')}
 
       <div style={usingOrcaStyles.sectionTitle}>Curated communities with researcher feedback</div>
       <p style={usingOrcaStyles.intro}>

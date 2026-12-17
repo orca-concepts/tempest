@@ -642,4 +642,37 @@ separate-port backend (PORT 5050), 26 checks all passing, then cleaned up.
 
 ---
 
+## Phase 74a — "Sub-questions" wording and descendant counts
+
+Scripted API coverage was run with throwaway curated + open communities on a
+separate-port backend (PORT 5050), 15 checks all passing, then cleaned up.
+EXPLAIN ANALYZE on the largest local community (118, 103 edges): each new query
+≤ 1.3 ms, plain scans, so no index was added.
+
+### 74a-1 — Wording ("child"/"children" → "sub-question"/"sub-questions")
+- [ ] Cards (`ConceptGrid`): the count reads "N sub-questions" (singular "1 sub-question"), both modes
+- [ ] Graph view rows (`GraphViewOverlay`): "N sub-questions" in both modes
+- [ ] Ungroup confirm (`RestructureBar`): "Moves N sub-question(s) up to this level…"; the ungroup card tooltip reads "Move its sub-questions up to this level and remove this question"
+- [ ] Feedback kind label for `new_child` reads "New sub-question" in the per-card panel (`FeedbackPanel`) and the owner inbox (`FeedbackInboxOverlay`); the stored kind value stays `new_child`
+- [ ] Branch builder (`PageFeedbackPanel`): "+ Add sub-question"
+- [ ] Search (`SearchField`): "Add \"…\" as sub-question"; the result badge reads "sub-question"
+- [ ] Concept page: filter line "Showing X of Y sub-questions…"; empty states "No sub-questions yet.(/ Use the + button… / Add one to get started!)"; new-card placeholder "New sub-question…"; "Add a sub-question" (+ button) and "Add sub-question to \"…\"" (page feedback launcher) tooltips
+- [ ] Vote-set swatch tooltip (`VoteSetBar`): "…voted for the same N sub-questions"
+- [ ] Using Orca page (`InfoPage`): the `goal-page.png` alt text says "sub-questions"
+- [ ] A frontend grep for the standalone words `child`/`children` returns only code identifiers, API routes/fields, React `children` props, comments, and the (out-of-scope) "thoroughly conscious ignorance" essay text
+- [ ] `npm run build` passes
+
+### 74a-2 — Descendant counts (`descendantLinkCount`)
+- [ ] `GET /concepts/root` adds `descendantLinkCount` to each root row; `GET /concepts/:id` to each child; `GET /concepts/graph` to each node — both modes
+- [ ] The count is the number of distinct trimmed URLs of links on the card's own edge and every path-scoped descendant edge (`graph_path` prefix = card's `graph_path || child_id`; root cards `ARRAY[child_id]`)
+- [ ] Visible edges only (`is_hidden = false` and `deleted_at IS NULL`); links under legal hold/removal (`legal_hold`) excluded
+- [ ] A URL that appears on two levels is counted once; a soft-deleted descendant's link is excluded; a hidden edge's link is excluded; a root card counts its whole graph
+- [ ] Computed for all rows of a response in one query (grouped SQL for root/children; one URL query + in-memory bottom-up union for graph); no per-row N+1
+- [ ] Cards show "N sub-questions · M papers" (curated) / "N sub-questions · M links" (open); a zero count shows ("0 papers"/"0 links") only when the card has sub-questions; a leaf card with no descendant links shows nothing
+- [ ] Graph view rows show the same count in the muted count style, both modes
+- [ ] The in-card answer section (curated) and `CardLinksSection` (open) are unchanged (still the card's own answers/links)
+- [ ] Sorting is unchanged (curated recency, open save-count)
+
+---
+
 **END OF TESTING CHECKLIST**

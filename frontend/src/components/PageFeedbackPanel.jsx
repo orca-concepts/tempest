@@ -82,7 +82,7 @@ const NodeEditor = ({ node, path, onChange, onRemove, depth }) => {
         <button type="button" onClick={() => onRemove(path)} style={styles.linkBtnMuted} title="Remove this question">Remove</button>
       </div>
       <div style={styles.nodeActions}>
-        <button type="button" onClick={addChild} style={styles.linkBtn}>+ Add child</button>
+        <button type="button" onClick={addChild} style={styles.linkBtn}>+ Add sub-question</button>
         <button type="button" onClick={toggleAnswer} style={styles.linkBtn}>{node.answer ? 'Remove answer' : '+ Add answer'}</button>
       </div>
       {node.answer && (

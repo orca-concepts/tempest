@@ -217,11 +217,28 @@ const GraphViewOverlay = ({
           >
             {node.name}
           </button>
-          {!curated && node.linkCount > 0 && (
-            <span style={styles.linkCount}>
-              {node.linkCount} link{node.linkCount !== 1 ? 's' : ''}
-            </span>
-          )}
+          {(() => {
+            // Phase 74a: "N sub-questions · M papers/links" in the muted count
+            // style, both modes. Zero count shown only when there are sub-questions;
+            // a leaf with nothing shows nothing.
+            const subQ = Number(node.childCount || 0);
+            const descCount = node.descendantLinkCount != null ? Number(node.descendantLinkCount) : null;
+            const noun = curated ? 'paper' : 'link';
+            const subText = subQ > 0 ? `${subQ} ${subQ === 1 ? 'sub-question' : 'sub-questions'}` : null;
+            let countText = null;
+            if (subQ > 0) {
+              const c = descCount != null ? descCount : 0;
+              countText = `${c} ${c === 1 ? noun : noun + 's'}`;
+            } else if (descCount != null && descCount > 0) {
+              countText = `${descCount} ${descCount === 1 ? noun : noun + 's'}`;
+            }
+            if (!subText && !countText) return null;
+            return (
+              <span style={styles.linkCount}>
+                {subText}{subText && countText ? ' · ' : ''}{countText}
+              </span>
+            );
+          })()}
         </div>
 
         {hasBranch && !isCollapsed && (

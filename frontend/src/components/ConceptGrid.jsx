@@ -283,21 +283,31 @@ const ConceptGrid = ({
                   )}
                 </div>
                 {(() => {
-                  // Phase 72b: curated cards count answers instead of links.
-                  const hasChild = concept.child_count !== undefined;
-                  const metaVal = showAnswers
-                    ? (concept.answers ? concept.answers.length : 0)
-                    : (concept.link_count != null ? concept.link_count : null);
-                  const noun = showAnswers ? 'answer' : 'link';
-                  const hasMeta = metaVal != null;
-                  if (!hasChild && !hasMeta) return null;
+                  // Phase 74a: "N sub-questions · M papers/links". The descendant
+                  // count (distinct URLs across the question and everything beneath
+                  // it) is "papers" in curated communities, "links" in open ones.
+                  // A zero count shows only when the card has sub-questions; a leaf
+                  // with nothing shows nothing.
+                  const subQ = Number(concept.child_count || 0);
+                  const descCount = concept.descendantLinkCount != null
+                    ? Number(concept.descendantLinkCount) : null;
+                  const noun = showAnswers ? 'paper' : 'link';
+                  const subText = subQ > 0
+                    ? `${subQ} ${subQ === 1 ? 'sub-question' : 'sub-questions'}`
+                    : null;
+                  let countText = null;
+                  if (subQ > 0) {
+                    const c = descCount != null ? descCount : 0;
+                    countText = `${c} ${c === 1 ? noun : noun + 's'}`;
+                  } else if (descCount != null && descCount > 0) {
+                    countText = `${descCount} ${descCount === 1 ? noun : noun + 's'}`;
+                  }
+                  if (!subText && !countText) return null;
                   return (
                     <div style={styles.childCount}>
-                      {hasChild &&
-                        `${concept.child_count} ${Number(concept.child_count) === 1 ? 'child' : 'children'}`}
-                      {hasChild && hasMeta && ' · '}
-                      {hasMeta &&
-                        `${metaVal} ${Number(metaVal) === 1 ? noun : noun + 's'}`}
+                      {subText}
+                      {subText && countText && ' · '}
+                      {countText}
                     </div>
                   );
                 })()}
@@ -306,7 +316,7 @@ const ConceptGrid = ({
                   <button
                     type="button"
                     style={styles.ungroupBtn}
-                    title="Move its children up to this level and remove this question"
+                    title="Move its sub-questions up to this level and remove this question"
                     onClick={(e) => { e.stopPropagation(); onUngroup(concept); }}
                   >Ungroup</button>
                 )}
@@ -462,7 +472,7 @@ const ConceptGrid = ({
                 setContextMenu(null);
               }}
             >
-              Compare children…
+              Compare sub-questions…
             </div>
           )}
           {onNestUnderSibling && (

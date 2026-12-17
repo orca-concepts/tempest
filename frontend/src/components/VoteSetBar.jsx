@@ -68,8 +68,8 @@ const VoteSetBar = ({
                   }}
                   onClick={() => onSetClick(set.setIndex)}
                   title={isUserSet
-                    ? `${color.name} — Your vote set · ${set.userCount} users voted for the same ${set.edgeIds.length} children`
-                    : `${color.name} — ${set.userCount} users voted for the same ${set.edgeIds.length} children`}
+                    ? `${color.name} — Your vote set · ${set.userCount} users voted for the same ${set.edgeIds.length} sub-questions`
+                    : `${color.name} — ${set.userCount} users voted for the same ${set.edgeIds.length} sub-questions`}
                 >
                   <span style={styles.swatchCount}>{set.userCount}</span>
                 </button>

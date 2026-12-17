@@ -1005,20 +1005,20 @@ const Concept = ({
 
                 {hasActiveFilters && (
                   <div style={styles.filterInfo}>
-                    Showing {filteredCount} of {children.length} children matching selected patterns
+                    Showing {filteredCount} of {children.length} sub-questions matching selected patterns
                     {tieredView && effectiveIndices.length >= 2 && ' · tiered view'}
                   </div>
                 )}
 
                 {editing && showNewCard && (
                   <div style={styles.newCardWrap}>
-                    <NewQuestionCard onCreate={handleCreateChildInline} onCancel={() => setShowNewCard(false)} placeholder="New child question…" />
+                    <NewQuestionCard onCreate={handleCreateChildInline} onCancel={() => setShowNewCard(false)} placeholder="New sub-question…" />
                   </div>
                 )}
 
                 {children.length === 0 && !(editing && showNewCard) ? (
                   <div style={styles.emptyState}>
-                    <p>{isGuest ? 'No child questions yet.' : (editing ? 'No child questions yet. Use the + button to add one.' : 'No child questions yet. Add one to get started!')}</p>
+                    <p>{isGuest ? 'No sub-questions yet.' : (editing ? 'No sub-questions yet. Use the + button to add one.' : 'No sub-questions yet. Add one to get started!')}</p>
                   </div>
                 ) : tieredSections ? (
                   tieredSections.map((section) => (
@@ -1130,7 +1130,7 @@ const Concept = ({
         <button
           style={styles.addFab}
           onClick={() => setShowNewCard(true)}
-          title="Add a child question"
+          title="Add a sub-question"
         >+</button>
       )}
 
@@ -1153,7 +1153,7 @@ const Concept = ({
         <AddConceptModal
           onClose={() => setShowAddModal(false)}
           onAdd={handleAddConcept}
-          title={`Add Child to "${concept.name}"`}
+          title={`Add sub-question to "${concept.name}"`}
         />
       )}
 

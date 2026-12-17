@@ -14,7 +14,7 @@ const FONT = '"EB Garamond", Georgia, serif';
 const KIND_LABEL = {
   edit_question: 'Reword question',
   edit_answer: 'Answer change',
-  new_child: 'New question / branch',
+  new_child: 'New sub-question',
   general: 'Comment',
 };
 const FILTERS = [

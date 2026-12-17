@@ -81,7 +81,7 @@ const UsingOrcaContent = ({ onImageClick, navigate }) => {
       <p style={usingOrcaStyles.intro}>
         Interacting with the live development of these goal-derived question categories while exploring research papers could help researchers by strengthening their concept of ‘research question’ into a more complex, configurable, and extensible tool for reasoning about their field.
       </p>
-      {showImage('goal-page.png', 'An open question page with answered and open child questions')}
+      {showImage('goal-page.png', 'An open question page with answered and open sub-questions')}
 
       <div style={usingOrcaStyles.sectionTitle}>Curated communities with researcher feedback</div>
       <p style={usingOrcaStyles.intro}>

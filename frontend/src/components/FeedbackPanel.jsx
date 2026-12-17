@@ -18,7 +18,7 @@ const KIND_LABEL = {
   edit_question: 'Suggested rewording',
   edit_answer: 'Suggested answer change',
   general: 'Comment',
-  new_child: 'Suggested new question',
+  new_child: 'New sub-question',
 };
 
 const STATUS_LABEL = { open: 'Open', incorporated: 'Incorporated', declined: 'Declined' };

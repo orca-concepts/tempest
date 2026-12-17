@@ -251,7 +251,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
                 onClick={() => handleAddAsChildClick(trimmedQuery)}
               >
                 <span style={styles.addIcon}>+</span>
-                <span>Add "<strong>{trimmedQuery}</strong>" as child</span>
+                <span>Add "<strong>{trimmedQuery}</strong>" as sub-question</span>
               </div>
             )
           )}
@@ -310,7 +310,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
                       <span style={styles.savedTabBadge}>Voted</span>
                     )}
                     {result.isChild && (
-                      <span style={styles.childBadge}>child</span>
+                      <span style={styles.childBadge}>sub-question</span>
                     )}
                   </div>
                 </div>

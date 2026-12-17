@@ -365,6 +365,30 @@ const conceptsController = {
         }
       }
 
+      // Phase 74a-2: descendantLinkCount per root — distinct trimmed URLs of links
+      // on the root's own edge and every path-scoped descendant edge (visible edges
+      // only; legal-held/legal-removed links excluded). One query for all roots.
+      // A graph_path never crosses communities, so scoping by the child concept's
+      // community is enough; root edges key on child_id, descendants on graph_path[1].
+      if (result.rows.length > 0) {
+        const descLinkRes = await pool.query(
+          `SELECT COALESCE(e.graph_path[1], e.child_id) AS root_concept_id,
+                  COUNT(DISTINCT btrim(cl.url))::int AS cnt
+             FROM edges e
+             JOIN concepts c ON c.id = e.child_id
+             JOIN concept_links cl ON cl.edge_id = e.id AND cl.legal_hold = false
+            WHERE c.community_id = $1
+              AND e.is_hidden = false AND e.deleted_at IS NULL
+            GROUP BY COALESCE(e.graph_path[1], e.child_id)`,
+          [cid]
+        );
+        const descLinkByRoot = new Map();
+        for (const row of descLinkRes.rows) descLinkByRoot.set(row.root_concept_id, row.cnt);
+        for (const root of result.rows) {
+          root.descendantLinkCount = descLinkByRoot.get(root.id) || 0;
+        }
+      }
+
       const userCountResult = await pool.query('SELECT COUNT(*) as total_users FROM users');
       const totalUsers = parseInt(userCountResult.rows[0].total_users);
 
@@ -615,6 +639,33 @@ const conceptsController = {
         const topLinkByEdge = await loadTopLinkByEdge(childEdgeIds, req.user ? req.user.userId : -1);
         for (const child of childrenResult.rows) {
           child.topLink = topLinkByEdge.get(child.edge_id) || null;
+        }
+      }
+
+      // Phase 74a-2: descendantLinkCount per direct child — distinct trimmed URLs
+      // of links on the child's own edge and every path-scoped descendant edge
+      // (visible edges only; legal-held/legal-removed links excluded). One query,
+      // scoped to this concept's subtree (graph_path prefix, AD #137). A descendant
+      // is keyed to the direct child whose id sits at position L+1 of its path;
+      // the child's own edge (length L) keys on its child_id. Both modes.
+      if (childrenResult.rows.length > 0) {
+        const L = graphPath.length;
+        const marker = L + 1;
+        const descLinkRes = await pool.query(
+          `SELECT COALESCE(e.graph_path[${marker}], e.child_id) AS child_concept_id,
+                  COUNT(DISTINCT btrim(cl.url))::int AS cnt
+             FROM edges e
+             JOIN concept_links cl ON cl.edge_id = e.id AND cl.legal_hold = false
+            WHERE e.graph_path[1:${L}] = $1::int[]
+              AND e.is_hidden = false AND e.deleted_at IS NULL
+              AND COALESCE(e.graph_path[${marker}], e.child_id) = ANY($2::int[])
+            GROUP BY COALESCE(e.graph_path[${marker}], e.child_id)`,
+          [graphPath, childrenResult.rows.map((r) => r.id)]
+        );
+        const descLinkByChild = new Map();
+        for (const row of descLinkRes.rows) descLinkByChild.set(row.child_concept_id, row.cnt);
+        for (const child of childrenResult.rows) {
+          child.descendantLinkCount = descLinkByChild.get(child.id) || 0;
         }
       }
 
@@ -2385,6 +2436,47 @@ const conceptsController = {
           n.sortDate = n._ownDate || n._descMax || null;
           delete n._ownDate;
           delete n._descMax;
+        }
+      }
+
+      // Phase 74a-2: descendantLinkCount per node — distinct trimmed URLs of links
+      // on the node's own edge and every descendant edge in the fetched set (both
+      // modes). The edge query already excludes hidden/deleted edges, so an edge
+      // under a hidden ancestor is orphaned (counts only for itself), never rolled
+      // up. One URL query; aggregated bottom-up over the parentEdgeId tree.
+      {
+        const edgeIds = rows.map((r) => r.edge_id);
+        const ownUrls = new Map(); // edgeId -> Set(trimmed url)
+        if (edgeIds.length > 0) {
+          const urlRes = await pool.query(
+            `SELECT edge_id, btrim(url) AS url FROM concept_links
+              WHERE edge_id = ANY($1::int[]) AND legal_hold = false`,
+            [edgeIds]
+          );
+          for (const row of urlRes.rows) {
+            if (!ownUrls.has(row.edge_id)) ownUrls.set(row.edge_id, new Set());
+            ownUrls.get(row.edge_id).add(row.url);
+          }
+        }
+        const kidsByParent = new Map();
+        for (const n of nodes) {
+          if (n.parentEdgeId != null && n.parentEdgeId !== n.edgeId) {
+            if (!kidsByParent.has(n.parentEdgeId)) kidsByParent.set(n.parentEdgeId, []);
+            kidsByParent.get(n.parentEdgeId).push(n.edgeId);
+          }
+        }
+        const subtreeUrls = new Map(); // memo edgeId -> Set
+        const computeUrls = (edgeId) => {
+          if (subtreeUrls.has(edgeId)) return subtreeUrls.get(edgeId);
+          const s = new Set(ownUrls.get(edgeId) || []);
+          subtreeUrls.set(edgeId, s); // set first (cycles are impossible, but guards re-entry)
+          for (const k of (kidsByParent.get(edgeId) || [])) {
+            for (const u of computeUrls(k)) s.add(u);
+          }
+          return s;
+        };
+        for (const n of nodes) {
+          n.descendantLinkCount = computeUrls(n.edgeId).size;
         }
       }
 

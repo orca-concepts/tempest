@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
-import { conceptsAPI, votesAPI, moderationAPI, combosAPI } from '../services/api';
+import { conceptsAPI, votesAPI, moderationAPI, combosAPI, tagsAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import ConceptGrid from '../components/ConceptGrid';
 import AddConceptModal from '../components/AddConceptModal';
@@ -15,6 +15,9 @@ import NewQuestionCard from '../components/NewQuestionCard';
 import EditableField from '../components/EditableField';
 import PageFeedbackLauncher from '../components/PageFeedbackLauncher';
 import RestructureBar from '../components/RestructureBar';
+import TagChips from '../components/TagChips';
+import TagPicker from '../components/TagPicker';
+import TagFilterBar, { applyTagFilterSort } from '../components/TagFilterBar';
 
 import TunnelView from '../components/TunnelView';
 
@@ -92,6 +95,14 @@ const Concept = ({
   // Phase 73 follow-up: the current edge is soft-deleted (opened from an old tab).
   const [currentEdgeDeleted, setCurrentEdgeDeleted] = useState(false);
   const [currentAnswers, setCurrentAnswers] = useState(null);
+  // Phase 74b: the current question's own tag value ids (curated only).
+  const [currentTagValueIds, setCurrentTagValueIds] = useState(null);
+  // Phase 74b: the community's tag groups, and client-side filter/sort state
+  // (per open tab; reset when the community changes).
+  const [tagGroups, setTagGroups] = useState([]);
+  const [tagFilter, setTagFilter] = useState(() => new Map());
+  const [tagSort, setTagSort] = useState(null);
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -190,6 +201,7 @@ const Concept = ({
       setCurrentEdgeId(response.data.currentEdgeId || null);
       setCurrentEdgeDeleted(!!response.data.currentEdgeDeleted);
       setCurrentAnswers(response.data.currentAnswers || null);
+      setCurrentTagValueIds(response.data.currentTagValueIds || null);
       setAltParentCount(response.data.altParentCount || 0);
       setTunnelLinkCount(response.data.tunnelLinkCount || 0);
       setError(null);
@@ -214,6 +226,41 @@ const Concept = ({
   // Phase 72e-1: a feedback action refreshes the card's open count without the
   // loading flash, so the open FeedbackPanel is not unmounted.
   const refreshFeedbackCounts = () => loadConcept({ silent: true });
+
+  // Phase 74b: tags. Load the community's groups when the community is known and
+  // curated; reset filter/sort when the community changes.
+  const communityId = concept && concept.community_id ? concept.community_id : null;
+  const loadTagGroups = () => {
+    if (!communityId || communityMode !== 'curated') { setTagGroups([]); return; }
+    tagsAPI.getCommunity(communityId)
+      .then((r) => setTagGroups(r.data.groups || []))
+      .catch(() => setTagGroups([]));
+  };
+  useEffect(() => {
+    loadTagGroups();
+    setTagFilter(new Map());
+    setTagSort(null);
+  }, [communityId, communityMode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toggleTagValue = (groupId, valueId) => setTagFilter((prev) => {
+    const next = new Map(prev);
+    const s = new Set(next.get(groupId) || []);
+    if (s.has(valueId)) s.delete(valueId); else s.add(valueId);
+    if (s.size) next.set(groupId, s); else next.delete(groupId);
+    return next;
+  });
+  const clearTagFilterSort = () => { setTagFilter(new Map()); setTagSort(null); };
+  const handleTagsChanged = () => { loadTagGroups(); loadConcept({ silent: true }); };
+  const setCurrentEdgeTags = async (groupId, valueIds) => {
+    await tagsAPI.setEdgeTags(currentEdgeId, groupId, valueIds);
+    handleTagsChanged();
+  };
+  useEffect(() => {
+    if (!tagPickerOpen) return;
+    const h = () => setTagPickerOpen(false);
+    window.addEventListener('click', h);
+    return () => window.removeEventListener('click', h);
+  }, [tagPickerOpen]);
 
   // Phase 71: open the matched question in another community.
   const handleBridgeClick = (bridge) => {
@@ -785,6 +832,9 @@ const Concept = ({
   const effectiveIndices = getEffectiveActiveSetIndices();
   const hasActiveFilters = effectiveIndices.length > 0;
   const displayChildren = getFilteredChildren();
+  // Phase 74b: client-side tag filter/sort over the (already vote-set-filtered) list.
+  const showTagBar = communityMode === 'curated' && tagGroups.length > 0;
+  const tagDisplayedChildren = showTagBar ? applyTagFilterSort(displayChildren, tagGroups, tagFilter, tagSort) : displayChildren;
   const tieredSections = (tieredView && effectiveIndices.length >= 2) ? getTieredSections() : null;
   const filteredCount = hasActiveFilters ? displayChildren.length : children.length;
   const totalActiveFilterCount = activeSetIndices.length;
@@ -939,6 +989,33 @@ const Concept = ({
                 ) : (
                 <>
 
+                {/* Phase 74b: the current question's own tag chips + Edit-mode picker. */}
+                {communityMode === 'curated' && tagGroups.length > 0 && currentEdgeId
+                  && ((currentTagValueIds && currentTagValueIds.length > 0) || editing) && (
+                  <div style={styles.ownTagRow} onClick={(e) => e.stopPropagation()}>
+                    <TagChips groups={tagGroups} valueIds={currentTagValueIds || []} />
+                    {editing && (
+                      <div style={{ position: 'relative' }}>
+                        <button
+                          type="button"
+                          style={styles.ownTagBtn}
+                          title="Edit this question's tags"
+                          onClick={(e) => { e.stopPropagation(); setTagPickerOpen((o) => !o); }}
+                        >Tags</button>
+                        {tagPickerOpen && (
+                          <TagPicker
+                            groups={tagGroups.filter((g) => g.appliesTo === 'question' || g.appliesTo === 'both')}
+                            valueIds={currentTagValueIds || []}
+                            onSetGroup={setCurrentEdgeTags}
+                            onClose={() => setTagPickerOpen(false)}
+                            title="Question tags"
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Phase 72f: the question's OWN answers/links under its title,
                     both modes. Curated → its answers (owners add/edit/remove in
                     edit mode); open → top link + expandable full list. */}
@@ -953,6 +1030,9 @@ const Concept = ({
                       isGuest={isGuest}
                       onRequestLogin={onRequestLogin}
                       onChanged={loadConcept}
+                      tagGroups={tagGroups}
+                      canEditTags={editing}
+                      onTagsChanged={handleTagsChanged}
                     />
                   </div>
                 )}
@@ -1010,6 +1090,19 @@ const Concept = ({
                   </div>
                 )}
 
+                {showTagBar && (
+                  <TagFilterBar
+                    groups={tagGroups}
+                    filterState={tagFilter}
+                    sortGroupId={tagSort}
+                    onToggleValue={toggleTagValue}
+                    onSetSort={setTagSort}
+                    onClear={clearTagFilterSort}
+                    shownCount={tagDisplayedChildren.length}
+                    totalCount={displayChildren.length}
+                  />
+                )}
+
                 {editing && showNewCard && (
                   <div style={styles.newCardWrap}>
                     <NewQuestionCard onCreate={handleCreateChildInline} onCancel={() => setShowNewCard(false)} placeholder="New sub-question…" />
@@ -1058,7 +1151,7 @@ const Concept = ({
                   ))
                 ) : (
                   <ConceptGrid
-                    concepts={displayChildren}
+                    concepts={tagDisplayedChildren}
                     onConceptClick={handleConceptClick}
                     onVote={(votingAllowed && !isGuest) ? handleVote : undefined}
                     onSwapClick={(votingAllowed && !isGuest) ? handleSwapClick : undefined}
@@ -1092,6 +1185,9 @@ const Concept = ({
                     onFeedbackChanged={refreshFeedbackCounts}
                     autoOpenFeedbackEdgeId={autoOpenCardEdgeId}
                     onFeedbackAutoOpened={onPendingFeedbackConsumed}
+                    tagGroups={tagGroups}
+                    canEditTags={editing}
+                    onTagsChanged={handleTagsChanged}
                   />
                 )}
                 </>
@@ -1414,6 +1510,23 @@ const styles = {
     borderRadius: '8px',
     overflow: 'hidden',
     marginBottom: '20px',
+  },
+  ownTagRow: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '6px',
+    marginBottom: '14px',
+  },
+  ownTagBtn: {
+    fontSize: '11px',
+    color: '#777',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    border: '1px solid #cfc9bd',
+    borderRadius: '10px',
+    padding: '1px 8px',
+    backgroundColor: 'white',
+    cursor: 'pointer',
   },
   bridgeBar: {
     display: 'flex',

@@ -169,6 +169,32 @@ export const communitiesAPI = {
     api.post(`/communities/${communityId}/owners/remove`, { userId }),
 };
 
+// Phase 74b: tags (curated communities only)
+export const tagsAPI = {
+  getCommunity: (communityId) =>
+    api.get(`/tags/community/${communityId}`),
+
+  createGroup: ({ communityId, name, appliesTo, multi, showOnCards, values }) =>
+    api.post('/tags/groups', { communityId, name, appliesTo, multi, showOnCards, values }),
+
+  // updates: any of { name, appliesTo, multi, showOnCards, position, confirm,
+  // values: { addValues, renameValues, reorderValues } }
+  editGroup: (groupId, updates) =>
+    api.post(`/tags/groups/${groupId}/edit`, updates),
+
+  deleteGroup: (groupId, dryRun) =>
+    api.post(`/tags/groups/${groupId}/delete`, { dryRun: !!dryRun }),
+
+  deleteValue: (valueId, dryRun) =>
+    api.post(`/tags/values/${valueId}/delete`, { dryRun: !!dryRun }),
+
+  setEdgeTags: (edgeId, groupId, valueIds) =>
+    api.post(`/tags/edges/${edgeId}/set`, { groupId, valueIds }),
+
+  setLinkTags: (linkId, groupId, valueIds) =>
+    api.post(`/tags/links/${linkId}/set`, { groupId, valueIds }),
+};
+
 // Phase 72e-1: reader feedback (curated communities)
 export const feedbackAPI = {
   getForEdge: (edgeId) =>

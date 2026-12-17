@@ -34,4 +34,8 @@ module.exports = {
 
   // Phase 72e: reader feedback — public-facing spam target (items + replies).
   feedbackCreateLimiter: perUserHourly(30, 'feedback'),
+
+  // Phase 74b: tag writes (curated owners only). Owners apply many tags in a
+  // session, so the budget is generous; it only guards against runaway loops.
+  tagWriteLimiter: perUserHourly(300, 'tag'),
 };

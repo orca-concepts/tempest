@@ -1,6 +1,6 @@
 # ORCA — Project Status & Technical Reference
 
-**Last Updated:** December 17, 2026 (Phase 74a: "sub-questions" wording and descendant paper/link counts; Phase 74 spec `PHASE_74_EXTRACTOR_SUPPORT.md`)
+**Last Updated:** December 17, 2026 (Phase 74a: "sub-questions" wording and descendant counts; Phase 74b: tags in curated communities; spec `PHASE_74_EXTRACTOR_SUPPORT.md`)
 
 This file is the canonical technical reference for Orca. It describes the system **as it is now**. Completed-phase narratives, commit lists, and the design history of removed features live in `ORCA_HISTORY.md`. `CLAUDE.md` holds the conventions loaded into every Claude Code session. `ORCA_TESTS.md` is the testing checklist.
 
@@ -25,13 +25,14 @@ What is live:
 - **Votes.** Save votes, swap votes (sibling-only), vote sets, and a display-only Votes overlay.
 - **Restructuring curated graphs (Phase 73).** In Edit mode owners tick cards (root list or question page) and use an action bar to **Group under a new question** (inserts a goal question above the selection at the same level), **Move into…** (an existing sibling), or **Ungroup** a question (its children move up; it is soft-deleted). These are true moves: answers and feedback stay attached. Every action shows a dry-run preview first. Supports the recommended journal method: collect leaf questions from recent publications, then build upward.
 - **Sub-questions and descendant counts (Phase 74a, December 17, 2026).** The interface says "sub-question(s)" wherever it used "child/children" for questions (both modes; code identifiers, API fields, the stored `new_child` feedback kind, the essay and legal pages unchanged). Cards and graph-view rows show "N sub-questions · N papers" (curated) or "· N links" (open), where the count is distinct trimmed URLs on the question's own edge and every visible path-scoped descendant edge (legal-held links excluded). The in-card answer and link sections still show only the card's own.
+- **Tags (Phase 74b, December 17, 2026, curated communities only).** Owners open **Tags** in the community header to define tag groups (applies to questions, answers or both; single or multiple values; shown on cards or not) and their values, and delete or narrow them after a dry-run preview of how many questions and answers lose a tag. In Edit mode each card and each answer has a **Tags** picker. Everyone sees plain grey tag chips on cards (below the question) and answers (after the date), and a filter and sort bar on the root list and question pages: OR within a group, AND across groups, a card matching through its own tags or its answers'; sort by a group's value order. Filtering is client-side over loaded cards and per tab. Tags sit on edges (a question in its place) and answers, so restructure moves keep them. Not in open communities, graph view or search.
 - **Nest under sibling (open communities only since Phase 73).** Copy selected sibling questions' subtrees (with their links) under another sibling.
 - **Auth.** ORCID-first registration plus email/password; Resend for transactional email.
 - **Question Extraction Tool page (December 5, 2026).** A static page at `/question-extraction`, opened from a "Question Extraction Tool" header tab placed after "What is Orca?" (shown in outreach mode too). Four paragraphs describing the framework and a link to github.com/orca-concepts/question-extraction. No comments section. See "Closed Question Extraction Framework" below.
 - **"Using Orca" illustrations (December 2026).** The "what is orca?" page's Using Orca section (`InfoPage.jsx`) opens, after its one-paragraph intro, with three titled sections, each a short paragraph and a looping GIF at 640 px: "How a graph grows" (`question-graph-growth.gif`), "How papers fill a goal" (`papers-filling-a-goal.gif`) and "AI restructuring from results (in development)" (`results-reshaping-the-graph.gif`), all in `frontend/public/images/using-orca/`. "Goal questions as categories" (its two paragraphs and the `goal-page.png` screenshot) follows them, before "Curated communities with researcher feedback". They are illustrations with invented soil-carbon questions, not screenshots. The source animation pages are claude.ai artifacts ("How a question graph grows"; "Question graph animations" for the two newer GIFs) and can be re-recorded if the wording changes.
 - **Moderation and legal.** Community flagging (10 flags hides an edge), admin legal removal with `legal_hold`, DMCA strikes, and copyright infringement / counter-notice forms.
 
-What is next: Phase 74b (tags, curated only) and 74c (import), specced in `PHASE_74_EXTRACTOR_SUPPORT.md`; the extractor's first full run (mechanistic interpretability) runs in parallel. Other candidates: production deploy of Phases 72–73 (run `npm run migrate` on Railway; outreach mode OFF), Crossref auto-fill for DOIs, and the header-crowding fix.
+What is next: Phase 74c (import), specced in `PHASE_74_EXTRACTOR_SUPPORT.md`; the extractor's first full run (mechanistic interpretability) runs in parallel. Other candidates: production deploy of Phases 72–73 (run `npm run migrate` on Railway; outreach mode OFF), Crossref auto-fill for DOIs, and the header-crowding fix.
 
 ### Retired / dead code — do NOT surface as live or propose using
 Backend code for some of these remains intact and must not be "fixed up" into use:
@@ -132,6 +133,11 @@ All tables are created and maintained idempotently in `backend/src/config/migrat
 **feedback_suggested_nodes** (Phase 72e-2) — `id`, `feedback_id` (CASCADE), `parent_node_id` (self FK, CASCADE; NULL = top of the suggested branch), `name`, `answer_url`, `answer_title`, `answer_published_on`, `answer_comment`, `position`. Belongs to a `new_child` item; at most 50 nodes per item.
 
 **feedback_votes** (Phase 72e-1) — PRIMARY KEY `(feedback_id, user_id)`, `created_at`.
+
+### Tags (Phase 74b, curated communities only)
+- **tag_groups** — `id`, `community_id` (FK, CASCADE), `name` (VARCHAR 60), `applies_to` (CHECK `question`/`answer`/`both`), `multi`, `show_on_cards`, `position`, `created_by` (SET NULL), `created_at`. Unique `(community_id, LOWER(name))`. At most 20 per community (controller).
+- **tag_values** — `id`, `group_id` (FK, CASCADE), `label` (VARCHAR 60), `position`, `created_at`. Unique `(group_id, LOWER(label))`. At most 30 per group.
+- **edge_tags** — PK `(edge_id, value_id)`, both CASCADE; `added_by` (SET NULL), `created_at`; index on `value_id`. **link_tags** — the same for `link_id` (concept_links).
 
 ### Moderation
 - **concept_flags** — edge flags; 10 flags from distinct users hides the edge. UNIQUE `(user_id, edge_id)`.
@@ -251,6 +257,17 @@ All routes are mounted in `backend/src/server.js`. "Guest" = `optionalAuth`; "Ye
 
 Every write returns 409 `archived` when the target question is deleted, and 403 `curated_only` outside curated communities. **Locked** = an owner has replied or the status is not `open` (replies: an owner replied after them or the status changed). `GET /concepts/:id` and `/root` return `openFeedbackCount` per curated row.
 
+### Tags (`/api/tags`, Phase 74b — curated communities only)
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/community/:communityId` | Guest | Groups with values and per-value usage counts; empty outside curated communities. |
+| POST | `/groups` | Yes | Owners. Body `{ communityId, name, appliesTo, multi, showOnCards, values }`. 400 `tag_limit`, 409 `name_taken`. |
+| POST | `/groups/:id/edit` | Yes | Owners. Group fields and `addValues` / `renameValues` / `reorderValues`. Turning off `multi` or narrowing `appliesTo` returns 409 `would_conflict` with counts unless `confirm: true` (keeps the lowest-position value). |
+| POST | `/groups/:id/delete`, `/values/:id/delete` | Yes | Owners. Body `{ dryRun }`; returns `{ questionsAffected, answersAffected }`. |
+| POST | `/edges/:edgeId/set`, `/links/:linkId/set` | Yes | Owners. Body `{ groupId, valueIds }` replaces that group's tags. 400 `not_applicable`, `single_value`, `wrong_community`; 409 `edge_deleted`. |
+
+Writes are gated by `communityAccess.assertCuratedOwner` (403 `curated_only`, `curated_owner_only`) and rate-limited (`tagWriteLimiter`). Read paths carry `tagValueIds` (curated only) on `GET /concepts/root` rows, `GET /concepts/:id` children, answers and `currentTagValueIds`, and `GET /votes/web-links/:edgeId`, built by `utils/tagReads.js`.
+
 ### Other namespaces
 - **Moderation (`/api/moderation`):** POST `/flag`, `/unflag`, `/vote`, `/vote/remove`, `/comment`, `/unhide` (admin); GET `/hidden/:parentId`, `/comments/:edgeId`.
 - **Pages (`/api/pages`):** GET/POST `/:slug/comments`, POST `/comments/:commentId/vote`.
@@ -300,6 +317,7 @@ All external-service utilities share one contract: **never throw**; return a res
 - **FeedbackPanel.jsx** (Phase 72e-1) — per-card feedback overlay rendered through a portal to `document.body` (above the fixed Add / Search bar). Header with the question; "Suggest a change" form offering only the kinds that make sense for that card (prefilled fields, sibling picker, comment); the list with From → To proposals, comments and replies via `LinkifiedText`, votes, Reply, Edit/Delete for unlocked authors, and owner status controls and Hide/Unhide. Stays open across actions (pages refresh counts silently via `loadConcept({ silent: true })` / `loadRootConcepts({ silent: true })`). Guests: Reply, vote and "Log in to suggest a change" close the panel and open the login prompt.
 - **GraphViewOverlay.jsx** (Phase 72d) — full-pane graph view (← Back, Collapse all / Expand all, Escape closes). Per-row ▸/▾ toggle buttons are separate from the question text (toggle expands/collapses; text navigates the current tab and closes). Siblings follow the grid order (curated recency; open save count then newest). Curated answers nested (↗ title link, date, 2-line comment). Current question highlighted and scrolled into view; graphs of 150 questions or fewer start fully expanded, larger ones collapsed below the current path. Opened from AppShell like the Votes overlay.
 - **RestructureBar.jsx** (Phase 73) — curated Edit-mode action bar (fixed, `bottom: 90px`): "N selected · Group under a new question · Move into… · Clear", the inline group form, the Move into… sibling picker, and the Ungroup confirm. Each action calls its endpoint with `dryRun: true` and shows the preview line (moves, descendants, answers removed, feedback archived) before Confirm. After success the page refreshes silently, highlights the new or target card (`qcard-<edgeId>`), clears the selection, and calls AppShell's `onStructureChanged` (reloads graph tabs).
+- **TagSettingsOverlay.jsx**, **TagPicker.jsx**, **TagChips.jsx**, **TagFilterBar.jsx** (Phase 74b) — owners' tag settings (opened from **Tags** in `CommunityHeaderControls`), the Edit-mode picker on cards and answers, the chips, and the filter and sort bar on `Root.jsx` and `Concept.jsx`.
 - **EditableField.jsx** (Phase 72c-1) — click-to-edit text/textarea/date field with inline error; Enter (single-line) or blur saves, Escape cancels.
 - **NewQuestionCard.jsx** (Phase 72c-1) — inline new-question card opened by the edit-mode "+" button.
 - **CardAnswerSection.jsx** (Phase 72b) — curated in-card answers: title link (new tab), publication date, comment via `LinkifiedText`; in edit mode owners get "+ Add answer" (URL with title preview, title, comment, date, affirmation) and per-answer "Remove" with an inline Yes/No confirm. All controls are `<button>` elements. `/link/:id` highlights the row.
@@ -464,7 +482,7 @@ Purpose: the recommended journal method is bottom-up — collect leaf questions 
 
 ### Other
 - Phase 63b: `robots.txt` + `sitemap.xml` (unscheduled).
-- **Phase 74 — Extractor support (spec `PHASE_74_EXTRACTOR_SUPPORT.md`, December 17, 2026).** 74a ("sub-questions" wording, descendant counts) complete. 74b: tags in curated communities (owners define groups and values, applied per edge and per answer, delete with dry-run preview; readers filter and sort). 74c: import of `orca-import/1` files into a curated community with a dry-run preview, re-imports keyed on stable ids, owner edits and deletions winning, and items no longer in the source listed for the owner to remove; then `qx export orca` in the extractor. Decisions: tags curated-only for now; descendant counts in both modes; re-imports never remove on their own. Later: a "submit your paper here" suggestion kind.
+- **Phase 74 — Extractor support (spec `PHASE_74_EXTRACTOR_SUPPORT.md`, December 17, 2026).** 74a ("sub-questions" wording, descendant counts) and 74b (tags, curated only) complete. 74c: import of `orca-import/1` files into a curated community with a dry-run preview, re-imports keyed on stable ids, owner edits and deletions winning, and items no longer in the source listed for the owner to remove; then `qx export orca` in the extractor. Decisions: tags curated-only for now; descendant counts in both modes; re-imports never remove on their own. Later: a "submit your paper here" suggestion kind.
 - Question extraction framework: the full mechanistic interpretability run, then an email to the authors of its papers asking for feedback; publish example outputs.
 - Welcome banner / verification reminder for unverified users.
 - Revised legal documents (Copyright Policy review for pre-Phase-58 references, user-removal pathway).

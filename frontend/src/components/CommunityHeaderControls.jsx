@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { communitiesAPI, feedbackAPI } from '../services/api';
 import OrcidBadge from './OrcidBadge';
+import TagSettingsOverlay from './TagSettingsOverlay';
 
 // Phase 72a: community header controls — a Share button (copies the /c/:slug
 // share URL) for everyone, and an owners panel (add/remove owners) for owners.
@@ -9,8 +10,10 @@ import OrcidBadge from './OrcidBadge';
 const CommunityHeaderControls = ({
   communityId, communitySlug, isOwner, onCommunitiesChanged,
   communityMode = 'open', onOpenInbox, inboxRefreshKey = 0,
+  onTagsChanged,
 }) => {
   const [shareCopied, setShareCopied] = useState(false);
+  const [tagsOpen, setTagsOpen] = useState(false);
   const [inboxOpenCount, setInboxOpenCount] = useState(0);
 
   // Phase 72e-2: the Inbox badge (curated owners only). Re-reads when the inbox
@@ -157,6 +160,18 @@ const CommunityHeaderControls = ({
         <button style={styles.button} onClick={openRename} title="Rename this community">
           Rename
         </button>
+      )}
+      {communityMode === 'curated' && isOwner && (
+        <button style={styles.button} onClick={() => setTagsOpen(true)} title="Manage tag groups and values">
+          Tags
+        </button>
+      )}
+      {tagsOpen && (
+        <TagSettingsOverlay
+          communityId={communityId}
+          onClose={() => setTagsOpen(false)}
+          onChanged={onTagsChanged}
+        />
       )}
       {isOwner && (
         <button style={styles.button} onClick={openOwners} title="Manage community owners">

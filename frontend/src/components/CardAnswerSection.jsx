@@ -1,7 +1,9 @@
-import React, { useState, useRef, useCallback } from 'react';
-import { votesAPI } from '../services/api';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
+import { votesAPI, tagsAPI } from '../services/api';
 import LinkifiedText from './LinkifiedText';
 import EditableField from './EditableField';
+import TagChips from './TagChips';
+import TagPicker from './TagPicker';
 
 // Phase 72b: the answer section rendered inside a question card in curated
 // communities. Reader view shows each answer's title (external link), publication
@@ -16,9 +18,26 @@ const CardAnswerSection = ({
   isGuest = false,
   onRequestLogin,
   onChanged,
+  // Phase 74b: curated answer tags.
+  tagGroups = [],
+  canEditTags = false,
+  onTagsChanged,
 }) => {
   // Owner management (add/remove/edit) shows only in edit mode.
   const canEdit = canManage && editMode;
+  // Phase 74b: which answer's tag picker is open (keyed by link id).
+  const [tagPickerId, setTagPickerId] = useState(null);
+  const answerTagGroups = tagGroups.filter((g) => g.appliesTo === 'answer' || g.appliesTo === 'both');
+  useEffect(() => {
+    if (tagPickerId == null) return;
+    const h = () => setTagPickerId(null);
+    window.addEventListener('click', h);
+    return () => window.removeEventListener('click', h);
+  }, [tagPickerId]);
+  const setAnswerTags = async (linkId, groupId, valueIds) => {
+    await tagsAPI.setLinkTags(linkId, groupId, valueIds);
+    if (onTagsChanged) onTagsChanged();
+  };
   const [showForm, setShowForm] = useState(false);
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
@@ -194,6 +213,30 @@ const CardAnswerSection = ({
                   </div>
                 )
               )}
+              {tagGroups.length > 0 && ((a.tagValueIds && a.tagValueIds.length > 0) || canEditTags) && (
+                <div style={styles.tagRow} onClick={(e) => e.stopPropagation()}>
+                  <TagChips groups={tagGroups} valueIds={a.tagValueIds || []} />
+                  {canEditTags && (
+                    <div style={styles.tagPickerWrap}>
+                      <button
+                        type="button"
+                        style={styles.tagEditBtn}
+                        title="Edit this answer's tags"
+                        onClick={(e) => { e.stopPropagation(); setTagPickerId(tagPickerId === a.id ? null : a.id); }}
+                      >Tags</button>
+                      {tagPickerId === a.id && (
+                        <TagPicker
+                          groups={answerTagGroups}
+                          valueIds={a.tagValueIds || []}
+                          onSetGroup={(groupId, valueIds) => setAnswerTags(a.id, groupId, valueIds)}
+                          onClose={() => setTagPickerId(null)}
+                          title="Answer tags"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
               {canEdit && (
                 <div style={styles.answerUrlRow}>
                   <span style={styles.answerUrlLabel}>URL </span>
@@ -348,6 +391,9 @@ const styles = {
   answerUrlLabel: { fontSize: '11px', color: '#999', fontFamily: FONT, flexShrink: 0 },
   answerUrlText: { fontSize: '12px', color: '#777', fontFamily: FONT, overflowWrap: 'anywhere', wordBreak: 'break-word' },
   answerCommentEdit: { marginTop: '3px' },
+  tagRow: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginTop: '4px' },
+  tagPickerWrap: { position: 'relative' },
+  tagEditBtn: { fontSize: '11px', color: '#777', fontFamily: FONT, border: '1px solid #cfc9bd', borderRadius: '10px', padding: '1px 8px', backgroundColor: 'white', cursor: 'pointer' },
   answerActions: { display: 'flex', alignItems: 'center', gap: '10px', marginTop: '4px' },
   confirmPrompt: { fontSize: '12px', color: '#666', fontFamily: FONT },
   // Link-style buttons: reset the native button chrome so they render as the

@@ -675,4 +675,37 @@ EXPLAIN ANALYZE on the largest local community (118, 103 edges): each new query
 
 ---
 
+## Phase 74b — Tags (curated communities only)
+
+Scripted API coverage was run with throwaway curated + open communities and
+owner/reader users on a separate-port backend (PORT 5050), 38 checks all passing,
+then cleaned up.
+
+### 74b-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly
+- [ ] `\d tag_groups` — `community_id` (FK communities CASCADE), `name` VARCHAR(60), `applies_to` CHECK (question/answer/both), `multi`, `show_on_cards`, `position`, `created_by` (FK users SET NULL); UNIQUE `(community_id, LOWER(name))`
+- [ ] `\d tag_values` — `group_id` (FK tag_groups CASCADE), `label` VARCHAR(60), `position`; UNIQUE `(group_id, LOWER(label))`
+- [ ] `\d edge_tags` — PK `(edge_id, value_id)`; FKs edges/tag_values CASCADE, added_by SET NULL; index on `value_id`
+- [ ] `\d link_tags` — PK `(link_id, value_id)`; FKs concept_links/tag_values CASCADE, added_by SET NULL; index on `value_id`
+
+### 74b-2 — API (`/api/tags`)
+- [ ] `GET /community/:communityId` (guest) returns groups (ordered) with values (ordered) and per-value usage counts; open communities → `{ groups: [] }`
+- [ ] `POST /groups` (owner) creates a group + values; duplicate name → 409 `name_taken`; >30 values → 400 `tag_limit`; 21st group → 400 `tag_limit`
+- [ ] `POST /groups/:id/edit` renames/sets applies_to/multi/show_on_cards/position and adds/renames/reorders values; rename clash → 409 `name_taken`; multi true→false (or narrowing applies_to) with affected items → 409 `would_conflict` with `{ questionsAffected, answersAffected }` and no change; with `confirm: true` it applies and keeps the lowest-position value per item
+- [ ] `POST /values/:id/delete` and `POST /groups/:id/delete` return `{ questionsAffected, answersAffected }`; `dryRun: true` makes no change; `dryRun: false` deletes (CASCADE removes edge_tags/link_tags)
+- [ ] `POST /edges/:edgeId/set` replaces that group's tags on the edge; answer-only group → 400 `not_applicable`; >1 value on a single-value group → 400 `single_value`; value not in group / group in another community → 400 `wrong_community`; soft-deleted edge → 409 `edge_deleted`; single-value replacement swaps the value
+- [ ] `POST /links/:linkId/set` same for answers (question-only group → 400 `not_applicable`)
+- [ ] Permissions on every write: reader → 403 `curated_owner_only`; guest → 401; open community → 403 `curated_only`
+- [ ] Restructure moves keep tags: tag two sibling questions, group them under a new question, and both edges still carry their tags (edge ids unchanged)
+- [ ] Read paths carry `tagValueIds` (curated only, omitted in open): `GET /concepts/root` per root, `GET /concepts/:id` per child + `currentTagValueIds` + `currentAnswers[]`/children `answers[]` per answer, `GET /votes/web-links/:edgeId` per link
+
+### 74b-3 — Interface
+- [ ] A "Tags" button in `CommunityHeaderControls` (curated owners) opens `TagSettingsOverlay`: list/create/rename/reorder groups, set applies-to, single/multiple, show-on-cards, add/rename/reorder/delete values; deletes and narrowing changes show an inline "Removes this tag from N questions and M answers" confirm (no `window.confirm`)
+- [ ] Cards show grey-bordered tag chips (groups with show_on_cards) below the question text; answers show their chips after the publication date; no colour coding, no italics, no emoji
+- [ ] In Edit mode (curated owners) a "Tags" button on each card and each answer opens a radio/checkbox picker that calls the set endpoint per changed group
+- [ ] A filter + sort bar shows on the community root list and question pages (curated, ≥1 group): filter by values (OR within a group, AND across groups, over a card or its answers), "Showing X of Y", Clear; sort "Default" or "By <group>"; state is per open tab and resets on community change
+- [ ] No tags appear in open communities, the graph view, or search; `npm run build` passes
+
+---
+
 **END OF TESTING CHECKLIST**

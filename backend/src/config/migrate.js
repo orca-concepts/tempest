@@ -426,6 +426,69 @@ const createTables = async () => {
       CREATE INDEX IF NOT EXISTS idx_feedback_suggested_nodes_parent ON feedback_suggested_nodes(parent_node_id);
     `);
 
+    // Phase 74b: tags (curated communities only). Owners define tag groups with
+    // ordered values; readers see them and filter/sort. Tags sit on EDGES (a
+    // question in its context) and LINKS (an answer), matching path-dependent
+    // identity — restructuring keeps edge ids, so tags move with their questions.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS tag_groups (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        name VARCHAR(60) NOT NULL,
+        applies_to VARCHAR(10) NOT NULL DEFAULT 'both',
+        multi BOOLEAN NOT NULL DEFAULT false,
+        show_on_cards BOOLEAN NOT NULL DEFAULT true,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT tag_groups_applies_to_check CHECK (applies_to IN ('question', 'answer', 'both'))
+      );
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_tag_groups_community_name
+        ON tag_groups(community_id, LOWER(name));
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS tag_values (
+        id SERIAL PRIMARY KEY,
+        group_id INTEGER NOT NULL REFERENCES tag_groups(id) ON DELETE CASCADE,
+        label VARCHAR(60) NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_tag_values_group_label
+        ON tag_values(group_id, LOWER(label));
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS edge_tags (
+        edge_id INTEGER NOT NULL REFERENCES edges(id) ON DELETE CASCADE,
+        value_id INTEGER NOT NULL REFERENCES tag_values(id) ON DELETE CASCADE,
+        added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (edge_id, value_id)
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_edge_tags_value ON edge_tags(value_id);
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS link_tags (
+        link_id INTEGER NOT NULL REFERENCES concept_links(id) ON DELETE CASCADE,
+        value_id INTEGER NOT NULL REFERENCES tag_values(id) ON DELETE CASCADE,
+        added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (link_id, value_id)
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_link_tags_value ON link_tags(value_id);
+    `);
+
     // Votes table (saves)
     await client.query(`
       CREATE TABLE IF NOT EXISTS votes (

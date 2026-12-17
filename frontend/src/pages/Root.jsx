@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { conceptsAPI, votesAPI, moderationAPI, communitiesAPI } from '../services/api';
+import { conceptsAPI, votesAPI, moderationAPI, communitiesAPI, tagsAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import ConceptGrid from '../components/ConceptGrid';
 import SearchField from '../components/SearchField';
@@ -9,6 +9,7 @@ import CommunityHeaderControls from '../components/CommunityHeaderControls';
 import NewQuestionCard from '../components/NewQuestionCard';
 import PageFeedbackLauncher from '../components/PageFeedbackLauncher';
 import RestructureBar from '../components/RestructureBar';
+import TagFilterBar, { applyTagFilterSort } from '../components/TagFilterBar';
 
 const ATTR_FILTER_KEY = 'orca_root_attribute_filter';
 const ATTR_DISPLAY_ORDER = ['value', 'action', 'tool', 'question'];
@@ -61,6 +62,34 @@ const Root = ({
   // Phase 73: curated restructure selection + ungroup target.
   const [restructureSel, setRestructureSel] = useState(() => new Set());
   const [ungroupConcept, setUngroupConcept] = useState(null);
+
+  // Phase 74b: tags. tagGroups drives chips/picker/filter; filter+sort are
+  // client-side over the loaded cards and reset when the community changes.
+  const [tagGroups, setTagGroups] = useState([]);
+  const [tagFilter, setTagFilter] = useState(() => new Map()); // groupId -> Set(valueId)
+  const [tagSort, setTagSort] = useState(null);
+
+  const loadTagGroups = () => {
+    if (!communityId || communityMode !== 'curated') { setTagGroups([]); return; }
+    tagsAPI.getCommunity(communityId)
+      .then((r) => setTagGroups(r.data.groups || []))
+      .catch(() => setTagGroups([]));
+  };
+  useEffect(() => {
+    loadTagGroups();
+    setTagFilter(new Map());
+    setTagSort(null);
+  }, [communityId, communityMode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toggleTagValue = (groupId, valueId) => setTagFilter((prev) => {
+    const next = new Map(prev);
+    const s = new Set(next.get(groupId) || []);
+    if (s.has(valueId)) s.delete(valueId); else s.add(valueId);
+    if (s.size) next.set(groupId, s); else next.delete(groupId);
+    return next;
+  });
+  const clearTagFilterSort = () => { setTagFilter(new Map()); setTagSort(null); };
+  const handleTagsChanged = () => { loadTagGroups(); loadRootConcepts({ silent: true }); };
 
   // Phase 16c: Hidden root concepts state
   const [hiddenCount, setHiddenCount] = useState(0);
@@ -384,6 +413,7 @@ const Root = ({
                   communityMode={communityMode}
                   onOpenInbox={onOpenInbox}
                   inboxRefreshKey={inboxRefreshKey}
+                  onTagsChanged={handleTagsChanged}
                 />
               )}
             </div>
@@ -477,19 +507,33 @@ const Root = ({
           const filtered = attributeFilter === 'all' || availableAttributes.length <= 1
             ? concepts
             : concepts.filter(c => c.attribute_name === attributeFilter);
+          const showTagBar = isCurated && tagGroups.length > 0;
+          const tagDisplayed = showTagBar ? applyTagFilterSort(filtered, tagGroups, tagFilter, tagSort) : filtered;
           return (filtered.length === 0 && !(editing && showNewCard)) ? (
             <div style={styles.emptyState}>
               <p>{canCreate ? (editing ? 'No root questions yet. Use the + button to add one.' : 'No root questions yet. Type in the search field to create one!') : 'No root questions yet.'}</p>
             </div>
           ) : (
             <>
+              {showTagBar && (
+                <TagFilterBar
+                  groups={tagGroups}
+                  filterState={tagFilter}
+                  sortGroupId={tagSort}
+                  onToggleValue={toggleTagValue}
+                  onSetSort={setTagSort}
+                  onClear={clearTagFilterSort}
+                  shownCount={tagDisplayed.length}
+                  totalCount={filtered.length}
+                />
+              )}
               {editing && showNewCard && (
                 <div style={styles.newCardWrap}>
                   <NewQuestionCard onCreate={handleCreateRoot} onCancel={() => setShowNewCard(false)} placeholder="New root question…" />
                 </div>
               )}
               <ConceptGrid
-                concepts={filtered}
+                concepts={tagDisplayed}
                 onConceptClick={handleConceptClick}
                 onVote={(votingAllowed && !isGuest) ? handleVote : undefined}
                 onSwapClick={(votingAllowed && !isGuest) ? handleSwapClick : undefined}
@@ -522,6 +566,9 @@ const Root = ({
                 onFeedbackChanged={refreshFeedbackCounts}
                 autoOpenFeedbackEdgeId={autoOpenCardEdgeId}
                 onFeedbackAutoOpened={onPendingFeedbackConsumed}
+                tagGroups={tagGroups}
+                canEditTags={editing}
+                onTagsChanged={handleTagsChanged}
               />
             </>
           );

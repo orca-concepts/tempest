@@ -4,6 +4,7 @@ const { fetchOgTitle } = require('../utils/ogTitleFetcher');
 const safeBrowsing = require('../utils/safeBrowsing');
 const { orcidForDisplay } = require('../utils/orcidValidator');
 const communityAccess = require('../utils/communityAccess');
+const { loadLinkTagValueIds } = require('../utils/tagReads');
 
 // Phase 72b: validate an answer's publication date. Accepts a strict YYYY-MM-DD
 // calendar date and rejects dates more than one year in the future. Returns
@@ -1496,6 +1497,16 @@ const votesController = {
         }
       }
 
+      // Phase 74b: in curated communities, attach each link's tagValueIds (answers
+      // can be tagged). Omitted entirely in open communities.
+      let linkTags = new Map();
+      if (linkIds.length > 0) {
+        const community = await communityAccess.getCommunityForEdge(parseInt(edgeId, 10));
+        if (community && community.mode === 'curated') {
+          linkTags = await loadLinkTagValueIds(linkIds);
+        }
+      }
+
       res.json({
         webLinks: result.rows.map(row => ({
           id: row.id,
@@ -1514,6 +1525,7 @@ const votesController = {
           userVoted: row.user_voted || false,
           voterUserIds: row.voter_user_ids || [],
           addenda: addendaMap[row.id] || [],
+          ...(linkTags.has(row.id) ? { tagValueIds: linkTags.get(row.id) } : {}),
         }))
       });
     } catch (error) {

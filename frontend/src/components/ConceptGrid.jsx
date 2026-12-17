@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { getSetColor } from './VoteSetBar';
+import { tagsAPI } from '../services/api';
 import CardAnswerSection from './CardAnswerSection';
 import CardLinksSection from './CardLinksSection';
 import EditableField from './EditableField';
 import FeedbackPanel from './FeedbackPanel';
+import TagChips from './TagChips';
+import TagPicker from './TagPicker';
 
 // Phase 72e-1: page-with-pencil feedback icon (inline SVG, not an emoji).
 const FeedbackIcon = () => (
@@ -68,7 +71,20 @@ const ConceptGrid = ({
   // Phase 72e-2: inbox navigation can request a specific card's feedback panel.
   autoOpenFeedbackEdgeId = null,
   onFeedbackAutoOpened,
+  // Phase 74b: curated tags. tagGroups is the community's group list (resolves
+  // chips + feeds the Edit-mode picker). canEditTags gates the picker (curated
+  // owner in edit mode). onTagsChanged refreshes after a set (silent reload).
+  tagGroups = [],
+  canEditTags = false,
+  onTagsChanged,
 }) => {
+  // Phase 74b: which card's tag picker is open (keyed by edge_id).
+  const [tagPickerEdgeId, setTagPickerEdgeId] = useState(null);
+  const questionTagGroups = tagGroups.filter((g) => g.appliesTo === 'question' || g.appliesTo === 'both');
+  const setEdgeTags = async (edgeId, groupId, valueIds) => {
+    await tagsAPI.setEdgeTags(edgeId, groupId, valueIds);
+    if (onTagsChanged) onTagsChanged();
+  };
   // Phase 72e-1: which card's feedback panel is open (keyed by edge_id).
   const [feedbackEdgeId, setFeedbackEdgeId] = useState(null);
 
@@ -113,6 +129,14 @@ const ConceptGrid = ({
     window.addEventListener('click', handleClick);
     return () => window.removeEventListener('click', handleClick);
   }, [openNested]);
+
+  // Phase 74b: close the tag picker on any outside click.
+  useEffect(() => {
+    if (tagPickerEdgeId == null) return;
+    const handleClick = () => setTagPickerEdgeId(null);
+    window.addEventListener('click', handleClick);
+    return () => window.removeEventListener('click', handleClick);
+  }, [tagPickerEdgeId]);
 
   const handleCardContextMenu = (e, child) => {
     e.preventDefault();
@@ -311,6 +335,32 @@ const ConceptGrid = ({
                     </div>
                   );
                 })()}
+                {/* Phase 74b: tag chips (question/edge tags) below the count, and
+                    an Edit-mode Tags picker (curated owners). */}
+                {tagGroups.length > 0 && (concept.tagValueIds || canEditTags) && (
+                  <div style={styles.tagRow} onClick={(e) => e.stopPropagation()}>
+                    <TagChips groups={tagGroups} valueIds={concept.tagValueIds || []} />
+                    {canEditTags && (
+                      <div style={styles.tagPickerWrap}>
+                        <button
+                          type="button"
+                          style={styles.tagEditBtn}
+                          title="Edit this question's tags"
+                          onClick={(e) => { e.stopPropagation(); setTagPickerEdgeId(tagPickerEdgeId === concept.edge_id ? null : concept.edge_id); }}
+                        >Tags</button>
+                        {tagPickerEdgeId === concept.edge_id && (
+                          <TagPicker
+                            groups={questionTagGroups}
+                            valueIds={concept.tagValueIds || []}
+                            onSetGroup={(groupId, valueIds) => setEdgeTags(concept.edge_id, groupId, valueIds)}
+                            onClose={() => setTagPickerEdgeId(null)}
+                            title="Question tags"
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {/* Phase 73: ungroup control (curated edit mode, questions with children). */}
                 {editMode && onUngroup && Number(concept.child_count) > 0 && (
                   <button
@@ -355,6 +405,9 @@ const ConceptGrid = ({
                   isGuest={isGuest}
                   onRequestLogin={onRequestLogin}
                   onChanged={onAnswersChanged}
+                  tagGroups={tagGroups}
+                  canEditTags={canEditTags}
+                  onTagsChanged={onTagsChanged}
                 />
               )}
 
@@ -742,6 +795,24 @@ const styles = {
     fontSize: '14px',
     color: '#888',
     fontFamily: '"EB Garamond", Georgia, serif',
+  },
+  tagRow: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '6px',
+    marginTop: '6px',
+  },
+  tagPickerWrap: { position: 'relative' },
+  tagEditBtn: {
+    fontSize: '11px',
+    color: '#777',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    border: '1px solid #cfc9bd',
+    borderRadius: '10px',
+    padding: '1px 8px',
+    backgroundColor: 'white',
+    cursor: 'pointer',
   },
   feedbackFooter: {
     display: 'flex',

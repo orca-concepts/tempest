@@ -1,6 +1,23 @@
 const pool = require('../config/database');
 const communityAccess = require('../utils/communityAccess');
 const { orcidForDisplay } = require('../utils/orcidValidator');
+const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads');
+
+// Phase 74b: attach tagValueIds (edges) and per-answer tagValueIds (links) to a
+// set of curated card rows that already carry answers[]. One edge query + one
+// link query; mutates the rows in place.
+async function attachCuratedTags(rows) {
+  if (!rows || rows.length === 0) return;
+  const edgeIds = rows.map((r) => r.edge_id);
+  const edgeTags = await loadEdgeTagValueIds(edgeIds);
+  const answerIds = [];
+  for (const r of rows) for (const a of (r.answers || [])) answerIds.push(a.id);
+  const linkTags = await loadLinkTagValueIds(answerIds);
+  for (const r of rows) {
+    r.tagValueIds = edgeTags.get(r.edge_id) || [];
+    for (const a of (r.answers || [])) a.tagValueIds = linkTags.get(a.id) || [];
+  }
+}
 
 // ============================================================
 // Phase 72b: curated answers + recency sorting (shared helpers)
@@ -355,6 +372,9 @@ const conceptsController = {
         for (const root of result.rows) {
           root.openFeedbackCount = feedbackByEdge.get(root.edge_id) || 0;
         }
+
+        // Phase 74b: tagValueIds per root question and per answer (curated only).
+        await attachCuratedTags(result.rows);
       } else if (modeRow.rows[0]?.mode !== 'curated' && result.rows.length > 0) {
         // Phase 72f: open communities attach the top link per root row for the
         // in-card link preview. link_count is already selected above.
@@ -632,6 +652,9 @@ const conceptsController = {
         for (const child of childrenResult.rows) {
           child.openFeedbackCount = feedbackByEdge.get(child.edge_id) || 0;
         }
+
+        // Phase 74b: tagValueIds per child question and per answer (curated only).
+        await attachCuratedTags(childrenResult.rows);
       } else if (communityMode !== 'curated' && childrenResult.rows.length > 0) {
         // Phase 72f: open communities attach the top link per child row for the
         // in-card link preview. link_count is already selected above.
@@ -673,9 +696,15 @@ const conceptsController = {
       // answers under its title (leaf questions have no child rows). One small
       // indexed query; same shape as the children answers[].
       let currentAnswers = null;
+      let currentTagValueIds = null;
       if (communityMode === 'curated' && currentEdgeId) {
         const m = await loadAnswersByEdge([currentEdgeId]);
         currentAnswers = m.get(currentEdgeId) || [];
+        // Phase 74b: the page's own question tags + its answers' tags.
+        const edgeTags = await loadEdgeTagValueIds([currentEdgeId]);
+        currentTagValueIds = edgeTags.get(currentEdgeId) || [];
+        const linkTags = await loadLinkTagValueIds(currentAnswers.map((a) => a.id));
+        for (const a of currentAnswers) a.tagValueIds = linkTags.get(a.id) || [];
       }
 
       res.json({
@@ -687,6 +716,7 @@ const conceptsController = {
         currentEdgeId,
         currentEdgeDeleted,
         currentAnswers,
+        currentTagValueIds,
         altParentCount,
         tunnelLinkCount,
         communityId: concept.community_id,

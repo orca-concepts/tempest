@@ -771,6 +771,11 @@ const createTables = async () => {
     // database level (existing answers and all open-community links have none).
     await client.query(`ALTER TABLE concept_links ADD COLUMN IF NOT EXISTS publisher VARCHAR(200)`);
 
+    // Phase 75c (revised December 19, 2026): when a community is copied, the copier
+    // becomes the poster of every copied answer (added_by = copier). The original
+    // poster is preserved here for credit. NULL for everything not made by a copy.
+    await client.query(`ALTER TABLE concept_links ADD COLUMN IF NOT EXISTS original_added_by INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+
     // ============================================================
     // Concept Link Votes table (Phase 6)
     // Simple upvote system for web links. One vote per user per

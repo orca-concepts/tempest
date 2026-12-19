@@ -135,13 +135,14 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
   );
 
   // ── Concepts: one new concept per distinct source concept used by a visible
-  // edge (same name, created_by kept). Map old→new by name (unique per community). ──
+  // edge (same name). The copier is the creator of everything in the copy (Phase 75c
+  // revised). Map old→new by name (unique per community). ──
   await client.query(
     `INSERT INTO concepts (name, community_id, created_by)
-     SELECT c.name, $1, c.created_by
+     SELECT c.name, $1, $2
        FROM concepts c
       WHERE c.id IN (SELECT DISTINCT child_id FROM vedges)`,
-    [newCid]
+    [newCid, userId]
   );
   await client.query(
     `CREATE TEMP TABLE cmap ON COMMIT DROP AS
@@ -164,15 +165,16 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
                   FROM unnest(v.graph_path) WITH ORDINALITY AS g(elem, ord)
                   JOIN cmap gm ON gm.old_id = g.elem
               ), '{}')::int[] AS new_path,
-              v.attribute_id,
-              v.created_by
+              v.attribute_id
          FROM vedges v
          JOIN cmap cm ON cm.old_id = v.child_id
          LEFT JOIN cmap pm ON pm.old_id = v.parent_id`
   );
+  // created_by = the copier (Phase 75c revised).
   await client.query(
     `INSERT INTO edges (parent_id, child_id, graph_path, attribute_id, created_by)
-     SELECT new_parent, new_child, new_path, attribute_id, created_by FROM estage`
+     SELECT new_parent, new_child, new_path, attribute_id, $1 FROM estage`,
+    [userId]
   );
   await client.query(
     `CREATE TEMP TABLE emap ON COMMIT DROP AS
@@ -186,13 +188,29 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
   );
 
   // ── Answers (concept_links, not legal-held). Fields kept per the spec; no votes
-  // or addenda; created_at defaults to now. ──
+  // or addenda; created_at defaults to now. The copier becomes the poster
+  // (added_by); the first poster is kept in original_added_by — COALESCE so a copy
+  // of a copy still credits the first poster (Phase 75c revised).
+  //
+  // An explicit old→new link map (lmap) is built by pre-assigning new ids from the
+  // concept_links id sequence, then inserting with those ids. This replaces matching
+  // old to new links by content: concept_links has no uniqueness on (edge_id, url),
+  // so two identical answers on one edge would each match both new rows and could
+  // duplicate a link_tags primary key, failing the whole copy. ──
   await client.query(
-    `INSERT INTO concept_links (edge_id, url, title, comment, published_on, publisher, added_by)
-     SELECT em.new_edge, cl.url, cl.title, cl.comment, cl.published_on, cl.publisher, cl.added_by
-       FROM concept_links cl
-       JOIN emap em ON em.old_edge = cl.edge_id
-      WHERE cl.legal_hold = false`
+    `CREATE TEMP TABLE lmap ON COMMIT DROP AS
+       SELECT cl.id AS old_link,
+              nextval(pg_get_serial_sequence('concept_links', 'id'))::int AS new_link,
+              em.new_edge, cl.url, cl.title, cl.comment, cl.published_on, cl.publisher,
+              COALESCE(cl.original_added_by, cl.added_by) AS original_added_by
+         FROM concept_links cl
+         JOIN emap em ON em.old_edge = cl.edge_id
+        WHERE cl.legal_hold = false`
+  );
+  await client.query(
+    `INSERT INTO concept_links (id, edge_id, url, title, comment, published_on, publisher, added_by, original_added_by)
+     SELECT new_link, new_edge, url, title, comment, published_on, publisher, $1, original_added_by FROM lmap`,
+    [userId]
   );
 
   // ── Tags + raised-by (curated sources only; open sources have none). ──
@@ -200,9 +218,9 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
     // Groups (map old→new by name, unique per community).
     await client.query(
       `INSERT INTO tag_groups (community_id, name, applies_to, multi, show_on_cards, position, created_by)
-       SELECT $1, name, applies_to, multi, show_on_cards, position, created_by
+       SELECT $1, name, applies_to, multi, show_on_cards, position, $3
          FROM tag_groups WHERE community_id = $2`,
-      [newCid, srcId]
+      [newCid, srcId, userId]
     );
     await client.query(
       `CREATE TEMP TABLE gmap ON COMMIT DROP AS
@@ -225,41 +243,36 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
            JOIN gmap gm ON gm.old_group = ov.group_id
            JOIN tag_values nv ON nv.group_id = gm.new_group AND LOWER(nv.label) = LOWER(ov.label)`
     );
-    // Edge tags.
+    // Edge tags — added_by = the copier (Phase 75c revised).
     await client.query(
       `INSERT INTO edge_tags (edge_id, value_id, added_by)
-       SELECT em.new_edge, vm.new_value, et.added_by
+       SELECT em.new_edge, vm.new_value, $1
          FROM edge_tags et
          JOIN emap em ON em.old_edge = et.edge_id
          JOIN vmap vm ON vm.old_value = et.value_id
-       ON CONFLICT DO NOTHING`
+       ON CONFLICT DO NOTHING`,
+      [userId]
     );
-    // Link tags — map the old link to the new link by all copied fields (there is
-    // no unique (edge,url) key; duplicate-identical answers are semantically one, so
-    // ON CONFLICT DO NOTHING is safe). NULL-safe equality via IS NOT DISTINCT FROM.
+    // Link tags — use the explicit old→new link map (lmap), so each old link's tags
+    // land only on its own new link even when two identical answers share an edge.
+    // added_by on the new tag = the copier.
     await client.query(
       `INSERT INTO link_tags (link_id, value_id, added_by)
-       SELECT nl.id, vm.new_value, lt.added_by
+       SELECT lm.new_link, vm.new_value, $1
          FROM link_tags lt
-         JOIN concept_links ol ON ol.id = lt.link_id
-         JOIN emap em ON em.old_edge = ol.edge_id
-         JOIN concept_links nl ON nl.edge_id = em.new_edge
-          AND nl.url = ol.url
-          AND nl.title IS NOT DISTINCT FROM ol.title
-          AND nl.comment IS NOT DISTINCT FROM ol.comment
-          AND nl.published_on IS NOT DISTINCT FROM ol.published_on
-          AND nl.publisher IS NOT DISTINCT FROM ol.publisher
-          AND nl.added_by IS NOT DISTINCT FROM ol.added_by
+         JOIN lmap lm ON lm.old_link = lt.link_id
          JOIN vmap vm ON vm.old_value = lt.value_id
-       ON CONFLICT DO NOTHING`
+       ON CONFLICT DO NOTHING`,
+      [userId]
     );
-    // Raised-by.
+    // Raised-by — added_by = the copier (Phase 75c revised).
     await client.query(
       `INSERT INTO edge_raised_by (edge_id, url, title, added_by)
-       SELECT em.new_edge, rb.url, rb.title, rb.added_by
+       SELECT em.new_edge, rb.url, rb.title, $1
          FROM edge_raised_by rb
          JOIN emap em ON em.old_edge = rb.edge_id
-       ON CONFLICT (edge_id, url) DO NOTHING`
+       ON CONFLICT (edge_id, url) DO NOTHING`,
+      [userId]
     );
   }
 

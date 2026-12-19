@@ -131,12 +131,29 @@ async function run() {
   check('copy: leaf edge parent=newMid, path=[newRoot,newMid]', nb && nb.parent_id === ncMid && nb.graph_path.length === 2 && nb.graph_path[0] === ncRoot && nb.graph_path[1] === ncMid, JSON.stringify(nb));
   check('copy: new concept ids differ from source', ncRoot !== R && ncMid !== Aq, `${ncRoot},${ncMid}`);
 
-  // Answer copied with original added_by + publisher; legal-held link excluded.
-  const nAns = (await pool.query(`SELECT url,title,comment,to_char(published_on,'YYYY-MM-DD') pub,publisher,added_by FROM concept_links WHERE edge_id=$1`, [nb.id])).rows;
-  check('copy: one answer on leaf, fields + original added_by kept, legal-held excluded', nAns.length === 1 &&
-    nAns[0].url === 'https://papers.test/leaf' && nAns[0].publisher === 'J. Test' && nAns[0].pub === '2025-02-01' && nAns[0].added_by === other, JSON.stringify(nAns));
+  // Answer copied: fields kept; the COPIER is now the poster (added_by), the
+  // original poster preserved in original_added_by; legal-held link excluded.
+  const nAns = (await pool.query(`SELECT id,url,title,comment,to_char(published_on,'YYYY-MM-DD') pub,publisher,added_by,original_added_by FROM concept_links WHERE edge_id=$1`, [nb.id])).rows;
+  check('copy: one answer on leaf, fields kept, added_by=copier, original_added_by=source poster, legal-held excluded', nAns.length === 1 &&
+    nAns[0].url === 'https://papers.test/leaf' && nAns[0].publisher === 'J. Test' && nAns[0].pub === '2025-02-01' &&
+    nAns[0].added_by === copier && nAns[0].original_added_by === other, JSON.stringify(nAns));
   const heldInCopy = (await pool.query(`SELECT COUNT(*)::int n FROM concept_links cl JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id WHERE c.community_id=$1 AND cl.url='https://papers.test/held'`, [NC])).rows[0].n;
   check('copy: legal-held link not present', heldInCopy === 0);
+
+  // Phase 75c revised: the copier is the creator/poster of EVERYTHING in the copy.
+  const creatorRows = (await pool.query(
+    `SELECT
+       (SELECT COUNT(*)::int FROM concepts WHERE community_id=$1 AND (created_by <> $2 OR created_by IS NULL)) AS bad_concepts,
+       (SELECT COUNT(*)::int FROM edges e JOIN concepts c ON c.id=e.child_id WHERE c.community_id=$1 AND (e.created_by <> $2 OR e.created_by IS NULL)) AS bad_edges,
+       (SELECT COUNT(*)::int FROM concept_links cl JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id WHERE c.community_id=$1 AND (cl.added_by <> $2 OR cl.added_by IS NULL)) AS bad_links,
+       (SELECT COUNT(*)::int FROM edge_tags et JOIN edges e ON e.id=et.edge_id JOIN concepts c ON c.id=e.child_id WHERE c.community_id=$1 AND (et.added_by <> $2 OR et.added_by IS NULL)) AS bad_edge_tags,
+       (SELECT COUNT(*)::int FROM link_tags lt JOIN concept_links cl ON cl.id=lt.link_id JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id WHERE c.community_id=$1 AND (lt.added_by <> $2 OR lt.added_by IS NULL)) AS bad_link_tags,
+       (SELECT COUNT(*)::int FROM edge_raised_by rb JOIN edges e ON e.id=rb.edge_id JOIN concepts c ON c.id=e.child_id WHERE c.community_id=$1 AND (rb.added_by <> $2 OR rb.added_by IS NULL)) AS bad_raised,
+       (SELECT COUNT(*)::int FROM tag_groups WHERE community_id=$1 AND (created_by <> $2 OR created_by IS NULL)) AS bad_groups`,
+    [NC, copier]
+  )).rows[0];
+  check('copy: copier is the creator/poster of every concept, edge, link, tag and raised-by row',
+    Object.values(creatorRows).every((v) => v === 0), JSON.stringify(creatorRows));
 
   // Tags recreated on question + answer.
   const etCopy = (await pool.query(`SELECT tv.label,tg.name FROM edge_tags et JOIN tag_values tv ON tv.id=et.value_id JOIN tag_groups tg ON tg.id=tv.group_id WHERE et.edge_id=$1`, [nb.id])).rows;
@@ -166,6 +183,69 @@ async function run() {
   await pool.query(`UPDATE concepts SET name='LeafQ RENAMED' WHERE id=$1`, [ncMid === null ? -1 : (await pool.query(`SELECT id FROM concepts WHERE community_id=$1 AND name='LeafQ'`, [NC])).rows[0].id]);
   const srcLeafName = (await pool.query('SELECT name FROM concepts WHERE id=$1', [Bq])).rows[0].name;
   check('independence: renaming the copy does not change the source', srcLeafName === 'LeafQ', srcLeafName);
+
+  // ---- Copy of a copy keeps the FIRST poster in original_added_by ----
+  const copy2 = await api(A, 'POST', `/communities/${NC}/copy`, copierTok, { name: 'Copy of a copy ' + (ctr++), dryRun: false });
+  if (copy2.data && copy2.data.community) created.communities.push(copy2.data.community.id);
+  const NC2 = copy2.data.community.id;
+  const nAns2 = (await pool.query(
+    `SELECT cl.added_by, cl.original_added_by FROM concept_links cl JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id
+      WHERE c.community_id=$1 AND cl.url='https://papers.test/leaf'`, [NC2])).rows;
+  check('copy of a copy: added_by=copier, original_added_by still the first poster', nAns2.length === 1 &&
+    nAns2[0].added_by === copier && nAns2[0].original_added_by === other, JSON.stringify(nAns2));
+
+  // ---- Deleting the original poster's account nulls original_added_by (FK), copy otherwise intact ----
+  const delRes = await api(A, 'POST', '/auth/delete-account', tok(other));
+  const afterDel = (await pool.query(
+    `SELECT cl.id, cl.url, cl.added_by, cl.original_added_by FROM concept_links cl JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id
+      WHERE c.community_id=$1 AND cl.url='https://papers.test/leaf'`, [NC])).rows;
+  check('delete original poster: original_added_by becomes NULL, link intact with copier as poster',
+    delRes.status === 200 && afterDel.length === 1 && afterDel[0].original_added_by === null &&
+    afterDel[0].added_by === copier && afterDel[0].url === 'https://papers.test/leaf',
+    JSON.stringify({ delStatus: delRes.status, afterDel }));
+
+  // ===================== TWO IDENTICAL TAGGED ANSWERS ON ONE EDGE =====================
+  // concept_links has no uniqueness on (edge_id, url), so a question can carry two
+  // identical answers. Each must keep only its own tags in the copy (the old
+  // content-match join confused them). The copy must succeed.
+  {
+    const DUP = await mkCommunity('Dup Answers', 'curated');
+    await addOwner(DUP, owner);
+    const dq = await mkConceptBy(DUP, 'DupQ', owner); const de = await mkEdge(null, dq, [], { by: owner });
+    // Two identical answers (same url/title/comment/date/publisher/poster).
+    const opts = { title: 'Same paper', comment: 'Same comment', published: '2025-05-01', publisher: 'Same J' };
+    const d1 = await mkLink(de, 'https://papers.test/dup', owner, opts);
+    const d2 = await mkLink(de, 'https://papers.test/dup', owner, opts);
+    // An answer tag group with two values; d1→A, d2→B.
+    const dg = (await pool.query(`INSERT INTO tag_groups (community_id,name,applies_to,multi,show_on_cards,position,created_by) VALUES ($1,'AType','answer',false,true,0,$2) RETURNING id`, [DUP, owner])).rows[0].id;
+    const vA = (await pool.query(`INSERT INTO tag_values (group_id,label,position) VALUES ($1,'A',0) RETURNING id`, [dg])).rows[0].id;
+    const vB = (await pool.query(`INSERT INTO tag_values (group_id,label,position) VALUES ($1,'B',1) RETURNING id`, [dg])).rows[0].id;
+    await pool.query('INSERT INTO link_tags (link_id,value_id,added_by) VALUES ($1,$2,$3)', [d1, vA, owner]);
+    await pool.query('INSERT INTO link_tags (link_id,value_id,added_by) VALUES ($1,$2,$3)', [d2, vB, owner]);
+
+    const dupCopy = await api(A, 'POST', `/communities/${DUP}/copy`, copierTok, { name: 'Copy of Dup ' + (ctr++), dryRun: false });
+    if (dupCopy.data && dupCopy.data.community) created.communities.push(dupCopy.data.community.id);
+    check('dup answers: copy succeeds', dupCopy.status === 201, JSON.stringify(dupCopy.data));
+
+    if (dupCopy.status === 201) {
+      const DC = dupCopy.data.community.id;
+      const newLinks = (await pool.query(
+        `SELECT cl.id FROM concept_links cl JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id
+          WHERE c.community_id=$1 AND cl.url='https://papers.test/dup'`, [DC])).rows;
+      // Per-link tag labels in the copy.
+      const perLink = await Promise.all(newLinks.map((l) => pool.query(
+        `SELECT tv.label FROM link_tags lt JOIN tag_values tv ON tv.id=lt.value_id WHERE lt.link_id=$1 ORDER BY tv.label`, [l.id])
+        .then((r) => r.rows.map((x) => x.label)).catch(() => [])));
+      const totalTags = (await pool.query(
+        `SELECT COUNT(*)::int n FROM link_tags lt JOIN concept_links cl ON cl.id=lt.link_id JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id
+          WHERE c.community_id=$1`, [DC])).rows[0].n;
+      const labelSets = perLink.map((s) => s.join(',')).sort();
+      check('dup answers: two answers copied, each carries exactly its own one tag ({A},{B}), 2 tags total',
+        newLinks.length === 2 && totalTags === 2 && perLink.every((s) => s.length === 1) &&
+        labelSets.length === 2 && labelSets[0] === 'A' && labelSets[1] === 'B',
+        JSON.stringify({ perLink, totalTags }));
+    }
+  }
 
   // ===================== OPEN SOURCE, multi-parent =====================
   const OPN = await mkCommunity('Src Open', 'open');

@@ -10,7 +10,7 @@ Planned December 19, 2026. Three sub-phases, each built and committed separately
 4. **Any logged-in user can copy any community they can see.**
 5. **A copy is always a curated community** whose only owner is the copier. Copying an open community turns its links into answers.
 6. **What a copy carries:** questions, their structure, answers or links (url, title, publication date, comment, "Published in", original author), tags and raised-by links. **Not copied:** votes of any kind, reader feedback, owners, import history, anything hidden or soft-deleted (with everything beneath it), and anything under legal hold.
-7. **Credit and snapshot.** Copied answers keep their original `added_by`. The copy shows "Copied from [source] on [date]", linking to the source. A copy is a one-time snapshot: later changes to either side never flow across.
+7. **Credit and snapshot.** The copier is the poster of everything in the copy (`added_by` / `created_by` = copier), because they chose to republish it there and are responsible for it in the new community (including for copyright notices and strikes). The original poster of each answer or link is kept in `concept_links.original_added_by` for credit (revised December 19, 2026, after 75c was first built; it had kept the original `added_by`). The copy shows "Copied from [source] on [date]", linking to the source. A copy is a one-time snapshot: later changes to either side never flow across.
 8. **Legal:** a line about copies goes into the Terms redlines already with the attorney; copying does not wait for it (content stays on Orca, authors credited).
 
 ---
@@ -69,6 +69,7 @@ Planned December 19, 2026. Three sub-phases, each built and committed separately
 ## 75c — Copying a community
 
 ### 75c-1. Schema (idempotent in `migrate.js`)
+- **`concept_links`** gains `original_added_by` (FK users, SET NULL, nullable): for a copied answer or link, the User who first posted it. Null for everything not made by a copy.
 - **`communities`** gains `copied_from_id` (FK communities, SET NULL), `copied_from_name` (VARCHAR 255, the source's name at copy time, kept if the source is later renamed or deleted), `copied_at` (TIMESTAMPTZ). All nullable.
 
 ### 75c-2. API
@@ -80,10 +81,10 @@ Planned December 19, 2026. Three sub-phases, each built and committed separately
 
 ### 75c-3. What the copy does
 - Creates a `curated` community (name and description from the body; slug by the app's slug rules; `created_by` = copier; copier as the only `community_owners` row; `copied_from_*` set).
-- **Questions and structure:** every visible edge of the source (not hidden, not soft-deleted, not `legal_hold`, and no hidden, deleted or legal-held edge above it) is copied. Each distinct concept becomes a new concept in the new community (same name, `created_by` kept). Each copied edge gets the new concept ids and a `graph_path` rewritten through the old-to-new concept map; `attribute_id` and `created_by` kept; `created_at` = now. Open communities' multiple placements of one question are all copied, as separate edges of the one new concept.
-- **Answers:** every `concept_links` row on a copied edge that is not `legal_hold` becomes a new row on the new edge with the same `url`, `title`, `comment`, `published_on`, `publisher` and `added_by`. Open-community links without `published_on` stay without it; curated display must handle a missing date (show nothing where the date would be) and sort such answers last. Link votes and addenda are not copied.
-- **Tags** (curated sources only): tag groups and values (names, settings, positions) are recreated in the new community; `edge_tags` and `link_tags` are recreated on the new edges and links. `added_by` kept.
-- **Raised-by** (curated sources only): `edge_raised_by` rows recreated on the new edges.
+- **Questions and structure:** every visible edge of the source (not hidden, not soft-deleted, not `legal_hold`, and no hidden, deleted or legal-held edge above it) is copied. Each distinct concept becomes a new concept in the new community (same name, `created_by` = the copier). Each copied edge gets the new concept ids and a `graph_path` rewritten through the old-to-new concept map; `attribute_id` kept, `created_by` = the copier; `created_at` = now. Open communities' multiple placements of one question are all copied, as separate edges of the one new concept.
+- **Answers:** every `concept_links` row on a copied edge that is not `legal_hold` becomes a new row on the new edge with the same `url`, `title`, `comment`, `published_on` and `publisher`; `added_by` = the copier; `original_added_by` = the source row's `original_added_by` if set (a copy of a copy), else its `added_by`. Open-community links without `published_on` stay without it; curated display must handle a missing date (show nothing where the date would be) and sort such answers last. Link votes and addenda are not copied.
+- **Tags** (curated sources only): tag groups and values (names, settings, positions) are recreated in the new community; `edge_tags` and `link_tags` are recreated on the new edges and links, `added_by` = the copier.
+- **Raised-by** (curated sources only): `edge_raised_by` rows recreated on the new edges, `added_by` = the copier.
 - **Not copied:** votes (save, swap, link, feedback), vote sets, feedback items and replies, owners, import sources, runs and maps (importing the same source into a copy later treats everything as new), moderation flags and comments, graph tabs.
 - Performance: set-based SQL (insert-select with mapping tables), not one query per row. The 3,014-question test community should copy in a few seconds.
 

@@ -808,4 +808,42 @@ then `node phase75a-test.js`. Last run (December 19, 2026): search over the
 - [ ] The behaviour applies on the root page, question pages, and the curated search-only bar (all three mount the same `SearchField`)
 - [ ] `npm run build` passes
 
+## Phase 75b — Raised-by links (curated communities only)
+
+Scripted API coverage lives in `backend/phase75b-test.js` (22 checks, all passing),
+run against the test launcher `backend/phase75b-launch.js` on PORT 5051 (which mocks
+Safe Browsing to flag any URL containing `unsafe-sentinel`, since no SB key exists
+locally). Re-run: `PORT=5051 node phase75b-launch.js` then `node phase75b-test.js`.
+A read-only import of the real extractor file
+(`question-extraction/runs/mechinterp-decomposition/orca-import.json`) into a NEW
+scratch curated community applied raised-by to **395 questions** (matching the file)
+and **962 answers** showed `raisedCount > 0`; dry-run and real counts agreed; the
+scratch community was deleted afterwards.
+
+### 75b-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly
+- [ ] `\d edge_raised_by` — `id`, `edge_id` (FK edges CASCADE), `url` VARCHAR(2048) NOT NULL, `title` VARCHAR(255), `added_by` (FK users SET NULL), `created_at`; UNIQUE `(edge_id, url)`; index `idx_edge_raised_by_url` on `url`
+- [ ] `import_map` has an `imported_raised_by JSONB` column (nullable)
+
+### 75b-2 — Import format + importer
+- [ ] `docs/IMPORT_FORMAT.md` documents the optional `questions[].raised_by` field, extends validation rule 4 (1–20 unique http/https URLs ≤2048), and documents the raised-by re-import rule; the format version stays `orca-import/1`
+- [ ] A file with a question's `raised_by` sets it on import (titles taken from an answer with the same URL); `counts.raisedByChanged` reflects it
+- [ ] Re-import with a changed set, untouched in Orca → applied; after an owner edits raised-by in Orca, re-import lists a conflict and keeps the owner's set
+- [ ] An invalid `raised_by` (not an array, empty, >20, bad/overlong URL, duplicate) fails whole-file validation (400 `invalid_import`, no changes)
+- [ ] Raised-by URLs ride the same Safe Browsing batch as answer URLs; an unsafe one is skipped and listed in `unsafeUrls`
+
+### 75b-3 — API (`/api/raised-by`)
+- [ ] `POST /edges/:edgeId/set` (curated owner): sets/replaces/clears the list; dedupes trimmed URLs; 400 `invalid_url`, 400 `raised_by_limit` (>20), 400 `unsafe_url`; reader → 403 `curated_owner_only`, guest → 401, open community → 403 `curated_only`; rate-limited (`tagWriteLimiter`)
+- [ ] `GET /raised-by/papers?communityId=&q=` (guest): distinct trimmed answer URLs with their most recent title, `q` filters title/URL, ≤20, scoped to the community; open community → empty
+- [ ] Read paths (curated only, omitted in open): `raisedBy` on `GET /concepts/root` rows, `GET /concepts/:id` children and `currentRaisedBy`; `raisedQuestions` + `raisedCount` on curated answers (`answers[]`, `currentAnswers`, and `GET /votes/web-links/:edgeId`)
+- [ ] `linkId` rule: among visible answers with the paper's URL, the one whose edge shares the longest leading `graph_path` with the raised question (a sibling answer wins over a distant one), ties to the oldest answer; `title` falls back to the most recently created answer's title, else null
+- [ ] Hidden / soft-deleted / legal-held raised questions are not listed in `raisedQuestions`; all read helpers run a fixed number of queries (no per-row query)
+
+### 75b-4 — Interface
+- [ ] On a curated answer, when `raisedCount > 0`, a muted "Raised N open question(s)" expander (`RaisedByExpander`, collapsed by default); each listed question opens at its placement (`graphPath`)
+- [ ] On a question card and the question's own page, when `raisedBy` is non-empty, a muted "Raised by" line (`RaisedByLine`) below the text and tag chips: each paper's title (or the URL's host); a title with a `linkId` opens `/link/:id`, without one opens the external URL in a new tab (`noopener noreferrer`)
+- [ ] In Edit mode (curated owners) a "Raised by" button (`RaisedByPanel`) beside the Tags picker on each card and on the question page: current list with per-paper remove, a search over `/api/raised-by/papers`, "Add a paper by link" (URL + optional title), one Save call; no `window.confirm`
+- [ ] Raised-by appears in View and Edit mode, not in graph view or search results; open communities show nothing
+- [ ] All controls are `<button>`s / anchors; inline styles with explicit `fontFamily`; no colored buttons, emoji, or italics; `npm run build` passes
+
 **END OF TESTING CHECKLIST**

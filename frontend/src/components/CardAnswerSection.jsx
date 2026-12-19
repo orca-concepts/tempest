@@ -4,6 +4,7 @@ import LinkifiedText from './LinkifiedText';
 import EditableField from './EditableField';
 import TagChips from './TagChips';
 import TagPicker from './TagPicker';
+import RaisedByExpander from './RaisedByExpander';
 
 // Phase 72b: the answer section rendered inside a question card in curated
 // communities. Reader view shows each answer's title (external link), publication
@@ -22,6 +23,8 @@ const CardAnswerSection = ({
   tagGroups = [],
   canEditTags = false,
   onTagsChanged,
+  // Phase 75b: open a raised question at its placement. onOpenQuestion(conceptId, graphPath).
+  onOpenQuestion,
 }) => {
   // Owner management (add/remove/edit) shows only in edit mode.
   const canEdit = canManage && editMode;
@@ -236,6 +239,14 @@ const CardAnswerSection = ({
                     </div>
                   )}
                 </div>
+              )}
+              {/* Phase 75b: the open questions this answer raised (everyone). */}
+              {a.raisedCount > 0 && (
+                <RaisedByExpander
+                  count={a.raisedCount}
+                  questions={a.raisedQuestions || []}
+                  onOpenQuestion={onOpenQuestion}
+                />
               )}
               {canEdit && (
                 <div style={styles.answerUrlRow}>

@@ -2,6 +2,7 @@ const pool = require('../config/database');
 const communityAccess = require('../utils/communityAccess');
 const { orcidForDisplay } = require('../utils/orcidValidator');
 const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads');
+const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
 
 // Phase 74b: attach tagValueIds (edges) and per-answer tagValueIds (links) to a
 // set of curated card rows that already carry answers[]. One edge query + one
@@ -16,6 +17,26 @@ async function attachCuratedTags(rows) {
   for (const r of rows) {
     r.tagValueIds = edgeTags.get(r.edge_id) || [];
     for (const a of (r.answers || [])) a.tagValueIds = linkTags.get(a.id) || [];
+  }
+}
+
+// Phase 75b: attach raisedBy (per question row) and raisedQuestions/raisedCount
+// (per answer) to curated card rows. One edge lookup + one answer lookup; mutates
+// in place. Curated only — callers gate on mode.
+async function attachCuratedRaisedBy(rows, communityId) {
+  if (!rows || rows.length === 0) return;
+  const edgeIds = rows.map((r) => r.edge_id);
+  const rbByEdge = await loadRaisedByForEdges(edgeIds, communityId);
+  const answerIds = [];
+  for (const r of rows) for (const a of (r.answers || [])) answerIds.push(a.id);
+  const rqByLink = await loadRaisedQuestionsForLinks(answerIds, communityId);
+  for (const r of rows) {
+    r.raisedBy = rbByEdge.get(r.edge_id) || [];
+    for (const a of (r.answers || [])) {
+      const rq = rqByLink.get(a.id) || { questions: [], count: 0 };
+      a.raisedQuestions = rq.questions;
+      a.raisedCount = rq.count;
+    }
   }
 }
 
@@ -375,6 +396,8 @@ const conceptsController = {
 
         // Phase 74b: tagValueIds per root question and per answer (curated only).
         await attachCuratedTags(result.rows);
+        // Phase 75b: raisedBy per root question and raisedQuestions per answer.
+        await attachCuratedRaisedBy(result.rows, cid);
       } else if (modeRow.rows[0]?.mode !== 'curated' && result.rows.length > 0) {
         // Phase 72f: open communities attach the top link per root row for the
         // in-card link preview. link_count is already selected above.
@@ -655,6 +678,8 @@ const conceptsController = {
 
         // Phase 74b: tagValueIds per child question and per answer (curated only).
         await attachCuratedTags(childrenResult.rows);
+        // Phase 75b: raisedBy per child question and raisedQuestions per answer.
+        await attachCuratedRaisedBy(childrenResult.rows, concept.community_id);
       } else if (communityMode !== 'curated' && childrenResult.rows.length > 0) {
         // Phase 72f: open communities attach the top link per child row for the
         // in-card link preview. link_count is already selected above.
@@ -697,6 +722,7 @@ const conceptsController = {
       // indexed query; same shape as the children answers[].
       let currentAnswers = null;
       let currentTagValueIds = null;
+      let currentRaisedBy = null;
       if (communityMode === 'curated' && currentEdgeId) {
         const m = await loadAnswersByEdge([currentEdgeId]);
         currentAnswers = m.get(currentEdgeId) || [];
@@ -705,6 +731,15 @@ const conceptsController = {
         currentTagValueIds = edgeTags.get(currentEdgeId) || [];
         const linkTags = await loadLinkTagValueIds(currentAnswers.map((a) => a.id));
         for (const a of currentAnswers) a.tagValueIds = linkTags.get(a.id) || [];
+        // Phase 75b: the page's own question raised-by + its answers' raised questions.
+        const rbByEdge = await loadRaisedByForEdges([currentEdgeId], concept.community_id);
+        currentRaisedBy = rbByEdge.get(currentEdgeId) || [];
+        const rqByLink = await loadRaisedQuestionsForLinks(currentAnswers.map((a) => a.id), concept.community_id);
+        for (const a of currentAnswers) {
+          const rq = rqByLink.get(a.id) || { questions: [], count: 0 };
+          a.raisedQuestions = rq.questions;
+          a.raisedCount = rq.count;
+        }
       }
 
       res.json({
@@ -717,6 +752,7 @@ const conceptsController = {
         currentEdgeDeleted,
         currentAnswers,
         currentTagValueIds,
+        currentRaisedBy,
         altParentCount,
         tunnelLinkCount,
         communityId: concept.community_id,

@@ -194,6 +194,19 @@ const Root = ({
     }
   };
 
+  // Phase 75b: open a (raised) question at a specific placement (graphPath).
+  const handleNavigateNested = (conceptId, graphPath) => {
+    if (onNavigate && graphTabId) {
+      onNavigate(graphTabId, {
+        tabType: 'concept',
+        conceptId,
+        path: graphPath || [],
+        viewMode: 'children',
+        label: 'Question',
+      });
+    }
+  };
+
   const handleVote = async (edgeId, hasVoted, childPath) => {
     try {
       if (hasVoted) {
@@ -544,6 +557,8 @@ const Root = ({
                 onNestUnderSibling={(canCreate && !editing && communityMode !== 'curated') ? handleNestUnderSibling : undefined}
                 onFlag={(votingAllowed && !isGuest) ? handleFlag : undefined}
                 onUnflag={(votingAllowed && !isGuest) ? handleUnflag : undefined}
+                onNavigateNested={handleNavigateNested}
+                communityId={communityId}
                 nestMode={nestMode}
                 restructureMode={editing}
                 onUngroup={editing ? handleUngroup : undefined}

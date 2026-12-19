@@ -7,6 +7,8 @@ import EditableField from './EditableField';
 import FeedbackPanel from './FeedbackPanel';
 import TagChips from './TagChips';
 import TagPicker from './TagPicker';
+import RaisedByLine from './RaisedByLine';
+import RaisedByPanel from './RaisedByPanel';
 
 // Phase 72e-1: page-with-pencil feedback icon (inline SVG, not an emoji).
 const FeedbackIcon = () => (
@@ -77,6 +79,9 @@ const ConceptGrid = ({
   tagGroups = [],
   canEditTags = false,
   onTagsChanged,
+  // Phase 75b: raised-by (curated). communityId feeds the owner papers picker;
+  // rows carry raisedBy / answers carry raisedQuestions from the API.
+  communityId = null,
 }) => {
   // Phase 74b: which card's tag picker is open (keyed by edge_id).
   const [tagPickerEdgeId, setTagPickerEdgeId] = useState(null);
@@ -361,6 +366,20 @@ const ConceptGrid = ({
                     )}
                   </div>
                 )}
+                {/* Phase 75b: raised-by line (everyone) + owner editor (edit mode). */}
+                {showAnswers && ((concept.raisedBy && concept.raisedBy.length > 0) || (canEditTags && communityId)) && (
+                  <div style={styles.raisedByRow} onClick={(e) => e.stopPropagation()}>
+                    <RaisedByLine items={concept.raisedBy || []} />
+                    {canEditTags && communityId && (
+                      <RaisedByPanel
+                        edgeId={concept.edge_id}
+                        communityId={communityId}
+                        items={concept.raisedBy || []}
+                        onSaved={onTagsChanged || onAnswersChanged}
+                      />
+                    )}
+                  </div>
+                )}
                 {/* Phase 73: ungroup control (curated edit mode, questions with children). */}
                 {editMode && onUngroup && Number(concept.child_count) > 0 && (
                   <button
@@ -408,6 +427,7 @@ const ConceptGrid = ({
                   tagGroups={tagGroups}
                   canEditTags={canEditTags}
                   onTagsChanged={onTagsChanged}
+                  onOpenQuestion={onNavigateNested}
                 />
               )}
 
@@ -804,6 +824,13 @@ const styles = {
     marginTop: '6px',
   },
   tagPickerWrap: { position: 'relative' },
+  raisedByRow: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '8px',
+    marginTop: '4px',
+  },
   tagEditBtn: {
     fontSize: '11px',
     color: '#777',

@@ -8,6 +8,8 @@ import Breadcrumb from '../components/Breadcrumb';
 import SearchField from '../components/SearchField';
 import SwapModal from '../components/SwapModal';
 import VoteSetBar from '../components/VoteSetBar';
+import RaisedByLine from '../components/RaisedByLine';
+import RaisedByPanel from '../components/RaisedByPanel';
 import CardLinksSection from '../components/CardLinksSection';
 import CardAnswerSection from '../components/CardAnswerSection';
 import HiddenConceptsView from '../components/HiddenConceptsView';
@@ -97,6 +99,8 @@ const Concept = ({
   const [currentAnswers, setCurrentAnswers] = useState(null);
   // Phase 74b: the current question's own tag value ids (curated only).
   const [currentTagValueIds, setCurrentTagValueIds] = useState(null);
+  // Phase 75b: the current question's own raised-by papers (curated only).
+  const [currentRaisedBy, setCurrentRaisedBy] = useState(null);
   // Phase 74b: the community's tag groups, and client-side filter/sort state
   // (per open tab; reset when the community changes).
   const [tagGroups, setTagGroups] = useState([]);
@@ -202,6 +206,7 @@ const Concept = ({
       setCurrentEdgeDeleted(!!response.data.currentEdgeDeleted);
       setCurrentAnswers(response.data.currentAnswers || null);
       setCurrentTagValueIds(response.data.currentTagValueIds || null);
+      setCurrentRaisedBy(response.data.currentRaisedBy || null);
       setAltParentCount(response.data.altParentCount || 0);
       setTunnelLinkCount(response.data.tunnelLinkCount || 0);
       setError(null);
@@ -1016,6 +1021,23 @@ const Concept = ({
                   </div>
                 )}
 
+                {/* Phase 75b: the current question's raised-by line (everyone) and,
+                    in edit mode, the owner's raised-by editor. */}
+                {communityMode === 'curated' && currentEdgeId
+                  && ((currentRaisedBy && currentRaisedBy.length > 0) || editing) && (
+                  <div style={styles.ownTagRow} onClick={(e) => e.stopPropagation()}>
+                    <RaisedByLine items={currentRaisedBy || []} />
+                    {editing && (
+                      <RaisedByPanel
+                        edgeId={currentEdgeId}
+                        communityId={concept?.community_id}
+                        items={currentRaisedBy || []}
+                        onSaved={handleTagsChanged}
+                      />
+                    )}
+                  </div>
+                )}
+
                 {/* Phase 72f: the question's OWN answers/links under its title,
                     both modes. Curated → its answers (owners add/edit/remove in
                     edit mode); open → top link + expandable full list. */}
@@ -1033,6 +1055,7 @@ const Concept = ({
                       tagGroups={tagGroups}
                       canEditTags={editing}
                       onTagsChanged={handleTagsChanged}
+                      onOpenQuestion={handleNavigateNested}
                     />
                   </div>
                 )}
@@ -1125,6 +1148,7 @@ const Concept = ({
                       onFlag={(votingAllowed && !isGuest) ? handleFlag : undefined}
                       onUnflag={(votingAllowed && !isGuest) ? handleUnflag : undefined}
                       onNavigateNested={handleNavigateNested}
+                      communityId={concept?.community_id}
                       nestMode={nestMode}
                       selectedEdgeIds={selectedEdgeIds}
                       onToggleSelect={toggleNestSelect}
@@ -1159,6 +1183,7 @@ const Concept = ({
                     onFlag={(votingAllowed && !isGuest) ? handleFlag : undefined}
                     onUnflag={(votingAllowed && !isGuest) ? handleUnflag : undefined}
                     onNavigateNested={handleNavigateNested}
+                    communityId={concept?.community_id}
                     nestMode={nestMode}
                     restructureMode={editing}
                     onUngroup={editing ? handleUngroup : undefined}

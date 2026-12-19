@@ -489,6 +489,26 @@ const createTables = async () => {
       CREATE INDEX IF NOT EXISTS idx_link_tags_value ON link_tags(value_id);
     `);
 
+    // ── Phase 75b: raised-by links (curated communities only) ──
+    // The papers that raised a question, stored on the EDGE (a question in its
+    // place) like tags, so Phase 73 restructure moves keep them. At most 20 rows
+    // per edge (enforced in the controller). Unique on (edge_id, url); an index
+    // on url backs the reverse lookup (which questions a paper raised).
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS edge_raised_by (
+        id SERIAL PRIMARY KEY,
+        edge_id INTEGER NOT NULL REFERENCES edges(id) ON DELETE CASCADE,
+        url VARCHAR(2048) NOT NULL,
+        title VARCHAR(255),
+        added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (edge_id, url)
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_edge_raised_by_url ON edge_raised_by(url);
+    `);
+
     // ── Phase 74c: importing extractor output into a curated community ──
     // One import_source per (community, external source key). Re-imports of the
     // same source reconcile against import_map (keyed on the source's stable ids)
@@ -537,6 +557,12 @@ const createTables = async () => {
         PRIMARY KEY (source_id, kind, external_id),
         CONSTRAINT import_map_kind_check CHECK (kind IN ('question', 'answer', 'tag_group', 'tag_value'))
       );
+    `);
+
+    // Phase 75b: the sorted raised-by URL list the last import set on a question,
+    // used to tell source changes from owner edits (owner edits win on re-import).
+    await client.query(`
+      ALTER TABLE import_map ADD COLUMN IF NOT EXISTS imported_raised_by JSONB;
     `);
 
     // Votes table (saves)

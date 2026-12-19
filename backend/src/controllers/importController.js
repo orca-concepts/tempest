@@ -54,6 +54,13 @@ function normComment(c) {
   return t ? t : null;
 }
 
+// Shallow equality of two string arrays (already in the same order).
+function arraysEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 // The hash that decides whether an answer changed. Over the normalized stored
 // fields (url, title, date, comment) — publisher is intentionally not part of it,
 // matching the spec ("hash of the answer's url, title, date and comment").
@@ -151,7 +158,31 @@ function validateFile(file, removeIds) {
       if (!text) add(id, null, `Question "${id}" is missing text.`);
       else if (text.length > TEXT_MAX) add(id, text, `Question "${id}" text is too long (${text.length} > ${TEXT_MAX}).`);
       const parent = q.parent == null ? null : trimmed(q.parent);
-      qById.set(id, { id, text, parent, tags: q.tags || null });
+      // Phase 75b: optional raised_by — 1–20 unique http/https URLs (≤2048 each),
+      // the papers that raised this question. Absent field → null (not managed);
+      // present → an array (always ≥1 after validation). Validation rule 4 extends
+      // to these URLs.
+      let raisedBy = null;
+      if (q.raised_by !== undefined) {
+        if (!Array.isArray(q.raised_by)) {
+          add(id, text, `Question "${id}" raised_by must be an array of URLs.`);
+        } else {
+          if (q.raised_by.length < 1 || q.raised_by.length > 20) {
+            add(id, text, `Question "${id}" raised_by must have 1–20 URLs.`);
+          }
+          const seenU = new Set();
+          const urls = [];
+          for (const raw of q.raised_by) {
+            const u = trimmed(raw);
+            if (!/^https?:\/\/.+/i.test(u)) { add(id, text, `Question "${id}" has an invalid raised_by URL.`); continue; }
+            if (u.length > URL_MAX) { add(id, text, `Question "${id}" raised_by URL is too long (max ${URL_MAX}).`); continue; }
+            if (seenU.has(u)) { add(id, text, `Question "${id}" has a duplicate raised_by URL.`); continue; }
+            seenU.add(u); urls.push(u);
+          }
+          raisedBy = urls;
+        }
+      }
+      qById.set(id, { id, text, parent, tags: q.tags || null, raisedBy });
     }
     // parent existence + cycles
     for (const q of qById.values()) {
@@ -423,7 +454,7 @@ const importController = {
         if (lr.rows.length > 0) lastImport = { createdAt: lr.rows[0].created_at, counts: lr.rows[0].counts };
       }
 
-      const counts = { newQuestions: 0, newAnswers: 0, renamed: 0, moved: 0, answersChanged: 0, tagsChanged: 0, conflicts: 0, notInSource: 0, unsafeUrls: 0 };
+      const counts = { newQuestions: 0, newAnswers: 0, renamed: 0, moved: 0, answersChanged: 0, tagsChanged: 0, raisedByChanged: 0, conflicts: 0, notInSource: 0, unsafeUrls: 0 };
       const lists = { conflicts: [], notInSource: [], unsafeUrls: [], warnings: [] };
       if (Array.isArray(file.warnings)) for (const w of file.warnings) if (typeof w === 'string') lists.warnings.push(w);
 
@@ -515,6 +546,16 @@ const importController = {
           for (const q of data.qById.values()) visit(q);
         }
 
+        // Phase 75b: raised-by is applied in a deferred pass (after the one Safe
+        // Browsing batch, which its URLs join). The question loop only records what
+        // needs applying. Titles for raised-by URLs come from a file answer with the
+        // same URL (first one wins).
+        const pendingRaisedBy = [];
+        const fileAnswerTitleByUrl = new Map();
+        for (const a of data.aById.values()) {
+          if (a.url && !fileAnswerTitleByUrl.has(a.url) && a.title) fileAnswerTitleByUrl.set(a.url, a.title);
+        }
+
         for (const q of topo) {
           const mapped = map.get(`question:${q.id}`);
           const liveEdge = mapped && mapped.edge_id ? liveEdgeById.get(mapped.edge_id) : null;
@@ -576,6 +617,8 @@ const importController = {
             counts.newQuestions++;
             await upsertMap(client, sourceId, 'question', q.id, { edge_id: edgeId, imported_text: q.text, imported_parent: q.parent });
             if (await applyTags(client, 'question', edgeId, q.tags, data.groupByKey, groupMeta, valueId, userId)) { /* part of creation; not counted */ }
+            // Phase 75b: a new question gets the source's raised-by set.
+            if (q.raisedBy) { pendingRaisedBy.push({ edgeId, qId: q.id, qText: q.text, sourceUrls: q.raisedBy, importedUrls: null, isNew: true }); }
             resolvedEdge.set(q.id, { edgeId, childId: conceptId, graphPath: targetPath, deleted: false });
             continue;
           }
@@ -650,6 +693,12 @@ const importController = {
           // Tags.
           if (await applyTags(client, 'question', curEdge.id, q.tags, data.groupByKey, groupMeta, valueId, userId)) counts.tagsChanged++;
 
+          // Phase 75b: raised-by (deferred apply). Owner edits are detected in the
+          // deferred pass against imported_raised_by.
+          if (q.raisedBy) {
+            pendingRaisedBy.push({ edgeId: curEdge.id, qId: q.id, qText: q.text, sourceUrls: q.raisedBy, importedUrls: mapped.imported_raised_by || null, isNew: false });
+          }
+
           resolvedEdge.set(q.id, { edgeId: curEdge.id, childId: curEdge.child_id, graphPath: curEdge.graph_path || [], deleted: false });
         }
 
@@ -704,7 +753,9 @@ const importController = {
           }
         }
 
-        // One batched Safe Browsing check for all new / changed-URL answers.
+        // One batched Safe Browsing check for all new / changed-URL answers AND
+        // every raised-by URL (Phase 75b — they ride the same batch).
+        for (const p of pendingRaisedBy) for (const u of p.sourceUrls) urlsToCheck.push(u);
         const unsafe = await safeBrowsing.checkUrls(urlsToCheck);
 
         // Pass 2: apply.
@@ -732,6 +783,46 @@ const importController = {
         }
         for (const { a, linkId } of toTagOnly) {
           if (await applyTags(client, 'answer', linkId, a.tags, data.groupByKey, groupMeta, valueId, userId)) counts.tagsChanged++;
+        }
+
+        // ── Raised-by (Phase 75b, deferred so its URLs join the one SB batch) ──
+        // Re-import rule: apply the source's set when Orca's current set equals
+        // imported_raised_by (not owner-edited); otherwise skip and list a conflict.
+        // Unsafe URLs are dropped and listed. New questions always apply.
+        for (const p of pendingRaisedBy) {
+          const safeUrls = [];
+          for (const u of p.sourceUrls) {
+            if (unsafe.has(u)) { counts.unsafeUrls++; lists.unsafeUrls.push({ id: p.qId, url: u, reason: 'flagged by Google Safe Browsing' }); }
+            else if (!safeUrls.includes(u)) safeUrls.push(u);
+          }
+          const sourceSorted = [...safeUrls].sort();
+
+          const curRows = (await client.query('SELECT btrim(url) AS url FROM edge_raised_by WHERE edge_id = $1', [p.edgeId])).rows.map((r) => r.url);
+          const curSorted = [...new Set(curRows)].sort();
+
+          if (!p.isNew) {
+            const importedSorted = Array.isArray(p.importedUrls) ? [...p.importedUrls].map(String).sort() : [];
+            if (!arraysEqual(curSorted, importedSorted)) {
+              lists.conflicts.push({ id: p.qId, text: p.qText, reason: 'raised-by edited in Orca since the last import' });
+              continue;
+            }
+          }
+
+          if (!arraysEqual(curSorted, sourceSorted)) {
+            await client.query('DELETE FROM edge_raised_by WHERE edge_id = $1', [p.edgeId]);
+            for (const u of safeUrls) {
+              const title = fileAnswerTitleByUrl.get(u) || null;
+              await client.query(
+                `INSERT INTO edge_raised_by (edge_id, url, title, added_by) VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (edge_id, url) DO NOTHING`,
+                [p.edgeId, u, title, userId]
+              );
+            }
+            counts.raisedByChanged++;
+          }
+          // Record what the import set (the safe source set), so the next import can
+          // tell a later source change from an owner edit.
+          await upsertMap(client, sourceId, 'question', p.qId, { imported_raised_by: JSON.stringify(sourceSorted) });
         }
 
         // ── No longer in the source ──

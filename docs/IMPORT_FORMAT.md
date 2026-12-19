@@ -91,6 +91,14 @@ Each question:
   the group's `multi` flag (a single-value group takes at most one value) and
   `applies_to` (a question can only carry groups whose `applies_to` is `question` or
   `both`).
+- `raised_by` (optional, array; Phase 75b, curated communities only): the papers that
+  raised this question. An array of **1–20** `http://`/`https://` URLs (each ≤2048
+  characters, unique within the array). The title shown for a raised-by URL is taken
+  from an answer in the same file with the same URL; if none exists, the URL is stored
+  without a title (Orca then falls back to any answer with that URL already in the
+  community, and otherwise shows the URL's host). Raised-by URLs are checked by Google
+  Safe Browsing alongside the answer URLs; an unsafe one is skipped and listed in the
+  preview. Omitting the field leaves Orca's raised-by for that question untouched.
 
 The questions form a tree: parents must be acyclic. A question that is its own
 ancestor through the `parent` chain is a validation error.
@@ -145,7 +153,9 @@ with its id, text, and the reason):
 3. Question `id`s are present, non-empty, and unique; answer `id`s likewise; tag group
    `key`s unique; value `key`s unique within a group.
 4. Every question `text` is 1–255 characters; every answer has a valid `url`, a
-   `title` of 1–255 characters, and a valid `published_on`.
+   `title` of 1–255 characters, and a valid `published_on`. A question's optional
+   `raised_by`, when present, is an array of 1–20 `http://`/`https://` URLs, each
+   ≤2048 characters and unique within the array.
 5. Every `parent` is `null` or references a question in the file (no missing parents).
 6. The question tree has no cycles.
 7. Every tag reference in `questions[].tags` / `answers[].tags` names a group and value
@@ -175,3 +185,11 @@ Tag groups and values are created by `key` when missing; existing ones keep thei
 owner-edited names. The preview is produced by a **dry run** that performs the whole
 import in a transaction and rolls it back, so the preview and the real import can never
 disagree.
+
+**Raised-by re-imports** follow the same owner-edits-win rule, per question: the
+importer records the raised-by set it last applied (`imported_raised_by`). On the next
+import, if the question's current raised-by set in Orca equals that recorded set, the
+source's new set is applied; if it differs (an owner edited raised-by in Orca), the
+source's set is skipped and the question is listed as a conflict. New questions always
+get the source's set. Raised-by changes are counted in the dry-run preview alongside
+tag changes.

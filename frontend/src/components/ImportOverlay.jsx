@@ -15,6 +15,7 @@ const COUNT_LABELS = [
   ['moved', 'Moved'],
   ['answersChanged', 'Answers changed'],
   ['tagsChanged', 'Tags changed'],
+  ['raisedByChanged', 'Raised-by changed'],
   ['conflicts', 'Conflicts (skipped)'],
   ['notInSource', 'No longer in the source'],
   ['unsafeUrls', 'Unsafe URLs (skipped)'],

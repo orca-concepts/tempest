@@ -200,6 +200,17 @@ export const tagsAPI = {
     api.post(`/tags/links/${linkId}/set`, { groupId, valueIds }),
 };
 
+// Phase 75b: raised-by links (curated communities only).
+export const raisedByAPI = {
+  // Replace a question's raised-by list. items: [{ url, title? }].
+  setEdge: (edgeId, items) =>
+    api.post(`/raised-by/edges/${edgeId}/set`, { items }),
+
+  // Papers already in the community for the owner picker.
+  getPapers: (communityId, q) =>
+    api.get('/raised-by/papers', { params: { communityId, q: q || '' } }),
+};
+
 // Phase 72e-1: reader feedback (curated communities)
 export const feedbackAPI = {
   getForEdge: (edgeId) =>

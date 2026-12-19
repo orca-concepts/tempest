@@ -161,6 +161,11 @@ export const communitiesAPI = {
   renameCommunity: (communityId, name, description) =>
     api.post(`/communities/${communityId}/rename`, description === undefined ? { name } : { name, description }),
 
+  // Phase 75c: copy a community (any logged-in user; curated result). dryRun
+  // returns counts only.
+  copyCommunity: (communityId, { name, description, dryRun }) =>
+    api.post(`/communities/${communityId}/copy`, { name, description, dryRun: !!dryRun }),
+
   // Phase 72a: owner management
   addOwner: (communityId, username) =>
     api.post(`/communities/${communityId}/owners/add`, { username }),

@@ -14,6 +14,15 @@ import TagFilterBar, { applyTagFilterSort } from '../components/TagFilterBar';
 const ATTR_FILTER_KEY = 'orca_root_attribute_filter';
 const ATTR_DISPLAY_ORDER = ['value', 'action', 'tool', 'question'];
 
+// Phase 75c: format a copy's timestamp for the attribution line.
+const fmtCopiedDate = (iso) => {
+  try {
+    return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  } catch {
+    return '';
+  }
+};
+
 const Root = ({
   graphTabId, onNavigate, onOpenConceptTab, isGuest = false, onRequestLogin,
   communityId, communityName,
@@ -29,6 +38,8 @@ const Root = ({
   // Phase 72e-2: owner inbox + badges + inbox-driven panel opening.
   onOpenInbox, inboxRefreshKey = 0,
   pendingFeedback = null, onPendingFeedbackConsumed,
+  // Phase 75c: copy provenance (attribution line) + switch to a fresh copy.
+  copiedFromName = null, copiedAt = null, copiedFromSlug = null, onCommunityCopied,
 }) => {
   // Phase 72e-2: inbox navigation can target a card on the root list, or the
   // root-list page branch panel (pageEdgeId === null).
@@ -431,9 +442,26 @@ const Root = ({
                   inboxRefreshKey={inboxRefreshKey}
                   onTagsChanged={handleTagsChanged}
                   onImported={handleImported}
+                  communityName={communityName}
+                  isGuest={isGuest}
+                  onCopied={onCommunityCopied}
                 />
               )}
             </div>
+          </div>
+        )}
+        {/* Phase 75c: attribution for a copied community, under the title row. The
+            source name links to /c/:slug while the source still exists; plain text
+            otherwise. */}
+        {communityName && copiedFromName && (
+          <div style={styles.copiedFrom}>
+            Copied from{' '}
+            {copiedFromSlug ? (
+              <a href={`/c/${copiedFromSlug}`} style={styles.copiedFromLink}>{copiedFromName}</a>
+            ) : (
+              <span>{copiedFromName}</span>
+            )}
+            {copiedAt ? ` on ${fmtCopiedDate(copiedAt)}` : ''}
           </div>
         )}
         {/* Phase 72b: in curated communities the vote-only "N users" count and
@@ -751,6 +779,17 @@ const styles = {
     flexWrap: 'wrap',
     gap: '10px',
     marginBottom: '16px',
+  },
+  copiedFrom: {
+    fontSize: '13px',
+    color: '#888',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    marginTop: '-8px',
+    marginBottom: '16px',
+  },
+  copiedFromLink: {
+    color: '#555',
+    textDecoration: 'underline',
   },
   communityTitle: {
     fontSize: '22px',

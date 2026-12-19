@@ -846,4 +846,40 @@ scratch community was deleted afterwards.
 - [ ] Raised-by appears in View and Edit mode, not in graph view or search results; open communities show nothing
 - [ ] All controls are `<button>`s / anchors; inline styles with explicit `fontFamily`; no colored buttons, emoji, or italics; `npm run build` passes
 
+## Phase 75c — Copying a community
+
+Scripted API coverage lives in `backend/phase75c-test.js` (25 checks, all passing),
+run against two backends: a normal one on PORT 5053 and `backend/phase75c-launch-small.js`
+on PORT 5054 (which lowers the edge cap to 1 for the 413 check). Re-run:
+`PORT=5053 node src/server.js` and `PORT=5054 node phase75c-launch-small.js`, then
+`node phase75c-test.js`. A read-only copy of the existing "MechInterp Import Test"
+community (3,014 questions / 2,099 answers / 5 tag groups / 395 raised-by) completed
+in ~3.9 s; the copy's counts matched the source exactly and the scratch copy was
+deleted (source untouched).
+
+### 75c-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly; `communities` has `copied_from_id` (FK communities ON DELETE SET NULL), `copied_from_name` VARCHAR(255), `copied_at` TIMESTAMPTZ, all nullable
+
+### 75c-2 — API (`POST /api/communities/:id/copy`)
+- [ ] Any logged-in user can copy any community they can see; guest → 401; unknown source → 404
+- [ ] Body `{ name, description?, dryRun }`; dry run returns `{ questions, answers, tagGroups, raisedBy, skippedHidden, skippedLegalHold, sourceMode }` and creates nothing; a real copy returns `{ community, counts }` and dry-run counts equal the real copy's counts
+- [ ] 409 `name_taken` on the real copy (case-insensitive, app name/slug rules; the dry run does not fail on a clash); 413 `too_large` over the edge cap (20,000; lowered in the test); 429 after 10 real copies per user per 24h (Postgres-backed counter); dry runs do not count against the limit
+- [ ] Shared logic in `utils/communityCopy.js` is used by both dry run and real copy (counts and copy cannot disagree); the copy is one transaction with set-based SQL (no per-question/per-answer query)
+
+### 75c-3 — Copy rules
+- [ ] The copy is a new `curated` community with the copier as `created_by` and the only `community_owners` row; `copied_from_id` / `copied_from_name` / `copied_at` set
+- [ ] Only visible edges are copied (not hidden, soft-deleted or legal-held, and nothing beneath such an edge); one new concept per distinct source concept (same name, `created_by` kept); `graph_path` remapped through the concept map; `attribute_id` / `created_by` kept
+- [ ] `concept_links` (not legal-held) copied with url/title/comment/published_on/publisher/added_by kept; no link votes or addenda; legal-held links left out
+- [ ] Curated sources: tag groups + values recreated (names/settings/positions); `edge_tags`, `link_tags`, `edge_raised_by` recreated
+- [ ] Not copied: votes, vote sets, feedback, owners beyond the copier, import sources/runs/maps, flags, moderation comments, graph tabs
+- [ ] Open source: multiple placements of one question all copied as separate edges of one new concept; links become curated answers; undated answers (no `published_on`) are allowed, show no date, and sort after dated ones
+- [ ] Editing the copy never changes the source and vice versa (distinct rows)
+
+### 75c-4 — Interface
+- [ ] A "Copy" button in `CommunityHeaderControls` for logged-in users in both modes (hidden for guests)
+- [ ] `CopyCommunityOverlay`: name prefilled "Copy of [source]" (trimmed to 255), description prefilled, dry-run counts as plain sentences, a "Not copied" line, an extra line for open sources ("will be a curated community… links become answers"), Copy and Cancel, inline errors; Stale-State Guard on the dry-run fetch
+- [ ] After copying, the app switches to the new community (same path as choosing it in Communities) and opens its root page
+- [ ] An attribution line "Copied from [source name] on [date]" under the community title row; the name links to `/c/:slug` while the source exists, plain text otherwise
+- [ ] All controls are `<button>`s (navigational links are anchors); inline styles with explicit `fontFamily`; no colored buttons, emoji, or italics; `npm run build` passes
+
 **END OF TESTING CHECKLIST**

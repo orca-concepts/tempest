@@ -1,5 +1,7 @@
 const pool = require('../config/database');
 const { isOwner, assertCuratedOwner } = require('../utils/communityAccess');
+const communityCopy = require('../utils/communityCopy');
+const pgRateLimitStore = require('../utils/pgRateLimitStore');
 
 // Derive a URL-safe slug from a community name. Uniqueness is enforced by the
 // caller (append -2, -3, ... on collision).
@@ -22,6 +24,7 @@ const communitiesController = {
       const userId = req.user ? req.user.userId : null;
       const result = await pool.query(
         `SELECT comm.id, comm.name, comm.slug, comm.description, comm.mode, comm.created_at,
+                comm.copied_from_name, comm.copied_at, src.slug AS copied_from_slug,
                 (SELECT COUNT(*) FROM concepts c WHERE c.community_id = comm.id) AS concept_count,
                 (SELECT COUNT(*) FROM edges e
                    JOIN concepts c ON c.id = e.child_id
@@ -33,6 +36,7 @@ const communitiesController = {
                   WHERE co.community_id = comm.id AND co.user_id = $1
                 ) AS is_owner
          FROM communities comm
+         LEFT JOIN communities src ON src.id = comm.copied_from_id
          ORDER BY comm.name`,
         [userId]
       );
@@ -52,11 +56,13 @@ const communitiesController = {
       const userId = req.user ? req.user.userId : null;
       const result = await pool.query(
         `SELECT comm.id, comm.name, comm.slug, comm.description, comm.mode, comm.created_at,
+                comm.copied_from_name, comm.copied_at, src.slug AS copied_from_slug,
                 EXISTS (
                   SELECT 1 FROM community_owners co
                   WHERE co.community_id = comm.id AND co.user_id = $2
                 ) AS is_owner
          FROM communities comm
+         LEFT JOIN communities src ON src.id = comm.copied_from_id
          WHERE LOWER(comm.slug) = LOWER($1)`,
         [slug, userId]
       );
@@ -337,6 +343,94 @@ const communitiesController = {
       }
     } catch (error) {
       console.error('Error removing community owner:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 75c: copy any community the requester can see into a new CURATED
+  // community owned only by the copier. Body { name, description?, dryRun }.
+  // Dry run returns counts and creates nothing; a real copy creates everything in
+  // one transaction. Shared logic lives in utils/communityCopy so preview and
+  // result can never disagree. Rate-limited to 10 real copies/user/24h.
+  copyCommunity: async (req, res) => {
+    const sourceId = parseInt(req.params.id, 10);
+    const { name, description, dryRun } = req.body || {};
+    const userId = req.user.userId;
+    try {
+      if (!sourceId || isNaN(sourceId)) {
+        return res.status(400).json({ error: 'Invalid community id' });
+      }
+
+      // The source must exist (all communities are world-readable, so existence
+      // == visibility).
+      const srcRow = await pool.query('SELECT id, name, mode FROM communities WHERE id = $1', [sourceId]);
+      if (srcRow.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+      const source = srcRow.rows[0];
+
+      // Name: required, trimmed, ≤255, case-insensitively unique (same rules as create).
+      if (!name || !name.trim()) {
+        return res.status(400).json({ error: 'Name is required' });
+      }
+      if (name.length > 255) {
+        return res.status(400).json({ error: 'Community name must be 255 characters or fewer' });
+      }
+      const trimmedName = name.trim();
+      const trimmedDesc = description != null && description.trim() ? description.trim() : null;
+      const isDry = dryRun === true;
+
+      // The name-clash check gates the real copy only: the dry run is a count
+      // preview and must not fail on a name the user may still change.
+      if (!isDry) {
+        const nameClash = await pool.query('SELECT id FROM communities WHERE LOWER(name) = LOWER($1)', [trimmedName]);
+        if (nameClash.rows.length > 0) {
+          return res.status(409).json({ error: 'A community with this name already exists', code: 'name_taken' });
+        }
+      }
+
+      // Rate limit real copies only (the overlay auto-runs a dry run on open).
+      if (!isDry) {
+        const key = `copy:u:${userId}`;
+        const used = await pgRateLimitStore.getCount(key, communityCopy.config.windowMs);
+        if (used >= communityCopy.config.maxCopiesPerDay) {
+          return res.status(429).json({ error: 'You have reached the daily limit for copying communities. Please try again later.', code: 'rate_limited' });
+        }
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await communityCopy.performCopy(client, {
+          srcId: sourceId,
+          srcMode: source.mode,
+          name: trimmedName,
+          description: trimmedDesc,
+          userId,
+          dryRun: isDry,
+        });
+
+        if (isDry) {
+          await client.query('ROLLBACK');
+          return res.json({ dryRun: true, counts: result.counts });
+        }
+
+        await client.query('COMMIT');
+        // Count this successful real copy against the daily limit.
+        await pgRateLimitStore.increment(`copy:u:${userId}`, communityCopy.config.windowMs).catch(() => {});
+        const community = { ...result.community, mode: 'curated', is_owner: true };
+        return res.status(201).json({ dryRun: false, counts: result.counts, community });
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        if (error && error.copyCode === 'too_large') {
+          return res.status(413).json({ error: `This community is too large to copy (over ${error.maxEdges} questions).`, code: 'too_large' });
+        }
+        throw error;
+      } finally {
+        client.release();
+      }
+    } catch (error) {
+      console.error('Error copying community:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

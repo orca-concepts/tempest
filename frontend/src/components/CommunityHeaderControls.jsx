@@ -3,6 +3,7 @@ import { communitiesAPI, feedbackAPI } from '../services/api';
 import OrcidBadge from './OrcidBadge';
 import TagSettingsOverlay from './TagSettingsOverlay';
 import ImportOverlay from './ImportOverlay';
+import CopyCommunityOverlay from './CopyCommunityOverlay';
 
 // Phase 72a: community header controls — a Share button (copies the /c/:slug
 // share URL) for everyone, and an owners panel (add/remove owners) for owners.
@@ -12,10 +13,26 @@ const CommunityHeaderControls = ({
   communityId, communitySlug, isOwner, onCommunitiesChanged,
   communityMode = 'open', onOpenInbox, inboxRefreshKey = 0,
   onTagsChanged, onImported,
+  // Phase 75c: copying. communityName is the source name (overlay prefill); isGuest
+  // hides Copy; onCopied(newCommunity) switches to the new community.
+  communityName = '', isGuest = false, onCopied,
 }) => {
   const [shareCopied, setShareCopied] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [copyOpen, setCopyOpen] = useState(false);
+  // Phase 75c: the source description, loaded when Copy is opened (same path as
+  // openRename), so the overlay can prefill it.
+  const [copySourceDescription, setCopySourceDescription] = useState('');
+
+  const openCopy = () => {
+    setCopySourceDescription('');
+    setCopyOpen(true);
+    if (!communitySlug) return;
+    communitiesAPI.getCommunityBySlug(communitySlug)
+      .then((res) => setCopySourceDescription(res.data.community.description || ''))
+      .catch(() => { /* leave empty on failure */ });
+  };
   const [inboxOpenCount, setInboxOpenCount] = useState(0);
 
   // Phase 72e-2: the Inbox badge (curated owners only). Re-reads when the inbox
@@ -191,6 +208,21 @@ const CommunityHeaderControls = ({
         <button style={styles.button} onClick={openOwners} title="Manage community owners">
           Owners
         </button>
+      )}
+      {!isGuest && (
+        <button style={styles.button} onClick={openCopy} title="Copy this community into a new curated community you own">
+          Copy
+        </button>
+      )}
+      {copyOpen && (
+        <CopyCommunityOverlay
+          communityId={communityId}
+          sourceName={communityName}
+          sourceMode={communityMode}
+          sourceDescription={copySourceDescription}
+          onClose={() => setCopyOpen(false)}
+          onCopied={(community) => { setCopyOpen(false); if (onCopied) onCopied(community); }}
+        />
       )}
 
       {renameOpen && (

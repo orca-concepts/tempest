@@ -300,6 +300,13 @@ const AppShell = () => {
     handleSelectCommunity(community);
   }, [handleSelectCommunity]);
 
+  // Phase 75c: after copying, re-fetch the list from the server (so the copy's
+  // copied_from_* attribution fields are present) and switch to it, opening its root.
+  const handleCommunityCopied = useCallback(async (community) => {
+    await refreshCommunities();
+    handleSelectCommunity(community);
+  }, [refreshCommunities, handleSelectCommunity]);
+
   // Tab-mgmt fix 3: a question was renamed (curated edit mode). Concept identity is
   // community-scoped, so the rename applies everywhere the concept appears. (a)
   // Update + persist the label of every open graph tab pointing at that concept,
@@ -1910,6 +1917,10 @@ const AppShell = () => {
                         communityMode={activeCommunity?.mode || 'open'}
                         communityIsOwner={!!activeCommunity?.is_owner}
                         communitySlug={activeCommunity?.slug || null}
+                        copiedFromName={activeCommunity?.copied_from_name || null}
+                        copiedAt={activeCommunity?.copied_at || null}
+                        copiedFromSlug={activeCommunity?.copied_from_slug || null}
+                        onCommunityCopied={handleCommunityCopied}
                         onCommunitiesChanged={refreshCommunities}
                         onOpenCommunities={() => setCommunitiesOpen(true)}
                         editMode={editMode}

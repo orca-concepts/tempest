@@ -145,6 +145,19 @@ const createTables = async () => {
         END IF;
       END $$;
     `);
+
+    // Phase 75c: provenance of a copied community. copied_from_id is SET NULL so a
+    // copy survives its source's deletion; copied_from_name keeps the source's name
+    // at copy time for the attribution line even after that.
+    await client.query(`
+      ALTER TABLE communities ADD COLUMN IF NOT EXISTS copied_from_id INTEGER REFERENCES communities(id) ON DELETE SET NULL;
+    `);
+    await client.query(`
+      ALTER TABLE communities ADD COLUMN IF NOT EXISTS copied_from_name VARCHAR(255);
+    `);
+    await client.query(`
+      ALTER TABLE communities ADD COLUMN IF NOT EXISTS copied_at TIMESTAMPTZ;
+    `);
     await client.query(`
       CREATE TABLE IF NOT EXISTS community_owners (
         community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,

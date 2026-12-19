@@ -18,6 +18,9 @@ router.post('/:id/owners/remove', authenticateToken, communitiesController.remov
 // The 15 MB body limit for this route is applied in server.js, before the default
 // 100 KB JSON parser.
 router.post('/:id/import', authenticateToken, importLimiter, importController.importGraph);
+// Phase 75c: copy a community (any logged-in user; curated result; in-controller
+// daily rate limit).
+router.post('/:id/copy', authenticateToken, communitiesController.copyCommunity);
 router.get('/:slug', optionalAuth, communitiesController.getCommunityBySlug);
 router.post('/', authenticateToken, communitiesController.createCommunity);
 

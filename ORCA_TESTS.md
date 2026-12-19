@@ -779,4 +779,33 @@ branch, not a live rejection. Re-run with the backend on PORT 5050:
 - [ ] All controls are `<button>`s / native checkboxes; inline styles with explicit
   `fontFamily`; no colored buttons, emoji, or italics; `npm run build` passes
 
+## Phase 75a — Search placements
+
+Scripted API coverage lives in `backend/phase75a-test.js` (throwaway curated/open
+communities with hand-made edges on a separate-port backend; 8 checks all passing,
+then cleaned up). It also times a search over the large "MechInterp Import Test"
+community read-only. Re-run with the backend on PORT 5050: `PORT=5050 node src/server.js`
+then `node phase75a-test.js`. Last run (December 19, 2026): search over the
+3,014-concept MechInterp community returned 10 results with placements in ~295 ms.
+
+### Backend (`GET /api/concepts/search`)
+- [ ] Each result carries `placements: [{ edgeId, graphPath, ancestorNames, childCount }]` (at most 10) and `placementCount` (the full visible count); existing fields (`id`, `name`, `matchType`, `isChild`, `childAttributes`, `savedTabs`), the exact-match logic and `exactMatchRootAttributes` are unchanged
+- [ ] A placement is a visible edge: `is_hidden = false`, `deleted_at IS NULL`, `legal_hold = false`, AND no hidden, soft-deleted or legal-held edge anywhere on the path above it (verified by the hidden-ancestor and legal-hold cases)
+- [ ] `graphPath` is root-to-parent inclusive; `ancestorNames` are the names for `graphPath`, root first; a root question has `graphPath []` and `ancestorNames []`
+- [ ] `childCount` is the number of visible sub-questions at that placement
+- [ ] A question under two parents (open community) returns two placements; `placementCount` reflects the full count
+- [ ] A question whose only placement sits under a hidden (or soft-deleted, or legal-held) edge returns no placements though it still surfaces in search
+- [ ] Placements are scoped to the active community (same name in another community does not leak)
+- [ ] Placements and ancestor names are computed in a fixed number of queries (one recursive edge-tree query + one name query), independent of the number of results; no per-result query
+- [ ] Guests and logged-in users get identical placements
+
+### Frontend (`SearchField.jsx`)
+- [ ] Clicking a result with one placement opens the question at that placement (graph tab: `path` = `graphPath`; standalone: `/concept/:id?path=<comma-joined graphPath>`)
+- [ ] Clicking a result with several placements expands it in the dropdown into one row per placement, each showing the breadcrumb (root first, middle shortened with "…" when long) and a muted "N sub-questions"; clicking a row opens that placement; after 10 rows "and N more" shows as plain text
+- [ ] Clicking a result with no placement keeps today's behaviour (opens as a root, path [])
+- [ ] All placement rows are `<button>`s; keyboard focus order works; Escape closes the dropdown; clicking outside and typing a new query collapse the expansion
+- [ ] The add-as-sub-question flow, exact-match create/root options, and the curated search-only bar are unchanged
+- [ ] The behaviour applies on the root page, question pages, and the curated search-only bar (all three mount the same `SearchField`)
+- [ ] `npm run build` passes
+
 **END OF TESTING CHECKLIST**

@@ -977,14 +977,87 @@ const conceptsController = {
         }
       }
 
-      const results = result.rows.map(row => ({
-        id: row.id,
-        name: row.name,
-        matchType: row.match_type === 1 ? 'exact' : 'similar',
-        isChild: !!childInfo[row.id],
-        childAttributes: childInfo[row.id] || [],
-        savedTabs: savedTabInfo[row.id] || [],
-      }));
+      // Phase 75a: resolve every visible placement of each result concept within
+      // the active community, so search can open a question where it actually sits
+      // (not as a decontextualized root with path []). A visible placement is an
+      // edge that is itself visible (is_hidden = false, deleted_at IS NULL,
+      // legal_hold = false) AND has no hidden, soft-deleted or legal-held edge on
+      // the path above it. We walk the community's visible edge tree once with a
+      // recursive CTE that descends only through visible edges (so any broken link
+      // in the chain prunes the branch), then keep the edges whose child is a
+      // result concept. Fixed at two extra queries regardless of result count.
+      let placementsByConcept = {};
+      if (result.rows.length > 0) {
+        const conceptIds = result.rows.map(r => r.id);
+        const placementQuery = `
+          WITH RECURSIVE visible_tree AS (
+            SELECT e.id AS edge_id, e.child_id, e.graph_path
+            FROM edges e
+            JOIN concepts c ON e.child_id = c.id
+            WHERE e.parent_id IS NULL
+              AND e.graph_path = '{}'
+              AND c.community_id = $1
+              AND e.is_hidden = false
+              AND e.deleted_at IS NULL
+              AND e.legal_hold = false
+            UNION ALL
+            SELECT e.id, e.child_id, e.graph_path
+            FROM edges e
+            JOIN visible_tree vt
+              ON e.parent_id = vt.child_id
+             AND e.graph_path = vt.graph_path || vt.child_id
+            WHERE e.is_hidden = false
+              AND e.deleted_at IS NULL
+              AND e.legal_hold = false
+          )
+          SELECT p.edge_id, p.child_id, p.graph_path,
+            (SELECT COUNT(*) FROM visible_tree ch
+              WHERE ch.graph_path = p.graph_path || p.child_id) AS child_count
+          FROM visible_tree p
+          WHERE p.child_id = ANY($2::integer[])
+          ORDER BY COALESCE(array_length(p.graph_path, 1), 0), p.edge_id
+        `;
+        const placementResult = await pool.query(placementQuery, [cid, conceptIds]);
+
+        // Resolve every ancestor concept id named in any placement path in one query.
+        const nameIds = new Set();
+        for (const prow of placementResult.rows) {
+          for (const pid of prow.graph_path) nameIds.add(pid);
+        }
+        let nameMap = {};
+        if (nameIds.size > 0) {
+          const nameResult = await pool.query(
+            'SELECT id, name FROM concepts WHERE id = ANY($1::integer[])',
+            [Array.from(nameIds)]
+          );
+          for (const nr of nameResult.rows) nameMap[nr.id] = nr.name;
+        }
+
+        for (const prow of placementResult.rows) {
+          if (!placementsByConcept[prow.child_id]) placementsByConcept[prow.child_id] = [];
+          placementsByConcept[prow.child_id].push({
+            edgeId: prow.edge_id,
+            graphPath: prow.graph_path,
+            ancestorNames: prow.graph_path.map(pid => nameMap[pid] || ''),
+            childCount: parseInt(prow.child_count, 10) || 0,
+          });
+        }
+      }
+
+      const results = result.rows.map(row => {
+        const allPlacements = placementsByConcept[row.id] || [];
+        return {
+          id: row.id,
+          name: row.name,
+          matchType: row.match_type === 1 ? 'exact' : 'similar',
+          isChild: !!childInfo[row.id],
+          childAttributes: childInfo[row.id] || [],
+          savedTabs: savedTabInfo[row.id] || [],
+          // Phase 75a: at most 10 placements per result, plus the full count.
+          placements: allPlacements.slice(0, 10),
+          placementCount: allPlacements.length,
+        };
+      });
 
       // Sort: results with saved votes first
       results.sort((a, b) => {

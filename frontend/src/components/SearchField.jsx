@@ -16,6 +16,9 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
   const [loading, setLoading] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
   const [addingName, setAddingName] = useState(null);
+  // Phase 75a: id of the result expanded into its per-placement rows (when a
+  // question sits in several visible places in the community).
+  const [expandedResultId, setExpandedResultId] = useState(null);
 
   // Attribute picker state
   const [attributes, setAttributes] = useState([]);
@@ -52,6 +55,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
         setShowDropdown(false);
         setShowAttributePicker(false);
         setPendingAction(null);
+        setExpandedResultId(null);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -64,6 +68,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
       setResults([]);
       setExactMatch(false);
       setShowDropdown(false);
+      setExpandedResultId(null);
       return;
     }
 
@@ -79,6 +84,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
       setResults(response.data.results);
       setExactMatch(response.data.exactMatch);
       setExactMatchRootAttributes(response.data.exactMatchRootAttributes || []);
+      setExpandedResultId(null);
       setShowDropdown(true);
     } catch (err) {
       console.error('Search failed:', err);
@@ -102,25 +108,42 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
     }, 300);
   };
 
-  const handleResultClick = (concept) => {
+  // Phase 75a: open the question at a specific visible placement (its real place
+  // in the graph). `graphPath` is root-to-parent inclusive; an empty path opens
+  // it as a root (the pre-75a behaviour, used when there is no visible placement).
+  const openAtPath = (concept, graphPath) => {
+    const resolvedPath = Array.isArray(graphPath) ? graphPath : [];
     if (graphTabId && onNavigate) {
-      // Tab mode: navigate current tab to the concept's children view (as a root,
-      // decontextualized — path empty).
+      // Tab mode: navigate the current tab to the concept's children view.
       onNavigate(graphTabId, {
         tabType: 'concept',
         conceptId: concept.id,
-        path: [],
+        path: resolvedPath,
         viewMode: 'children',
         label: concept.name,
       });
     } else {
-      // Standalone mode: URL navigation
-      navigate(`/concept/${concept.id}`);
+      // Standalone mode: URL navigation, carrying the placement path.
+      const qs = resolvedPath.length ? `?path=${resolvedPath.join(',')}` : '';
+      navigate(`/concept/${concept.id}${qs}`);
     }
     setQuery('');
     setShowDropdown(false);
     setShowAttributePicker(false);
     setPendingAction(null);
+    setExpandedResultId(null);
+  };
+
+  const handleResultClick = (concept) => {
+    const placements = concept.placements || [];
+    // Phase 75a: several visible placements — expand this result into one row per
+    // placement rather than opening it. One or zero placements open immediately
+    // (zero keeps the pre-75a path [] behaviour).
+    if (placements.length > 1) {
+      setExpandedResultId(prev => (prev === concept.id ? null : concept.id));
+      return;
+    }
+    openAtPath(concept, placements[0] ? placements[0].graphPath : []);
   };
 
   // Step 1a: Add as child — no attribute picker needed; backend derives attribute from graph root
@@ -184,8 +207,18 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
       setShowDropdown(false);
       setShowAttributePicker(false);
       setPendingAction(null);
+      setExpandedResultId(null);
       inputRef.current?.blur();
     }
+  };
+
+  // Phase 75a: a placement's breadcrumb (ancestor names, root first). Shorten the
+  // middle with "…" when the path is long so the row stays on one line.
+  const formatBreadcrumb = (ancestorNames) => {
+    const names = (ancestorNames || []).filter(n => n && n.length > 0);
+    if (names.length === 0) return 'Top level';
+    if (names.length <= 3) return names.join(' › ');
+    return `${names[0]} › … › ${names[names.length - 1]}`;
   };
 
   const trimmedQuery = query.trim();
@@ -312,8 +345,41 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
                     {result.isChild && (
                       <span style={styles.childBadge}>sub-question</span>
                     )}
+                    {(result.placementCount || 0) > 1 && (
+                      <span style={styles.childBadge}>
+                        {result.placementCount} places
+                      </span>
+                    )}
                   </div>
                 </div>
+
+                {/* Phase 75a: expanded per-placement rows (several visible places) */}
+                {expandedResultId === result.id && (result.placements || []).length > 1 && (
+                  <div style={styles.placementSection}>
+                    {result.placements.map((placement) => (
+                      <button
+                        key={placement.edgeId}
+                        type="button"
+                        style={styles.placementRow}
+                        onClick={() => openAtPath(result, placement.graphPath)}
+                      >
+                        <span style={styles.placementCrumb}>
+                          {formatBreadcrumb(placement.ancestorNames)}
+                        </span>
+                        <span style={styles.placementCount}>
+                          {placement.childCount === 1
+                            ? '1 sub-question'
+                            : `${placement.childCount} sub-questions`}
+                        </span>
+                      </button>
+                    ))}
+                    {result.placementCount > result.placements.length && (
+                      <div style={styles.placementMore}>
+                        and {result.placementCount - result.placements.length} more
+                      </div>
+                    )}
+                  </div>
+                )}
               </React.Fragment>
             );
           })}
@@ -542,6 +608,46 @@ const styles = {
     fontSize: '14px',
     color: '#999',
     fontStyle: 'normal',
+    fontFamily: '"EB Garamond", Georgia, serif',
+  },
+  placementSection: {
+    backgroundColor: '#fafafa',
+    borderBottom: '1px solid #f0f0f0',
+  },
+  placementRow: {
+    width: '100%',
+    boxSizing: 'border-box',
+    textAlign: 'left',
+    padding: '10px 20px 10px 36px',
+    cursor: 'pointer',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '12px',
+    fontSize: '15px',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    color: '#333',
+    backgroundColor: 'transparent',
+    border: 'none',
+    borderBottom: '1px solid #f0f0f0',
+    transition: 'background-color 0.1s',
+  },
+  placementCrumb: {
+    flex: 1,
+    minWidth: 0,
+    overflowWrap: 'break-word',
+    wordBreak: 'break-word',
+  },
+  placementCount: {
+    fontSize: '12px',
+    color: '#999',
+    whiteSpace: 'nowrap',
+    flexShrink: 0,
+  },
+  placementMore: {
+    padding: '8px 20px 8px 36px',
+    fontSize: '13px',
+    color: '#999',
     fontFamily: '"EB Garamond", Georgia, serif',
   },
 };

@@ -35,6 +35,13 @@ const MAX_VALUES_PER_GROUP = 30;
 const str = (v) => (v == null ? '' : String(v));
 const trimmed = (v) => str(v).trim();
 
+// Phase 76: url → title map for a question's raised_by items that carry a title.
+function raisedByTitleMap(items) {
+  const m = new Map();
+  for (const it of (items || [])) if (it && it.title) m.set(it.url, it.title);
+  return m;
+}
+
 // Strict YYYY-MM-DD, a real calendar date, ≤ 1 year ahead (mirrors votesController).
 function validDate(raw) {
   const s = trimmed(raw);
@@ -158,28 +165,43 @@ function validateFile(file, removeIds) {
       if (!text) add(id, null, `Question "${id}" is missing text.`);
       else if (text.length > TEXT_MAX) add(id, text, `Question "${id}" text is too long (${text.length} > ${TEXT_MAX}).`);
       const parent = q.parent == null ? null : trimmed(q.parent);
-      // Phase 75b: optional raised_by — 1–20 unique http/https URLs (≤2048 each),
-      // the papers that raised this question. Absent field → null (not managed);
-      // present → an array (always ≥1 after validation). Validation rule 4 extends
-      // to these URLs.
+      // Phase 75b / 76: optional raised_by — 1–20 items, the papers that raised
+      // this question. Each item is a URL string OR an object { url, title? }
+      // (title optional, 1–255 chars after trimming; mixed arrays allowed). The
+      // URL rules (http/https, ≤2048 chars, unique within the array) apply either
+      // way. Absent field → null (not managed); present → an array of { url, title }
+      // (always ≥1 after validation). Validation rule 4 extends to these items.
       let raisedBy = null;
       if (q.raised_by !== undefined) {
         if (!Array.isArray(q.raised_by)) {
-          add(id, text, `Question "${id}" raised_by must be an array of URLs.`);
+          add(id, text, `Question "${id}" raised_by must be an array.`);
         } else {
           if (q.raised_by.length < 1 || q.raised_by.length > 20) {
-            add(id, text, `Question "${id}" raised_by must have 1–20 URLs.`);
+            add(id, text, `Question "${id}" raised_by must have 1–20 items.`);
           }
           const seenU = new Set();
-          const urls = [];
+          const items = [];
           for (const raw of q.raised_by) {
-            const u = trimmed(raw);
+            let u;
+            let title = null;
+            if (typeof raw === 'string') {
+              u = trimmed(raw);
+            } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+              u = trimmed(raw.url);
+              if (raw.title !== undefined && raw.title !== null) {
+                const t = trimmed(raw.title);
+                if (t.length < 1 || t.length > TITLE_MAX) { add(id, text, `Question "${id}" has a raised_by title that must be 1–${TITLE_MAX} characters.`); continue; }
+                title = t;
+              }
+            } else {
+              add(id, text, `Question "${id}" has an invalid raised_by item.`); continue;
+            }
             if (!/^https?:\/\/.+/i.test(u)) { add(id, text, `Question "${id}" has an invalid raised_by URL.`); continue; }
             if (u.length > URL_MAX) { add(id, text, `Question "${id}" raised_by URL is too long (max ${URL_MAX}).`); continue; }
             if (seenU.has(u)) { add(id, text, `Question "${id}" has a duplicate raised_by URL.`); continue; }
-            seenU.add(u); urls.push(u);
+            seenU.add(u); items.push({ url: u, title });
           }
-          raisedBy = urls;
+          raisedBy = items;
         }
       }
       qById.set(id, { id, text, parent, tags: q.tags || null, raisedBy });
@@ -618,7 +640,7 @@ const importController = {
             await upsertMap(client, sourceId, 'question', q.id, { edge_id: edgeId, imported_text: q.text, imported_parent: q.parent });
             if (await applyTags(client, 'question', edgeId, q.tags, data.groupByKey, groupMeta, valueId, userId)) { /* part of creation; not counted */ }
             // Phase 75b: a new question gets the source's raised-by set.
-            if (q.raisedBy) { pendingRaisedBy.push({ edgeId, qId: q.id, qText: q.text, sourceUrls: q.raisedBy, importedUrls: null, isNew: true }); }
+            if (q.raisedBy) { pendingRaisedBy.push({ edgeId, qId: q.id, qText: q.text, sourceUrls: q.raisedBy.map((r) => r.url), sourceTitles: raisedByTitleMap(q.raisedBy), importedUrls: null, isNew: true }); }
             resolvedEdge.set(q.id, { edgeId, childId: conceptId, graphPath: targetPath, deleted: false });
             continue;
           }
@@ -696,7 +718,7 @@ const importController = {
           // Phase 75b: raised-by (deferred apply). Owner edits are detected in the
           // deferred pass against imported_raised_by.
           if (q.raisedBy) {
-            pendingRaisedBy.push({ edgeId: curEdge.id, qId: q.id, qText: q.text, sourceUrls: q.raisedBy, importedUrls: mapped.imported_raised_by || null, isNew: false });
+            pendingRaisedBy.push({ edgeId: curEdge.id, qId: q.id, qText: q.text, sourceUrls: q.raisedBy.map((r) => r.url), sourceTitles: raisedByTitleMap(q.raisedBy), importedUrls: mapped.imported_raised_by || null, isNew: false });
           }
 
           resolvedEdge.set(q.id, { edgeId: curEdge.id, childId: curEdge.child_id, graphPath: curEdge.graph_path || [], deleted: false });
@@ -811,7 +833,9 @@ const importController = {
           if (!arraysEqual(curSorted, sourceSorted)) {
             await client.query('DELETE FROM edge_raised_by WHERE edge_id = $1', [p.edgeId]);
             for (const u of safeUrls) {
-              const title = fileAnswerTitleByUrl.get(u) || null;
+              // Phase 76: title = the item's own title if given, else a same-URL
+              // answer title from the file, else null.
+              const title = (p.sourceTitles && p.sourceTitles.get(u)) || fileAnswerTitleByUrl.get(u) || null;
               await client.query(
                 `INSERT INTO edge_raised_by (edge_id, url, title, added_by) VALUES ($1, $2, $3, $4)
                  ON CONFLICT (edge_id, url) DO NOTHING`,

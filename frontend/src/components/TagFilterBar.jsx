@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 // Phase 74b: client-side tag filter + sort bar for curated communities with at
 // least one tag group. It is controlled by the parent (Root / Concept), which
@@ -54,29 +54,46 @@ const TagFilterBar = ({
   groups = [], filterState, sortGroupId, onToggleValue, onSetSort, onClear,
   shownCount, totalCount,
 }) => {
+  // Phase 76: the tag-group filter rows are collapsed by default behind a "Filter
+  // by tag" button; the Sort row stays visible at all times. In-memory per mounted
+  // bar (no persistence).
+  const [filtersOpen, setFiltersOpen] = useState(false);
   if (!groups.length) return null;
   const hasFilter = filterState && [...filterState.values()].some((s) => s && s.size > 0);
   const hasState = hasFilter || !!sortGroupId;
+  const activeCount = filterState
+    ? [...filterState.values()].reduce((n, s) => n + (s ? s.size : 0), 0) : 0;
   const isSel = (gid, vid) => !!(filterState && filterState.get(gid) && filterState.get(gid).has(vid));
 
   return (
     <div style={styles.bar}>
-      <div style={styles.filters}>
-        {groups.map((g) => (
-          (g.values || []).length > 0 && (
-            <div key={g.id} style={styles.group}>
-              <span style={styles.groupLabel}>{g.name}:</span>
-              {(g.values || []).map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  style={isSel(g.id, v.id) ? styles.valueBtnActive : styles.valueBtn}
-                  onClick={() => onToggleValue(g.id, v.id)}
-                >{v.label}</button>
-              ))}
-            </div>
-          )
-        ))}
+      <div>
+        <button
+          type="button"
+          style={styles.filterToggle}
+          onClick={() => setFiltersOpen((o) => !o)}
+        >
+          Filter by tag{activeCount > 0 ? ` (${activeCount} active)` : ''} {filtersOpen ? '▾' : '▸'}
+        </button>
+        {filtersOpen && (
+          <div style={{ ...styles.filters, marginTop: '8px' }}>
+            {groups.map((g) => (
+              (g.values || []).length > 0 && (
+                <div key={g.id} style={styles.group}>
+                  <span style={styles.groupLabel}>{g.name}:</span>
+                  {(g.values || []).map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      style={isSel(g.id, v.id) ? styles.valueBtnActive : styles.valueBtn}
+                      onClick={() => onToggleValue(g.id, v.id)}
+                    >{v.label}</button>
+                  ))}
+                </div>
+              )
+            ))}
+          </div>
+        )}
       </div>
       <div style={styles.right}>
         <span style={styles.sortLabel}>Sort:</span>
@@ -84,7 +101,7 @@ const TagFilterBar = ({
           type="button"
           style={!sortGroupId ? styles.sortBtnActive : styles.sortBtn}
           onClick={() => onSetSort(null)}
-        >Default</button>
+        >Most recent paper</button>
         {groups.map((g) => (
           <button
             key={g.id}
@@ -115,6 +132,7 @@ const styles = {
     border: '1px solid #e0dcd2', borderRadius: '6px', backgroundColor: '#fffdf9',
     fontFamily: FONT,
   },
+  filterToggle: { ...base, backgroundColor: '#f5f0ea', color: '#555' },
   filters: { display: 'flex', flexWrap: 'wrap', gap: '12px' },
   group: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
   groupLabel: { fontSize: '12px', color: '#666' },

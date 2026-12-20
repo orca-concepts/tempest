@@ -882,4 +882,78 @@ deleted (source untouched).
 - [ ] An attribution line "Copied from [source name] on [date]" under the community title row; the name links to `/c/:slug` while the source exists, plain text otherwise
 - [ ] All controls are `<button>`s (navigational links are anchors); inline styles with explicit `fontFamily`; no colored buttons, emoji, or italics; `npm run build` passes
 
+## Phase 76 — Reader-facing fixes before author outreach
+
+Five independent fixes. Verified directly against the local database (community
+"MechInterp Import Test", id 142, curated) by invoking the controllers with mock
+req/res, plus scripted import tests into a throwaway curated community (created and
+deleted). The existing suites `phase75a-test.js` (8/8), `phase75b-test.js` (22/22)
+and `phase74c-test.js` (39/39) all still pass after the changes.
+
+### 76A — Collapsible tag filters (`TagFilterBar.jsx`)
+- [ ] The tag-group filter rows are collapsed by default behind a "Filter by tag"
+  button; the button shows " (N active)" when N tag values are selected and a ▸
+  (collapsed) / ▾ (expanded) indicator; clicking toggles the rows
+- [ ] The Sort row is always visible, outside the collapsible section
+- [ ] "Showing X of Y" and Clear appear whenever a filter OR a tag sort is active
+- [ ] Collapse state is in-memory per mounted bar (not persisted; resets on remount)
+- [ ] `npm run build` passes
+
+### 76B — Most recent paper (curated communities)
+- [ ] Backend: a curated card's recency date (`sortDate`) is the newest `published_on`
+  among its OWN answers AND every visible path-scoped descendant answer (max of both),
+  for root rows (`GET /concepts/root`), child rows (`GET /concepts/:id`) and graph-view
+  nodes (`GET /concepts/graph`). Legal-held answers stay excluded. Field name unchanged
+- [ ] The open-questions-first rule is unchanged: a card with no paper at or below it
+  has `sortDate` null and still sorts first
+- [ ] Synthetic check (scratch curated community, deleted after): a child question with
+  its own answer dated 2020-01-01 and a grandchild answer dated 2024-06-15 returns
+  `sortDate` 2024-06-15 (the newer descendant) through `getConceptWithChildren`; the
+  old `own || descendant` rule would have returned 2020-01-01. (The real MechInterp
+  dataset has zero cards with both an own and a descendant answer, so it cannot show
+  the difference.)
+- [ ] Frontend: curated cards (root list and question pages, every depth) and graph
+  view rows show "most recent paper YYYY-MM-DD" after "N sub-questions · N papers",
+  only when `sortDate` is non-null; same date format as answers
+- [ ] `TagFilterBar`: the "Default" sort button now reads "Most recent paper"
+
+### 76C — Search placeholder (`SearchField.jsx`)
+- [ ] The input placeholder is "Search..." when the field cannot create (curated
+  communities, guests, or `canCreate` false) and "Add / Search..." otherwise; no
+  behaviour change
+
+### 76D — Whole-word search (`searchConcepts`)
+- [ ] The query is split into words (whitespace; words under 2 characters dropped; at
+  most 8); a concept matches when EVERY word appears anywhere in its name
+  (case-insensitive ILIKE with `%`, `_`, `\` escaped)
+- [ ] Ranking: names starting with the full query first; then all-words matches by
+  `word_similarity(q, name)` DESC; then, only to fill up to 20 results, typo-tolerant
+  matches with `word_similarity(q, name) > 0.4` not already included
+- [ ] Community scope, visible-edge filter, attribute filter, `placements`/
+  `placementCount`, `childInfo`, saved-tab info, exact-match create/root logic and the
+  rest of the response shape are unchanged
+- [ ] Uses only installed `pg_trgm` functions and parameterized queries
+- [ ] Local checks (community 142): "holonomy" → 11 results (all whole-word);
+  "geometric" → 20 results in ~0.30 s; "feature absorption" → 20, each containing both
+  words; "lipschitz bounds" → 10, whole-word matches first then typo fill; "holonmy"
+  (typo) → 3 typo-tolerant results; a full question prefix → that question first
+
+### 76E — Titled raised-by in imports (`importController.js`, `docs/IMPORT_FORMAT.md`)
+- [ ] `questions[].raised_by` items may be a URL string (as before) or an object
+  `{ url, title }` with optional `title` (1–255 chars after trimming); mixed arrays
+  allowed; the URL rules (http/https, ≤2048, unique, 1–20 limit, Safe Browsing) apply
+  to the url either way
+- [ ] On insert, `edge_raised_by.title` = the item's title if given, else a same-URL
+  answer title from the file, else null
+- [ ] Re-import comparison stays URL-based: a title-only change in the source (same
+  URLs) is not treated as a change and does not re-apply (no `raisedByChanged`, no
+  conflict)
+- [ ] The format version stays `orca-import/1`; `docs/IMPORT_FORMAT.md` documents the
+  object form, extends validation rule 4, and notes the URL-based re-import comparison
+- [ ] Scripted tests (scratch curated community, deleted after; 12/12 passing): string
+  raised_by stores with no title; object raised_by sets the title; mixed array keeps
+  the object's title and leaves the string URL untitled; title > 255 → 400
+  `invalid_import`; object without `url` → 400 `invalid_import`; a title-only re-import
+  reports `raisedByChanged` 0, no conflicts, and leaves the stored title unchanged
+
 **END OF TESTING CHECKLIST**

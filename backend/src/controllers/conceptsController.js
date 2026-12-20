@@ -100,6 +100,16 @@ function sortByRecency(rows, recencyOf, createdAtOf) {
   });
 }
 
+// Phase 76: chronological max of two 'YYYY-MM-DD' strings (either may be null).
+// The fixed format makes lexicographic comparison == chronological. Returns null
+// only when both are null — so a card with no paper at or below it stays "open"
+// (sortByRecency keeps it in the open-questions-first group).
+function maxYmd(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  return a >= b ? a : b;
+}
+
 // Phase 72e-1: open-feedback count per edge for curated cards. One grouped query;
 // counts only live (status = 'open'), not-hidden items. Returns Map edgeId → int.
 async function loadOpenFeedbackCountByEdge(edgeIds) {
@@ -374,7 +384,8 @@ const conceptsController = {
           const answers = answersByEdge.get(root.edge_id) || [];
           root.answers = answers;
           const ownDate = answers.length > 0 ? answers[0].publishedOn : null;
-          const recency = ownDate || descDateByRoot.get(root.id) || null;
+          // Phase 76: most recent paper = newest of own and any descendant answer.
+          const recency = maxYmd(ownDate, descDateByRoot.get(root.id) || null);
           // Open questions (no own or descendant answer) have a null sortDate —
           // they are not ranked by date but sorted first by created_at (see
           // sortByRecency). Do not fall back to created_at in the returned field.
@@ -656,7 +667,8 @@ const conceptsController = {
           const answers = answersByEdge.get(child.edge_id) || [];
           child.answers = answers;
           const ownDate = answers.length > 0 ? answers[0].publishedOn : null;
-          const recency = ownDate || descDateByChild.get(child.id) || null;
+          // Phase 76: most recent paper = newest of own and any descendant answer.
+          const recency = maxYmd(ownDate, descDateByChild.get(child.id) || null);
           // Open questions (no own or descendant answer) have a null sortDate —
           // they are not ranked by date but sorted first by created_at (see
           // sortByRecency). Do not fall back to created_at in the returned field.
@@ -935,44 +947,59 @@ const conceptsController = {
       // the graph, so it should not surface in search.
       const visibleFilter = `AND EXISTS (SELECT 1 FROM edges e_vis WHERE e_vis.child_id = c.id AND e_vis.is_hidden = false)`;
 
+      // Phase 76: whole-word search. Split the query into words (whitespace; drop
+      // words under 2 characters; at most 8), and match a concept when EVERY word
+      // appears anywhere in its name, case-insensitive. Each word becomes an ILIKE
+      // '%word%' with LIKE metacharacters (\ % _) escaped. Ranking:
+      //   1. names starting with the full query,
+      //   2. then all-words matches by word_similarity(q, name) DESC,
+      //   3. then (only to fill up to 20) typo-tolerant word_similarity(q, name) > 0.4
+      //      matches not already included.
+      // Params: $1 = full query, $2 = communityId, $3.. = word ILIKE patterns.
+      const rawWords = searchTerm.split(/\s+/).filter((w) => w.length >= 2).slice(0, 8);
+      const escapeLike = (w) => w.replace(/([\\%_])/g, '\\$1');
+      const wordPatterns = rawWords.map((w) => `%${escapeLike(w)}%`);
+      const queryParams = [searchTerm, cid, ...wordPatterns];
+      // The all-words membership test. With no qualifying word (query too short),
+      // fall back to a prefix match so the group is still meaningful.
+      const wordFilter = wordPatterns.length > 0
+        ? `AND (${wordPatterns.map((_, i) => `c.name ILIKE $${i + 3}`).join(' AND ')})`
+        : `AND LOWER(c.name) LIKE LOWER($1) || '%'`;
+
       const searchQuery = `
-        WITH exact_matches AS (
-          SELECT c.id, c.name, 1 as match_type,
-            CASE
-              WHEN LOWER(c.name) = LOWER($1) THEN 1.0
-              ELSE 0.9
-            END as relevance
+        WITH all_words AS (
+          SELECT c.id, c.name,
+                 word_similarity($1, c.name) AS relevance,
+                 (LOWER(c.name) LIKE LOWER($1) || '%') AS is_prefix
           FROM concepts c
-          WHERE LOWER(c.name) LIKE LOWER($1) || '%'
-            AND c.community_id = $2
+          WHERE c.community_id = $2
           ${visibleFilter}
           ${attrFilter}
-          LIMIT 10
+          ${wordFilter}
         ),
-        similar_matches AS (
-          SELECT c.id, c.name, 2 as match_type,
-            similarity(c.name, $1) as relevance
+        typo AS (
+          SELECT c.id, c.name,
+                 word_similarity($1, c.name) AS relevance,
+                 false AS is_prefix
           FROM concepts c
-          WHERE similarity(c.name, $1) > 0.15
-            AND c.community_id = $2
-            AND c.id NOT IN (SELECT id FROM exact_matches)
+          WHERE c.community_id = $2
+            AND word_similarity($1, c.name) > 0.4
+            AND c.id NOT IN (SELECT id FROM all_words)
           ${visibleFilter}
           ${attrFilter}
-          ORDER BY similarity(c.name, $1) DESC
-          LIMIT 10
         ),
         combined AS (
-          SELECT * FROM exact_matches
+          SELECT id, name, 1 AS match_type, relevance, is_prefix FROM all_words
           UNION ALL
-          SELECT * FROM similar_matches
+          SELECT id, name, 2 AS match_type, relevance, is_prefix FROM typo
         )
-        SELECT c.id, c.name, c.match_type, c.relevance
-        FROM combined c
-        ORDER BY c.match_type, c.relevance DESC
+        SELECT id, name, match_type, relevance
+        FROM combined
+        ORDER BY match_type ASC, is_prefix DESC, relevance DESC, name ASC
         LIMIT 20;
       `;
 
-      const result = await pool.query(searchQuery, [searchTerm, cid]);
+      const result = await pool.query(searchQuery, queryParams);
 
       // If we have a parentId and path, check which results are already children
       let childInfo = {};
@@ -2569,10 +2596,10 @@ const conceptsController = {
           }
         }
         for (const n of nodes) {
-          // Phase 72b recency rule: own newest answer date, else newest
-          // descendant answer date; null when the question (and its whole
-          // subtree) has no answers.
-          n.sortDate = n._ownDate || n._descMax || null;
+          // Phase 72b/76 recency rule: most recent paper = newest of own and any
+          // descendant answer date; null when the question (and its whole subtree)
+          // has no answers.
+          n.sortDate = maxYmd(n._ownDate, n._descMax);
           delete n._ownDate;
           delete n._descMax;
         }

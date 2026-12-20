@@ -232,11 +232,13 @@ const GraphViewOverlay = ({
             } else if (descCount != null && descCount > 0) {
               countText = `${descCount} ${descCount === 1 ? noun : noun + 's'}`;
             }
-            if (!subText && !countText) return null;
+            // Phase 76: curated rows show the most recent paper date after counts.
+            const dateText = (curated && node.sortDate)
+              ? `most recent paper ${node.sortDate}` : null;
+            const parts = [subText, countText, dateText].filter(Boolean);
+            if (parts.length === 0) return null;
             return (
-              <span style={styles.linkCount}>
-                {subText}{subText && countText ? ' · ' : ''}{countText}
-              </span>
+              <span style={styles.linkCount}>{parts.join(' · ')}</span>
             );
           })()}
         </div>

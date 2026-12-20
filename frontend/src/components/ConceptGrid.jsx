@@ -331,13 +331,14 @@ const ConceptGrid = ({
                   } else if (descCount != null && descCount > 0) {
                     countText = `${descCount} ${descCount === 1 ? noun : noun + 's'}`;
                   }
-                  if (!subText && !countText) return null;
+                  // Phase 76: in curated communities, the most recent paper date
+                  // (newest of own and any descendant answer) after the counts.
+                  const dateText = (showAnswers && concept.sortDate)
+                    ? `most recent paper ${concept.sortDate}` : null;
+                  const parts = [subText, countText, dateText].filter(Boolean);
+                  if (parts.length === 0) return null;
                   return (
-                    <div style={styles.childCount}>
-                      {subText}
-                      {subText && countText && ' · '}
-                      {countText}
-                    </div>
+                    <div style={styles.childCount}>{parts.join(' · ')}</div>
                   );
                 })()}
                 {/* Phase 74b: tag chips (question/edge tags) below the count, and

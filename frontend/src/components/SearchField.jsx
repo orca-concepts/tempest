@@ -401,7 +401,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
         onChange={handleInputChange}
         onFocus={() => { if (results.length > 0 || (showAddOption && trimmedQuery)) setShowDropdown(true); }}
         onKeyDown={handleKeyDown}
-        placeholder="Add / Search..."
+        placeholder={allowCreate ? 'Add / Search...' : 'Search...'}
         maxLength={255}
         style={styles.input}
       />

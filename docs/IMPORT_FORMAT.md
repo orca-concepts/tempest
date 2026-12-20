@@ -92,13 +92,24 @@ Each question:
   `applies_to` (a question can only carry groups whose `applies_to` is `question` or
   `both`).
 - `raised_by` (optional, array; Phase 75b, curated communities only): the papers that
-  raised this question. An array of **1–20** `http://`/`https://` URLs (each ≤2048
-  characters, unique within the array). The title shown for a raised-by URL is taken
-  from an answer in the same file with the same URL; if none exists, the URL is stored
-  without a title (Orca then falls back to any answer with that URL already in the
-  community, and otherwise shows the URL's host). Raised-by URLs are checked by Google
-  Safe Browsing alongside the answer URLs; an unsafe one is skipped and listed in the
-  preview. Omitting the field leaves Orca's raised-by for that question untouched.
+  raised this question. An array of **1–20** items, each either a `http://`/`https://`
+  URL **string** or an **object** `{ "url": <url>, "title": <title> }` with an optional
+  `title` (1–255 characters after trimming). A mixed array of strings and objects is
+  allowed. In both forms the URL must be `http://`/`https://`, ≤2048 characters, and
+  unique within the array. The title shown for a raised-by URL is the item's own
+  `title` when given; otherwise it is taken from an answer in the same file with the
+  same URL; if neither exists, the URL is stored without a title (Orca then falls back
+  to any answer with that URL already in the community, and otherwise shows the URL's
+  host). Raised-by URLs are checked by Google Safe Browsing alongside the answer URLs;
+  an unsafe one is skipped and listed in the preview. Omitting the field leaves Orca's
+  raised-by for that question untouched.
+
+  ```json
+  "raised_by": [
+    "https://arxiv.org/abs/2501.16496",
+    { "url": "https://arxiv.org/abs/2409.14507", "title": "A is for Absorption" }
+  ]
+  ```
 
 The questions form a tree: parents must be acyclic. A question that is its own
 ancestor through the `parent` chain is a validation error.
@@ -154,8 +165,9 @@ with its id, text, and the reason):
    `key`s unique; value `key`s unique within a group.
 4. Every question `text` is 1–255 characters; every answer has a valid `url`, a
    `title` of 1–255 characters, and a valid `published_on`. A question's optional
-   `raised_by`, when present, is an array of 1–20 `http://`/`https://` URLs, each
-   ≤2048 characters and unique within the array.
+   `raised_by`, when present, is an array of 1–20 items, each a `http://`/`https://`
+   URL string or an object `{ url, title? }` (title 1–255 characters when given); every
+   URL is ≤2048 characters and unique within the array.
 5. Every `parent` is `null` or references a question in the file (no missing parents).
 6. The question tree has no cycles.
 7. Every tag reference in `questions[].tags` / `answers[].tags` names a group and value
@@ -192,4 +204,6 @@ import, if the question's current raised-by set in Orca equals that recorded set
 source's new set is applied; if it differs (an owner edited raised-by in Orca), the
 source's set is skipped and the question is listed as a conflict. New questions always
 get the source's set. Raised-by changes are counted in the dry-run preview alongside
-tag changes.
+tag changes. The comparison is **URL-based**: changing only a raised-by item's `title`
+in the source (with the same set of URLs) is not treated as a change and does not
+re-apply.

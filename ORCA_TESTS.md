@@ -1033,4 +1033,41 @@ reads changes.
   `<button>`s / native checkboxes; inline styles with explicit `fontFamily`; no colored
   buttons, emoji or italics
 
+---
+
+## Guest deep links adopt the community + question-page Share
+
+Scripted API coverage lives in `backend/guest-community-deeplink-test.js` (6 checks,
+all passing), run against a backend on PORT 5058 and the shared dev database (it
+builds a throwaway curated + open community, exercises guest / logged-in / missing-id
+callers, then cleans up). Re-run: `PORT=5058 node src/server.js`, then
+`node guest-community-deeplink-test.js`. (Port 5058 — not 5060/5061, which Node's
+`fetch` refuses as SIP "bad ports".) No browser driver is installed locally, so the
+in-browser click-through (step 3) is unverified here.
+
+### A — Guest deep links pick up the question's community
+- [ ] `GET /api/concepts/:id/community` (optionalAuth) returns `{ communityId }` for a
+  guest and a logged-in user, matching the value the logged-in `createGraphTab` path
+  reads (`SELECT community_id FROM concepts WHERE id = $1`)
+- [ ] A missing concept id returns 404 for both guest and logged-in, the same as the
+  other concept GETs; the literal `/:id/community` route does not shadow the `/:id`
+  catch-all
+- [ ] In `handleOpenConceptTab` the guest branch resolves the concept's community and
+  sets `community_id` on the guest tab (null for a root tab or on fetch failure), so
+  the existing `/concept` and `/link` deep-link "adopt community" lines fire for guests
+- [ ] Browser (logged out), curated question three levels deep via
+  `/concept/<id>?path=a,b,c`: the sidebar shows the community name, Root in the
+  breadcrumb opens that community's root, and each middle breadcrumb link works
+- [ ] `/link/:id` as a guest likewise selects the link's community
+
+### B — Share on a question page copies the question's link
+- [ ] `CommunityHeaderControls` Share copies `${origin}/concept/<id>?path=<root-to-parent ids>`
+  when given a question context (`shareConceptId` set), omitting `?path` when the path
+  is empty; it copies `/c/:slug` on the community root page; the button title reflects
+  which one it copies; the "Copied!" feedback and `execCommand` fallback are unchanged.
+  (The live question-page Share is rendered by `Concept.jsx`'s own button, which
+  already copies the `/concept/<id>?path=` deep link.)
+- [ ] `npm run build` passes; the community root page Share still copies `/c/:slug`
+  (no concept context passed to `CommunityHeaderControls`)
+
 **END OF TESTING CHECKLIST**

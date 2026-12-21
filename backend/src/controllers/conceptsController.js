@@ -457,6 +457,27 @@ const conceptsController = {
     }
   },
 
+  // Minimal public lookup of a concept's community, so a guest deep link
+  // (/concept/:id, /link/:id) can adopt the question's community — the same
+  // community_id the logged-in createGraphTab path reads. Visibility matches the
+  // other concept GETs (concept existence): a missing concept returns 404.
+  getConceptCommunity: async (req, res) => {
+    const { id } = req.params;
+    try {
+      const result = await pool.query(
+        'SELECT community_id FROM concepts WHERE id = $1',
+        [id]
+      );
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: 'Concept not found' });
+      }
+      res.json({ communityId: result.rows[0].community_id ?? null });
+    } catch (error) {
+      console.error('Error fetching concept community:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
   // Get a concept by ID with its children in a specific context
   getConceptWithChildren: async (req, res) => {
     const { id } = req.params;

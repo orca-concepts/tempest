@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { votesAPI, combosAPI, tunnelsAPI, communitiesAPI } from '../services/api';
+import { votesAPI, combosAPI, tunnelsAPI, communitiesAPI, conceptsAPI } from '../services/api';
 import { arrayMove } from '@dnd-kit/sortable';
 import Root from '../pages/Root';
 import Concept from '../pages/Concept';
@@ -1000,6 +1000,16 @@ const AppShell = () => {
 
     if (isGuest) {
       guestTabCounter.current += 1;
+      // A guest tab carries no server community_id the way a logged-in tab does.
+      // Resolve the concept's community (the same value the logged-in createGraphTab
+      // path reads) so deep links adopt it and the tab isn't filtered out of the
+      // sidebar once activeCommunityId is set. Fault-tolerant: on failure (or a root
+      // tab with no concept) the tab keeps community_id null, matching old behavior.
+      let communityId = null;
+      if (conceptId != null) {
+        const resp = await conceptsAPI.getConceptCommunity(conceptId).catch(() => null);
+        communityId = resp?.data?.communityId ?? null;
+      }
       const newTab = {
         id: `guest-${guestTabCounter.current}`,
         tab_type: tabType,
@@ -1008,6 +1018,7 @@ const AppShell = () => {
         view_mode: effectiveViewMode,
         label,
         group_id: null,
+        community_id: communityId,
       };
       setGraphTabs(prev => [...prev, newTab]);
       setActiveTab({ type: 'graph', id: newTab.id });

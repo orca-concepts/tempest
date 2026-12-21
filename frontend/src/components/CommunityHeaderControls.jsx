@@ -20,6 +20,11 @@ const CommunityHeaderControls = ({
   // contributor; currentUserId is needed for the self-"Leave" control; onPeopleChanged
   // refreshes the community record after a leave so the role flags update.
   isContributor = false, currentUserId = null, onPeopleChanged,
+  // Question-page Share: when this header renders on a question page, shareConceptId
+  // is the current question and sharePath is its root-to-parent ids. Share then copies
+  // the question's deep link (/concept/<id>?path=...) instead of the community link
+  // (/c/:slug). On the community root page both are null → the community link.
+  shareConceptId = null, sharePath = null,
 }) => {
   const [shareCopied, setShareCopied] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
@@ -103,9 +108,22 @@ const CommunityHeaderControls = ({
     }
   };
 
-  const shareUrl = communitySlug
-    ? `${window.location.origin}/c/${communitySlug}`
-    : window.location.origin;
+  // On a question page copy the question's deep link; on the community root copy the
+  // community share link. The ?path (root-to-parent ids) is left off when empty, the
+  // same form the /concept deep link reads.
+  const onQuestionPage = shareConceptId != null;
+  const shareUrl = onQuestionPage
+    ? (() => {
+        const ids = (sharePath || []).filter((n) => n != null);
+        const pathStr = ids.join(',');
+        return `${window.location.origin}/concept/${shareConceptId}${pathStr ? `?path=${pathStr}` : ''}`;
+      })()
+    : communitySlug
+      ? `${window.location.origin}/c/${communitySlug}`
+      : window.location.origin;
+  const shareTitle = onQuestionPage
+    ? "Copy a link to this question"
+    : "Copy this community's share link";
 
   const handleShare = async () => {
     try {
@@ -229,7 +247,7 @@ const CommunityHeaderControls = ({
 
   return (
     <div style={styles.row}>
-      <button style={styles.button} onClick={handleShare} title="Copy this community's share link">
+      <button style={styles.button} onClick={handleShare} title={shareTitle}>
         {shareCopied ? 'Copied!' : 'Share'}
       </button>
       {communityMode === 'curated' && isOwner && onOpenInbox && (

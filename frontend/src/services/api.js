@@ -88,6 +88,11 @@ export const conceptsAPI = {
   getConceptParents: (id, originPath) =>
     api.get(`/concepts/${id}/parents`, { params: { originPath } }),
 
+  // Minimal public lookup of a concept's community, so a guest deep link can
+  // adopt the question's community (see AppShell handleOpenConceptTab).
+  getConceptCommunity: (id) =>
+    api.get(`/concepts/${id}/community`),
+
   // Phase 71: cross-community exact-name bridges for a concept
   getConceptBridges: (id) =>
     api.get(`/concepts/${id}/bridges`),

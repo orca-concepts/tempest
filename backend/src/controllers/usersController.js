@@ -320,11 +320,15 @@ const usersController = {
           `SELECT comm.id, comm.name, comm.slug, comm.mode, comm.created_at,
                   (comm.created_by = $1) AS is_creator,
                   (co.user_id IS NOT NULL) AS is_owner,
-                  co.created_at AS owner_added_at
+                  co.created_at AS owner_added_at,
+                  (cc.user_id IS NOT NULL) AS is_contributor,
+                  cc.created_at AS contributor_added_at
            FROM communities comm
            LEFT JOIN community_owners co
              ON co.community_id = comm.id AND co.user_id = $1
-           WHERE comm.created_by = $1 OR co.user_id IS NOT NULL`,
+           LEFT JOIN community_contributors cc
+             ON cc.community_id = comm.id AND cc.user_id = $1
+           WHERE comm.created_by = $1 OR co.user_id IS NOT NULL OR cc.user_id IS NOT NULL`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: communities_governed failed:', e.message); return []; }),
 

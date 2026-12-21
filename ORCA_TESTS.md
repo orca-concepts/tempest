@@ -956,4 +956,81 @@ and `phase74c-test.js` (39/39) all still pass after the changes.
   `invalid_import`; object without `url` → 400 `invalid_import`; a title-only re-import
   reports `raisedByChanged` 0, no conflicts, and leaves the stored title unchanged
 
+---
+
+## Phase 77 — Contributor role for curated communities
+
+Scripted API coverage lives in `backend/phase77-test.js` (46 checks, all passing),
+run against a normal backend on PORT 5055 and the shared dev database (it builds a
+throwaway curated community with an owner, a contributor and a reader plus an open
+community, exercises the whole permission boundary, verifies via SQL, then cleans
+up). Re-run: `PORT=5055 node src/server.js`, then `node phase77-test.js`. No Safe
+Browsing key locally, so answer/raised-by URL checks fail open. `phase73-test.js`
+(49/49), `phase74c-test.js` (39/39) and `phase75a-test.js` (8/8) still pass after the
+reads changes.
+
+### 77-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly; `\d community_contributors` shows
+  `community_id` (FK communities CASCADE), `user_id` (FK users CASCADE), `added_by`
+  (FK users SET NULL), `created_at`, PRIMARY KEY `(community_id, user_id)`, and the
+  index `idx_community_contributors_user` on `user_id` (mirrors `community_owners`)
+
+### 77-2 — Contributor management + roster (`/api/communities`)
+- [ ] `POST /:id/contributors/add` (owner, curated): 201; idempotent; reader → 403
+  `owner_only`; open community → 403 `curated_only`; unknown username → 404; adding an
+  existing owner → 409 `already_owner`
+- [ ] `POST /:id/contributors/remove`: owner removes anyone; a contributor removes
+  only themselves (Leave); their content stays
+- [ ] `POST /:id/owners/add` on a user who was a contributor removes the contributor
+  row in the same transaction
+- [ ] `GET /:slug` returns `is_contributor` for the requester; owners additionally get
+  `contributors: [{ userId, username, orcidId }]` (and `owners`); readers and guests
+  get neither roster; `GET /communities` returns `is_contributor` per row
+
+### 77-3 — Own-item gating (shared `communityAccess` helpers)
+- [ ] A contributor may `POST /concepts/root`, `/concepts/child`,
+  `/votes/web-links/add` and `/votes/web-links/copy` in a curated community (same
+  curated required fields: publisher + date on answers) — via `assertCanWriteStructure`
+- [ ] A contributor may rename / soft-delete / edit-answer / tag / set-raised-by only
+  their own items (via `assertCuratedEditor` + the `conceptAllVisibleEdgesOwnedBy` /
+  `edgeOwnedBy` / `linkOwnedBy` checks); others' items → 403 `not_own`:
+  - rename a concept with any visible edge not theirs → 403 `not_own` (incl. an
+    owner-made placement of the same concept)
+  - delete an edge whose subtree contains any visible edge or answer not theirs
+    (e.g. an owner added a sub-question beneath) → 403 `not_own`
+  - edit / delete an answer not theirs, tag a question/answer not theirs, set
+    raised-by on a question not theirs → 403 `not_own`
+- [ ] Owner-only actions refuse a contributor: group / move / ungroup, import, tag
+  group & value management, owner & contributor management, feedback status & inbox →
+  403 `curated_owner_only` (or `owner_only` for people management)
+- [ ] Readers are refused all contributor actions (403 `curated_owner_only`); guests
+  401
+- [ ] An owner may edit and delete a contributor's items; a user who is both owner and
+  contributor is treated as an owner (`roleInCommunity` returns `owner`)
+
+### 77-4 — Reads
+- [ ] `GET /concepts/root` and `/concepts/:id` return `addedByUsername` on questions
+  (edge `created_by`) and answers (`added_by`) added by a contributor (not an owner);
+  `GET /concepts/:id` also returns `currentAddedByUsername`, `communityRole` and
+  `currentEdgeMine`. Owners' items carry no `addedByUsername`
+- [ ] `GET /feedback/contributions?communityId=` (owners only; reader/guest → 403/401)
+  lists questions and answers added by contributors, newest first, each with
+  contributor, date and a card `nav`
+
+### 77-5 — Interface
+- [ ] The community header's overlay is **People** with Owners and Contributors
+  sections; owners add/remove contributors by username; a contributor (non-owner) sees
+  a **Leave** control with inline confirm
+- [ ] Contributors see the Edit toggle; in Edit mode they get the add controls (new
+  root question, new sub-question, add answer) and, on their own items only, the edit /
+  delete / tag / raised-by controls; others' items render as in View mode; the
+  RestructureBar, Import, Tags settings, Copy and Inbox are not shown to contributors
+- [ ] Readers see "Added by <username>" on questions and answers added by a
+  contributor (small grey metadata style), not on owners' items
+- [ ] The owner Inbox has a **Contributions** view listing contributor additions with
+  Open links
+- [ ] `npm run build` passes; open communities are unchanged; all controls are
+  `<button>`s / native checkboxes; inline styles with explicit `fontFamily`; no colored
+  buttons, emoji or italics
+
 **END OF TESTING CHECKLIST**

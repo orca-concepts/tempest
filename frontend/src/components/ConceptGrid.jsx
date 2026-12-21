@@ -82,7 +82,15 @@ const ConceptGrid = ({
   // Phase 75b: raised-by (curated). communityId feeds the owner papers picker;
   // rows carry raisedBy / answers carry raisedQuestions from the API.
   communityId = null,
+  // Phase 77: a contributor (non-owner) may edit/delete/tag/raised-by ONLY their
+  // own items. canManageAnswers stays owner-only (manage anything); this adds the
+  // per-card own-item path. Rows carry `created_by`; answers carry `addedBy`.
+  isContributor = false,
 }) => {
+  // Phase 77: can the viewer manage THIS card (rename, delete, tag, raised-by)?
+  // Owners manage anything; a contributor only their own questions.
+  const canManageCard = (concept) =>
+    canManageAnswers || (isContributor && concept.created_by != null && concept.created_by === currentUserId);
   // Phase 74b: which card's tag picker is open (keyed by edge_id).
   const [tagPickerEdgeId, setTagPickerEdgeId] = useState(null);
   const questionTagGroups = tagGroups.filter((g) => g.appliesTo === 'question' || g.appliesTo === 'both');
@@ -233,7 +241,7 @@ const ConceptGrid = ({
                 )}
                 <div style={styles.nameRow}>
                   <h3 style={styles.conceptName}>
-                    {editMode && onRename ? (
+                    {editMode && onRename && canManageCard(concept) ? (
                       <EditableField
                         value={concept.name}
                         onSave={(newName) => onRename(concept.id, newName)}
@@ -244,7 +252,7 @@ const ConceptGrid = ({
                       concept.name
                     )}
                   </h3>
-                  {editMode && onDeleteEdge && (
+                  {editMode && onDeleteEdge && canManageCard(concept) && (
                     <button
                       type="button"
                       style={styles.deleteBtn}
@@ -341,12 +349,16 @@ const ConceptGrid = ({
                     <div style={styles.childCount}>{parts.join(' · ')}</div>
                   );
                 })()}
+                {/* Phase 77: attribution for a question added by a contributor. */}
+                {concept.addedByUsername && (
+                  <div style={styles.addedBy}>Added by {concept.addedByUsername}</div>
+                )}
                 {/* Phase 74b: tag chips (question/edge tags) below the count, and
                     an Edit-mode Tags picker (curated owners). */}
-                {tagGroups.length > 0 && (concept.tagValueIds || canEditTags) && (
+                {tagGroups.length > 0 && (concept.tagValueIds || (canEditTags && canManageCard(concept))) && (
                   <div style={styles.tagRow} onClick={(e) => e.stopPropagation()}>
                     <TagChips groups={tagGroups} valueIds={concept.tagValueIds || []} />
-                    {canEditTags && (
+                    {canEditTags && canManageCard(concept) && (
                       <div style={styles.tagPickerWrap}>
                         <button
                           type="button"
@@ -368,10 +380,10 @@ const ConceptGrid = ({
                   </div>
                 )}
                 {/* Phase 75b: raised-by line (everyone) + owner editor (edit mode). */}
-                {showAnswers && ((concept.raisedBy && concept.raisedBy.length > 0) || (canEditTags && communityId)) && (
+                {showAnswers && ((concept.raisedBy && concept.raisedBy.length > 0) || (canEditTags && communityId && canManageCard(concept))) && (
                   <div style={styles.raisedByRow} onClick={(e) => e.stopPropagation()}>
                     <RaisedByLine items={concept.raisedBy || []} />
-                    {canEditTags && communityId && (
+                    {canEditTags && communityId && canManageCard(concept) && (
                       <RaisedByPanel
                         edgeId={concept.edge_id}
                         communityId={communityId}
@@ -429,6 +441,8 @@ const ConceptGrid = ({
                   canEditTags={canEditTags}
                   onTagsChanged={onTagsChanged}
                   onOpenQuestion={onNavigateNested}
+                  isContributor={isContributor}
+                  currentUserId={currentUserId}
                 />
               )}
 
@@ -816,6 +830,12 @@ const styles = {
     fontSize: '14px',
     color: '#888',
     fontFamily: '"EB Garamond", Georgia, serif',
+  },
+  addedBy: {
+    fontSize: '12px',
+    color: '#999',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    marginTop: '2px',
   },
   tagRow: {
     display: 'flex',

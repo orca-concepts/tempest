@@ -380,9 +380,13 @@ module.exports = {
       const valueIds = Array.isArray(req.body.valueIds) ? req.body.valueIds.map((v) => parseInt(v, 10)).filter(Boolean) : [];
       if (!edgeId || !groupId) return res.status(400).json({ error: 'groupId and edgeId are required' });
 
+      // Phase 77: owners tag anything; contributors tag only questions they added.
       const community = await communityAccess.getCommunityForEdge(edgeId);
-      const gate = await communityAccess.assertCuratedOwner(community, req.user.userId);
+      const gate = await communityAccess.assertCuratedEditor(community, req.user.userId);
       if (!gate.ok) return res.status(gate.status).json({ error: gate.error, code: gate.code });
+      if (gate.role === 'contributor' && !(await communityAccess.edgeOwnedBy(edgeId, req.user.userId))) {
+        return res.status(403).json({ error: 'You can only tag questions you added.', code: 'not_own' });
+      }
 
       const groupRow = (await pool.query('SELECT id, community_id, applies_to, multi FROM tag_groups WHERE id = $1', [groupId])).rows[0];
       if (!groupRow || groupRow.community_id !== community.id) {
@@ -438,9 +442,13 @@ module.exports = {
       const valueIds = Array.isArray(req.body.valueIds) ? req.body.valueIds.map((v) => parseInt(v, 10)).filter(Boolean) : [];
       if (!linkId || !groupId) return res.status(400).json({ error: 'groupId and linkId are required' });
 
+      // Phase 77: owners tag anything; contributors tag only answers they added.
       const community = await communityAccess.getCommunityForLink(linkId);
-      const gate = await communityAccess.assertCuratedOwner(community, req.user.userId);
+      const gate = await communityAccess.assertCuratedEditor(community, req.user.userId);
       if (!gate.ok) return res.status(gate.status).json({ error: gate.error, code: gate.code });
+      if (gate.role === 'contributor' && !(await communityAccess.linkOwnedBy(linkId, req.user.userId))) {
+        return res.status(403).json({ error: 'You can only tag answers you added.', code: 'not_own' });
+      }
 
       const groupRow = (await pool.query('SELECT id, community_id, applies_to, multi FROM tag_groups WHERE id = $1', [groupId])).rows[0];
       if (!groupRow || groupRow.community_id !== community.id) {

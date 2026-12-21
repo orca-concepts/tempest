@@ -677,6 +677,100 @@ const feedbackController = {
     }
   },
 
+  // GET /api/feedback/contributions?communityId= (Phase 77, owners only). The
+  // questions and answers added by CONTRIBUTORS (not owners), newest first, each
+  // with the contributor, date and a card nav target. Visible items only (not
+  // hidden, not soft-deleted; legal-held answers excluded). Capped at 300 rows.
+  getContributions: async (req, res) => {
+    try {
+      const cid = parseInt(req.query.communityId, 10);
+      if (!cid || isNaN(cid)) return res.status(400).json({ error: 'communityId is required' });
+      const userId = req.user.userId;
+      if (!(await communityAccess.isOwner(cid, userId))) {
+        return res.status(403).json({ error: 'Only community owners can view contributions.', code: 'curated_owner_only' });
+      }
+      const CAP = 300;
+
+      // "Contributor" = has a community_contributors row AND is not an owner.
+      const notOwner = `NOT EXISTS (SELECT 1 FROM community_owners co
+                          WHERE co.community_id = c.community_id AND co.user_id = cc.user_id)`;
+
+      const questions = await pool.query(
+        `SELECT e.id AS edge_id, e.graph_path, e.child_id, e.created_at,
+                c.name AS question_name, cc.user_id AS contributor_id, u.username AS contributor_username
+           FROM edges e
+           JOIN concepts c ON c.id = e.child_id
+           JOIN community_contributors cc ON cc.community_id = c.community_id AND cc.user_id = e.created_by
+           LEFT JOIN users u ON u.id = cc.user_id
+          WHERE c.community_id = $1
+            AND e.is_hidden = false AND e.deleted_at IS NULL
+            AND ${notOwner}
+          ORDER BY e.created_at DESC
+          LIMIT ${CAP}`,
+        [cid]
+      );
+
+      const answers = await pool.query(
+        `SELECT cl.id AS link_id, cl.title, cl.url, cl.created_at, cl.edge_id,
+                e.graph_path, e.child_id, c.name AS question_name,
+                cc.user_id AS contributor_id, u.username AS contributor_username
+           FROM concept_links cl
+           JOIN edges e ON e.id = cl.edge_id
+           JOIN concepts c ON c.id = e.child_id
+           JOIN community_contributors cc ON cc.community_id = c.community_id AND cc.user_id = cl.added_by
+           LEFT JOIN users u ON u.id = cc.user_id
+          WHERE c.community_id = $1
+            AND e.is_hidden = false AND e.deleted_at IS NULL AND cl.legal_hold = false
+            AND ${notOwner}
+          ORDER BY cl.created_at DESC
+          LIMIT ${CAP}`,
+        [cid]
+      );
+
+      // Card nav target for an edge (mirrors getInbox's card nav).
+      const cardNav = (gp, edgeId) => {
+        const path = Array.isArray(gp) ? gp : [];
+        if (path.length === 0) return { kind: 'card', conceptId: null, path: [], cardEdgeId: edgeId };
+        return { kind: 'card', conceptId: path[path.length - 1], path: path.slice(0, -1), cardEdgeId: edgeId };
+      };
+
+      const items = [];
+      for (const r of questions.rows) {
+        items.push({
+          type: 'question',
+          id: `q-${r.edge_id}`,
+          edgeId: r.edge_id,
+          questionName: r.question_name,
+          contributor: { userId: r.contributor_id, username: r.contributor_username },
+          createdAt: r.created_at,
+          nav: cardNav(r.graph_path, r.edge_id),
+        });
+      }
+      for (const r of answers.rows) {
+        items.push({
+          type: 'answer',
+          id: `a-${r.link_id}`,
+          linkId: r.link_id,
+          edgeId: r.edge_id,
+          title: r.title,
+          url: r.url,
+          questionName: r.question_name,
+          contributor: { userId: r.contributor_id, username: r.contributor_username },
+          createdAt: r.created_at,
+          nav: cardNav(r.graph_path, r.edge_id),
+        });
+      }
+      // Newest first across both kinds.
+      items.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+      const truncated = questions.rows.length >= CAP || answers.rows.length >= CAP;
+
+      res.json({ communityId: cid, items: items.slice(0, CAP), truncated });
+    } catch (error) {
+      console.error('Error fetching contributions:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
   // POST /api/feedback/:id/edit — author edits their own item while unlocked.
   editFeedback: async (req, res) => {
     try {

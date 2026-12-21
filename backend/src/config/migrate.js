@@ -177,6 +177,25 @@ const createTables = async () => {
         ON CONFLICT DO NOTHING;
     `);
 
+    // ============================================================
+    // Phase 77: Contributor role for curated communities. A contributor may add
+    // root questions, sub-questions and answers, and edit / delete / tag / set
+    // raised-by on what THEY added. Owners keep every other power and can edit or
+    // delete anything. Mirrors community_owners; an owner outranks a contributor.
+    // ============================================================
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS community_contributors (
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (community_id, user_id)
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_community_contributors_user ON community_contributors (user_id);
+    `);
+
     // Scope concepts to a community + add the normalized match key (immutable
     // expression => valid STORED generated column). Trailing ?/./! stripped so
     // "How does X work?" bridges to "How does X work".

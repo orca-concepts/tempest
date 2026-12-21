@@ -3,6 +3,7 @@ const communityAccess = require('../utils/communityAccess');
 const { orcidForDisplay } = require('../utils/orcidValidator');
 const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
+const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
 
 // Phase 74b: attach tagValueIds (edges) and per-answer tagValueIds (links) to a
 // set of curated card rows that already carry answers[]. One edge query + one
@@ -332,6 +333,7 @@ const conceptsController = {
           COALESCE(COUNT(DISTINCT child_e.id), 0) as child_count,
           root_e.id as edge_id,
           root_e.created_at as edge_created_at,
+          root_e.created_by as created_by,
           a.id as attribute_id,
           a.name as attribute_name,
           COALESCE(COUNT(DISTINCT v.id), 0) as vote_count,
@@ -348,7 +350,7 @@ const conceptsController = {
         LEFT JOIN attributes a ON root_e.attribute_id = a.id
         LEFT JOIN votes v ON root_e.id = v.edge_id
         WHERE root_e.id IS NOT NULL AND c.community_id = $2
-        GROUP BY c.id, c.name, c.created_at, root_e.id, root_e.created_at, a.id, a.name
+        GROUP BY c.id, c.name, c.created_at, root_e.id, root_e.created_at, root_e.created_by, a.id, a.name
         ${orderClause};
       `;
 
@@ -409,6 +411,8 @@ const conceptsController = {
         await attachCuratedTags(result.rows);
         // Phase 75b: raisedBy per root question and raisedQuestions per answer.
         await attachCuratedRaisedBy(result.rows, cid);
+        // Phase 77: "Added by <username>" for contributor-created roots and answers.
+        await attachContributorAttribution(result.rows, cid);
       } else if (modeRow.rows[0]?.mode !== 'curated' && result.rows.length > 0) {
         // Phase 72f: open communities attach the top link per root row for the
         // in-card link preview. link_count is already selected above.
@@ -483,6 +487,7 @@ const conceptsController = {
           e.id as edge_id,
           e.graph_path,
           e.created_at as edge_created_at,
+          e.created_by as created_by,
           a.id as attribute_id,
           a.name as attribute_name,
           COUNT(DISTINCT v.id) as vote_count,
@@ -500,7 +505,7 @@ const conceptsController = {
         LEFT JOIN votes v ON e.id = v.edge_id
         LEFT JOIN edges child_edges ON child_edges.parent_id = c.id AND child_edges.graph_path = e.graph_path || c.id AND child_edges.is_hidden = false
         WHERE e.parent_id = $1 AND e.graph_path = $3 AND e.is_hidden = false
-        GROUP BY c.id, c.name, e.id, e.graph_path, e.created_at, a.id, a.name
+        GROUP BY c.id, c.name, e.id, e.graph_path, e.created_at, e.created_by, a.id, a.name
         ${orderClause};
       `;
 
@@ -545,6 +550,7 @@ const conceptsController = {
       let currentEdgeVoteCount = null;
       let currentAttribute = null;
       let currentEdgeId = null;
+      let currentEdgeCreatedBy = null;
       // Phase 73 follow-up: whether the current edge is soft-deleted. The edge
       // lookups below carry no is_hidden/deleted_at filter, so they still resolve a
       // deleted edge (e.g. a question opened from an old sidebar tab); the frontend
@@ -555,17 +561,18 @@ const conceptsController = {
         const parentPath = graphPath.slice(0, -1);
 
         const edgeVoteQuery = `
-          SELECT e.id as edge_id, e.deleted_at, COUNT(DISTINCT v.id) as vote_count, a.id as attribute_id, a.name as attribute_name
+          SELECT e.id as edge_id, e.deleted_at, e.created_by, COUNT(DISTINCT v.id) as vote_count, a.id as attribute_id, a.name as attribute_name
           FROM edges e
           JOIN attributes a ON e.attribute_id = a.id
           LEFT JOIN votes v ON e.id = v.edge_id
           WHERE e.parent_id = $1 AND e.child_id = $2 AND e.graph_path = $3
-          GROUP BY e.id, e.deleted_at, a.id, a.name
+          GROUP BY e.id, e.deleted_at, e.created_by, a.id, a.name
         `;
 
         const edgeVoteResult = await pool.query(edgeVoteQuery, [parentId, id, parentPath]);
         if (edgeVoteResult.rows.length > 0) {
           currentEdgeId = edgeVoteResult.rows[0].edge_id;
+          currentEdgeCreatedBy = edgeVoteResult.rows[0].created_by;
           currentEdgeDeleted = !!edgeVoteResult.rows[0].deleted_at;
           currentEdgeVoteCount = parseInt(edgeVoteResult.rows[0].vote_count || 0);
           currentAttribute = {
@@ -575,17 +582,18 @@ const conceptsController = {
         }
       } else if (graphPath.length === 1) {
         const edgeVoteQuery = `
-          SELECT e.id as edge_id, e.deleted_at, COUNT(DISTINCT v.id) as vote_count, a.id as attribute_id, a.name as attribute_name
+          SELECT e.id as edge_id, e.deleted_at, e.created_by, COUNT(DISTINCT v.id) as vote_count, a.id as attribute_id, a.name as attribute_name
           FROM edges e
           JOIN attributes a ON e.attribute_id = a.id
           LEFT JOIN votes v ON e.id = v.edge_id
           WHERE e.parent_id IS NULL AND e.child_id = $1 AND e.graph_path = '{}'
-          GROUP BY e.id, e.deleted_at, a.id, a.name
+          GROUP BY e.id, e.deleted_at, e.created_by, a.id, a.name
         `;
 
         const edgeVoteResult = await pool.query(edgeVoteQuery, [id]);
         if (edgeVoteResult.rows.length > 0) {
           currentEdgeId = edgeVoteResult.rows[0].edge_id;
+          currentEdgeCreatedBy = edgeVoteResult.rows[0].created_by;
           currentEdgeDeleted = !!edgeVoteResult.rows[0].deleted_at;
           currentEdgeVoteCount = parseInt(edgeVoteResult.rows[0].vote_count || 0);
           currentAttribute = {
@@ -623,6 +631,7 @@ const conceptsController = {
       // so the frontend can gate write/vote affordances on the concept page.
       let communityMode = null;
       let isCommunityOwner = false;
+      let communityRole = null; // Phase 77: 'owner' | 'contributor' | null
       if (concept.community_id) {
         const commRow = await pool.query(
           'SELECT mode FROM communities WHERE id = $1',
@@ -630,7 +639,8 @@ const conceptsController = {
         );
         communityMode = commRow.rows[0]?.mode || null;
         if (req.user) {
-          isCommunityOwner = await communityAccess.isOwner(concept.community_id, req.user.userId);
+          communityRole = await communityAccess.roleInCommunity(concept.community_id, req.user.userId);
+          isCommunityOwner = communityRole === 'owner';
         }
       }
 
@@ -692,6 +702,8 @@ const conceptsController = {
         await attachCuratedTags(childrenResult.rows);
         // Phase 75b: raisedBy per child question and raisedQuestions per answer.
         await attachCuratedRaisedBy(childrenResult.rows, concept.community_id);
+        // Phase 77: "Added by <username>" for contributor-created children and answers.
+        await attachContributorAttribution(childrenResult.rows, concept.community_id);
       } else if (communityMode !== 'curated' && childrenResult.rows.length > 0) {
         // Phase 72f: open communities attach the top link per child row for the
         // in-card link preview. link_count is already selected above.
@@ -735,6 +747,7 @@ const conceptsController = {
       let currentAnswers = null;
       let currentTagValueIds = null;
       let currentRaisedBy = null;
+      let currentAddedByUsername = null;
       if (communityMode === 'curated' && currentEdgeId) {
         const m = await loadAnswersByEdge([currentEdgeId]);
         currentAnswers = m.get(currentEdgeId) || [];
@@ -752,6 +765,17 @@ const conceptsController = {
           a.raisedQuestions = rq.questions;
           a.raisedCount = rq.count;
         }
+        // Phase 77: "Added by <username>" for the page's own question and answers
+        // when added by a contributor (not an owner).
+        const contribMap = await loadContributorUsernames(concept.community_id);
+        if (contribMap.size > 0) {
+          if (currentEdgeCreatedBy != null && contribMap.has(currentEdgeCreatedBy)) {
+            currentAddedByUsername = contribMap.get(currentEdgeCreatedBy);
+          }
+          for (const a of currentAnswers) {
+            if (a.addedBy != null && contribMap.has(a.addedBy)) a.addedByUsername = contribMap.get(a.addedBy);
+          }
+        }
       }
 
       res.json({
@@ -765,11 +789,16 @@ const conceptsController = {
         currentAnswers,
         currentTagValueIds,
         currentRaisedBy,
+        currentAddedByUsername,
+        // Phase 77: whether the current question's edge was created by the caller
+        // (gates a contributor's own-item edit controls on the question's own page).
+        currentEdgeMine: req.user ? currentEdgeCreatedBy === req.user.userId : false,
         altParentCount,
         tunnelLinkCount,
         communityId: concept.community_id,
         communityMode,
         isCommunityOwner,
+        communityRole,
       });
     } catch (error) {
       console.error('Error fetching concept:', error);
@@ -2297,11 +2326,22 @@ const conceptsController = {
       }
       const concept = conceptRow.rows[0];
 
-      // Curated-owner gating (open → curated_only, non-owner → curated_owner_only).
+      // Curated editor gating (open → curated_only, reader → curated_owner_only).
+      // Phase 77: a contributor may rename only a concept whose every visible edge
+      // in this community is theirs (otherwise 403 not_own).
       const community = await communityAccess.getCommunityForConcept(conceptId);
-      const gate = await communityAccess.assertCuratedOwner(community, req.user.userId);
+      const gate = await communityAccess.assertCuratedEditor(community, req.user.userId);
       if (!gate.ok) {
         return res.status(gate.status).json({ error: gate.error, code: gate.code });
+      }
+      if (gate.role === 'contributor') {
+        const ownsAll = await communityAccess.conceptAllVisibleEdgesOwnedBy(conceptId, req.user.userId);
+        if (!ownsAll) {
+          return res.status(403).json({
+            error: 'You can only rename questions you added. This question also appears in a place added by someone else.',
+            code: 'not_own',
+          });
+        }
       }
 
       if (concept.legal_hold) {
@@ -2362,9 +2402,9 @@ const conceptsController = {
         return res.status(400).json({ error: 'This question is already deleted' });
       }
 
-      // Curated-owner gating.
+      // Curated editor gating (open → curated_only, reader → curated_owner_only).
       const community = await communityAccess.getCommunityForEdge(eid);
-      const gate = await communityAccess.assertCuratedOwner(community, req.user.userId);
+      const gate = await communityAccess.assertCuratedEditor(community, req.user.userId);
       if (!gate.ok) {
         return res.status(gate.status).json({ error: gate.error, code: gate.code });
       }
@@ -2378,6 +2418,41 @@ const conceptsController = {
       const fullPathLiteral = '{' + fullPath.join(',') + '}';
       // Match-either predicate reused for the legal-hold scan and the update.
       const affectedPredicate = '(e.id = $1 OR e.graph_path[1:$2] = $3::integer[])';
+
+      // Phase 77: a contributor may delete only a subtree that is entirely theirs —
+      // this edge AND every VISIBLE descendant edge AND every VISIBLE answer in it
+      // must be their own. Owners may delete anything.
+      if (gate.role === 'contributor') {
+        const foreignEdge = await pool.query(
+          `SELECT 1 FROM edges e
+            WHERE ${affectedPredicate}
+              AND e.is_hidden = false AND e.deleted_at IS NULL
+              AND e.created_by IS DISTINCT FROM $4
+            LIMIT 1`,
+          [eid, N, fullPathLiteral, req.user.userId]
+        );
+        if (foreignEdge.rows.length > 0) {
+          return res.status(403).json({
+            error: 'You can only delete questions you added. Someone else has added a sub-question beneath this one.',
+            code: 'not_own',
+          });
+        }
+        const foreignAnswer = await pool.query(
+          `SELECT 1 FROM concept_links cl
+             JOIN edges e ON e.id = cl.edge_id
+            WHERE ${affectedPredicate}
+              AND e.is_hidden = false AND e.deleted_at IS NULL
+              AND cl.added_by IS DISTINCT FROM $4
+            LIMIT 1`,
+          [eid, N, fullPathLiteral, req.user.userId]
+        );
+        if (foreignAnswer.rows.length > 0) {
+          return res.status(403).json({
+            error: 'You can only delete questions you added. Someone else has added an answer beneath this one.',
+            code: 'not_own',
+          });
+        }
+      }
 
       const client = await pool.connect();
       try {

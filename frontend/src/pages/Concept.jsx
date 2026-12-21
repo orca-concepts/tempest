@@ -86,6 +86,10 @@ const Concept = ({
   // GET /concepts/:id response. Drive the write/vote affordance gating below.
   const [communityMode, setCommunityMode] = useState('open');
   const [isCommunityOwner, setIsCommunityOwner] = useState(false);
+  // Phase 77: the caller's role and the current question's contributor attribution.
+  const [communityRole, setCommunityRole] = useState(null);
+  const [currentAddedByUsername, setCurrentAddedByUsername] = useState(null);
+  const [currentEdgeMine, setCurrentEdgeMine] = useState(false);
   const [bridges, setBridges] = useState([]);
   const [children, setChildren] = useState([]);
   const [path, setPath] = useState([]);
@@ -198,6 +202,10 @@ const Concept = ({
       setConcept(response.data.concept);
       setCommunityMode(response.data.communityMode || 'open');
       setIsCommunityOwner(!!response.data.isCommunityOwner);
+      // Phase 77: the caller's role ('owner' | 'contributor' | null).
+      setCommunityRole(response.data.communityRole || null);
+      setCurrentAddedByUsername(response.data.currentAddedByUsername || null);
+      setCurrentEdgeMine(!!response.data.currentEdgeMine);
       setChildren(response.data.children);
       setPath(response.data.path);
       setCurrentEdgeVoteCount(response.data.currentEdgeVoteCount);
@@ -815,13 +823,23 @@ const Concept = ({
 
   const searchPath = path.slice(0, -1).join(',');
 
-  // Phase 72a: curated communities are owner-write-only and have no voting.
+  // Phase 72a: curated communities have no voting. Phase 77: contributors can add
+  // content and edit what they added (owner outranks contributor).
   const votingAllowed = communityMode !== 'curated';
-  const canCreate = communityMode === 'curated' ? isCommunityOwner : !isGuest;
+  const isCurated = communityMode === 'curated';
+  const isContributorRole = isCurated && communityRole === 'contributor';
+  const canCreate = isCurated ? (isCommunityOwner || isContributorRole) : !isGuest;
 
-  // Phase 72c-1: curated edit mode (owners only), only in children view.
-  const canEditMode = communityMode === 'curated' && isCommunityOwner;
+  // Phase 72c-1 / 77: curated edit mode (owners and contributors), children view
+  // only. Per-item gating (contributors see controls only on their own items) lives
+  // in ConceptGrid / CardAnswerSection.
+  const canEditMode = isCurated && (isCommunityOwner || isContributorRole);
   const editing = canEditMode && editMode && effectiveViewMode === 'children';
+  // Restructuring (group / move / ungroup / selection) stays OWNER-only.
+  const restructuring = editing && isCommunityOwner;
+  // Phase 77: can the viewer edit THIS question's own title/tags/raised-by? Owners
+  // anything; a contributor only a question they added (currentEdgeMine from the API).
+  const canEditCurrentOwn = isCommunityOwner || (isContributorRole && currentEdgeMine);
 
   // Phase 72f: the side links panel is gone from children view in BOTH modes
   // (curated → in-card answers since 72b; open → in-card link section now). The
@@ -931,13 +949,13 @@ const Concept = ({
         </div>
       </div>
 
-      <main style={(editing && (restructureSel.size > 0 || ungroupConcept)) ? { ...styles.main, paddingBottom: '260px' } : styles.main}>
+      <main style={(restructuring && (restructureSel.size > 0 || ungroupConcept)) ? { ...styles.main, paddingBottom: '260px' } : styles.main}>
         <div style={effectiveConceptId ? { width: '100%' } : undefined}>
             {effectiveViewMode === 'children' ? (
               <>
                 <div style={styles.conceptHeader}>
                   <h2 style={styles.conceptName} title={concept.name}>
-                    {editing ? (
+                    {editing && canEditCurrentOwn ? (
                       <EditableField
                         value={concept.name}
                         onSave={(newName) => handleRename(concept.id, newName)}
@@ -989,6 +1007,11 @@ const Concept = ({
                   )}
                 </div>
 
+                {/* Phase 77: attribution when this question was added by a contributor. */}
+                {currentAddedByUsername && (
+                  <div style={styles.ownAddedBy}>Added by {currentAddedByUsername}</div>
+                )}
+
                 {currentEdgeDeleted ? (
                   <div style={styles.removedNotice}>This question has been removed.</div>
                 ) : (
@@ -996,10 +1019,10 @@ const Concept = ({
 
                 {/* Phase 74b: the current question's own tag chips + Edit-mode picker. */}
                 {communityMode === 'curated' && tagGroups.length > 0 && currentEdgeId
-                  && ((currentTagValueIds && currentTagValueIds.length > 0) || editing) && (
+                  && ((currentTagValueIds && currentTagValueIds.length > 0) || (editing && canEditCurrentOwn)) && (
                   <div style={styles.ownTagRow} onClick={(e) => e.stopPropagation()}>
                     <TagChips groups={tagGroups} valueIds={currentTagValueIds || []} />
-                    {editing && (
+                    {editing && canEditCurrentOwn && (
                       <div style={{ position: 'relative' }}>
                         <button
                           type="button"
@@ -1024,10 +1047,10 @@ const Concept = ({
                 {/* Phase 75b: the current question's raised-by line (everyone) and,
                     in edit mode, the owner's raised-by editor. */}
                 {communityMode === 'curated' && currentEdgeId
-                  && ((currentRaisedBy && currentRaisedBy.length > 0) || editing) && (
+                  && ((currentRaisedBy && currentRaisedBy.length > 0) || (editing && canEditCurrentOwn)) && (
                   <div style={styles.ownTagRow} onClick={(e) => e.stopPropagation()}>
                     <RaisedByLine items={currentRaisedBy || []} />
-                    {editing && (
+                    {editing && canEditCurrentOwn && (
                       <RaisedByPanel
                         edgeId={currentEdgeId}
                         communityId={concept?.community_id}
@@ -1056,6 +1079,8 @@ const Concept = ({
                       canEditTags={editing}
                       onTagsChanged={handleTagsChanged}
                       onOpenQuestion={handleNavigateNested}
+                      isContributor={isContributorRole}
+                      currentUserId={user?.id || null}
                     />
                   </div>
                 )}
@@ -1185,15 +1210,16 @@ const Concept = ({
                     onNavigateNested={handleNavigateNested}
                     communityId={concept?.community_id}
                     nestMode={nestMode}
-                    restructureMode={editing}
-                    onUngroup={editing ? handleUngroup : undefined}
-                    selectedEdgeIds={editing ? restructureSel : selectedEdgeIds}
-                    onToggleSelect={editing ? toggleRestructureSelect : toggleNestSelect}
+                    restructureMode={restructuring}
+                    onUngroup={restructuring ? handleUngroup : undefined}
+                    selectedEdgeIds={restructuring ? restructureSel : selectedEdgeIds}
+                    onToggleSelect={restructuring ? toggleRestructureSelect : toggleNestSelect}
                     showVotes={votingAllowed}
                     path={path}
                     edgeToSets={votingAllowed ? edgeToSets : {}}
                     showAnswers={communityMode === 'curated'}
                     canManageAnswers={isCommunityOwner}
+                    isContributor={isContributorRole}
                     onAnswersChanged={loadConcept}
                     showLinks={communityMode !== 'curated'}
                     canAddLink={!isGuest}
@@ -1355,7 +1381,7 @@ const Concept = ({
       )}
 
       {/* Phase 73: curated restructure action bar (group / move into / ungroup). */}
-      {editing && !currentEdgeDeleted && (restructureSel.size > 0 || ungroupConcept) && (
+      {restructuring && !currentEdgeDeleted && (restructureSel.size > 0 || ungroupConcept) && (
         <RestructureBar
           selectedEdgeIds={restructureSel}
           siblings={children}
@@ -1542,6 +1568,12 @@ const styles = {
     flexWrap: 'wrap',
     gap: '6px',
     marginBottom: '14px',
+  },
+  ownAddedBy: {
+    fontSize: '13px',
+    color: '#999',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    marginBottom: '10px',
   },
   ownTagBtn: {
     fontSize: '11px',

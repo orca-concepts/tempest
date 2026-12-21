@@ -173,6 +173,13 @@ export const communitiesAPI = {
   removeOwner: (communityId, userId) =>
     api.post(`/communities/${communityId}/owners/remove`, { userId }),
 
+  // Phase 77: contributor management (owners add/remove; a contributor may leave).
+  addContributor: (communityId, username) =>
+    api.post(`/communities/${communityId}/contributors/add`, { username }),
+
+  removeContributor: (communityId, userId) =>
+    api.post(`/communities/${communityId}/contributors/remove`, { userId }),
+
   // Phase 74c: import an orca-import/1 file (curated owners only). dryRun previews;
   // removeIds carries the external ids the owner ticked for removal on Confirm.
   importGraph: (communityId, { file, dryRun, removeIds }) =>
@@ -236,6 +243,10 @@ export const feedbackAPI = {
   // Phase 72e-2: owner inbox (all kinds). status optional filter.
   getInbox: (communityId, status) =>
     api.get('/feedback/inbox', { params: { communityId, ...(status ? { status } : {}) } }),
+
+  // Phase 77: contributions (questions + answers by contributors; owners only).
+  getContributions: (communityId) =>
+    api.get('/feedback/contributions', { params: { communityId } }),
 
   edit: (id, updates) =>
     api.post(`/feedback/${id}/edit`, updates),

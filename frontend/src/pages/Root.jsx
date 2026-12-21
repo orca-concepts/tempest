@@ -27,6 +27,7 @@ const Root = ({
   graphTabId, onNavigate, onOpenConceptTab, isGuest = false, onRequestLogin,
   communityId, communityName,
   communityMode = 'open', communityIsOwner = false, communitySlug = null,
+  communityIsContributor = false,
   onCommunitiesChanged,
   onOpenCommunities,
   editMode = false, onToggleEditMode,
@@ -47,12 +48,18 @@ const Root = ({
   const autoOpenPagePanel = !!(pendingFeedback && Object.prototype.hasOwnProperty.call(pendingFeedback, 'pageEdgeId') && pendingFeedback.pageEdgeId === null);
   // Phase 72a: curated communities are owner-write-only and have no voting.
   const votingAllowed = communityMode !== 'curated';
-  const canCreate = communityMode === 'curated' ? communityIsOwner : !isGuest;
-  // Phase 72c-1: curated edit mode is available to owners only; it drives inline
-  // rename, soft delete, and the "+ New question" affordance.
+  // Phase 77: in curated communities contributors can also add content and edit
+  // what they added. A user who is both owner and contributor is treated as owner.
   const isCurated = communityMode === 'curated';
-  const canEditMode = isCurated && communityIsOwner;
+  const isContributorRole = isCurated && !communityIsOwner && communityIsContributor;
+  const canCreate = isCurated ? (communityIsOwner || communityIsContributor) : !isGuest;
+  // Phase 72c-1 / 77: curated edit mode drives inline rename, soft delete and the
+  // "+ New question" affordance. Available to owners and contributors (contributors
+  // see controls only on their own items; per-card gating lives in ConceptGrid).
+  const canEditMode = isCurated && (communityIsOwner || communityIsContributor);
   const editing = canEditMode && editMode;
+  // Restructuring (group / move / ungroup / selection) stays OWNER-only.
+  const restructuring = editing && communityIsOwner;
   const [showNewCard, setShowNewCard] = useState(false);
   const [concepts, setConcepts] = useState([]);
   const [totalUsers, setTotalUsers] = useState(0);
@@ -402,7 +409,7 @@ const Root = ({
 
   return (
     <div style={styles.container}>
-      <main style={(editing && (restructureSel.size > 0 || ungroupConcept)) ? { ...styles.main, paddingBottom: '260px' } : styles.main}>
+      <main style={(restructuring && (restructureSel.size > 0 || ungroupConcept)) ? { ...styles.main, paddingBottom: '260px' } : styles.main}>
         {communityName && (
           <div style={styles.communityTitleRow}>
             <div style={styles.communityTitle}>
@@ -436,6 +443,9 @@ const Root = ({
                   communityId={communityId}
                   communitySlug={communitySlug}
                   isOwner={communityIsOwner}
+                  isContributor={communityIsContributor}
+                  currentUserId={user?.id || null}
+                  onPeopleChanged={onCommunitiesChanged}
                   onCommunitiesChanged={onCommunitiesChanged}
                   communityMode={communityMode}
                   onOpenInbox={onOpenInbox}
@@ -588,15 +598,16 @@ const Root = ({
                 onNavigateNested={handleNavigateNested}
                 communityId={communityId}
                 nestMode={nestMode}
-                restructureMode={editing}
-                onUngroup={editing ? handleUngroup : undefined}
-                selectedEdgeIds={editing ? restructureSel : selectedEdgeIds}
-                onToggleSelect={editing ? toggleRestructureSelect : toggleNestSelect}
+                restructureMode={restructuring}
+                onUngroup={restructuring ? handleUngroup : undefined}
+                selectedEdgeIds={restructuring ? restructureSel : selectedEdgeIds}
+                onToggleSelect={restructuring ? toggleRestructureSelect : toggleNestSelect}
                 showVotes={votingAllowed}
                 showAttributeBadge={true}
                 path={[]}
                 showAnswers={communityMode === 'curated'}
                 canManageAnswers={communityIsOwner}
+                isContributor={isContributorRole}
                 onAnswersChanged={loadRootConcepts}
                 showLinks={communityMode !== 'curated'}
                 canAddLink={!isGuest}
@@ -745,7 +756,7 @@ const Root = ({
       )}
 
       {/* Phase 73: curated restructure action bar (group / move into / ungroup). */}
-      {editing && (restructureSel.size > 0 || ungroupConcept) && (
+      {restructuring && (restructureSel.size > 0 || ungroupConcept) && (
         <RestructureBar
           selectedEdgeIds={restructureSel}
           siblings={concepts}

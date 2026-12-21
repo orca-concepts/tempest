@@ -1916,6 +1916,7 @@ const AppShell = () => {
                         communityName={activeCommunityName}
                         communityMode={activeCommunity?.mode || 'open'}
                         communityIsOwner={!!activeCommunity?.is_owner}
+                        communityIsContributor={!!activeCommunity?.is_contributor}
                         communitySlug={activeCommunity?.slug || null}
                         copiedFromName={activeCommunity?.copied_from_name || null}
                         copiedAt={activeCommunity?.copied_at || null}

@@ -25,9 +25,17 @@ const CardAnswerSection = ({
   onTagsChanged,
   // Phase 75b: open a raised question at its placement. onOpenQuestion(conceptId, graphPath).
   onOpenQuestion,
+  // Phase 77: a contributor (non-owner) may ADD answers to any question and
+  // edit/delete/tag only answers they added. currentUserId is the viewer's id.
+  isContributor = false,
+  currentUserId = null,
 }) => {
-  // Owner management (add/remove/edit) shows only in edit mode.
-  const canEdit = canManage && editMode;
+  // Adding an answer is open to owners and contributors in edit mode.
+  const canAdd = (canManage || isContributor) && editMode;
+  // Editing/removing/tagging a specific answer: owners anything, contributors own.
+  const canEditAnswer = (a) =>
+    editMode && (canManage || (isContributor && a.addedBy != null && a.addedBy === currentUserId));
+  const tagEditable = (a) => canEditTags && canEditAnswer(a);
   // Phase 74b: which answer's tag picker is open (keyed by link id).
   const [tagPickerId, setTagPickerId] = useState(null);
   const answerTagGroups = tagGroups.filter((g) => g.appliesTo === 'answer' || g.appliesTo === 'both');
@@ -155,7 +163,7 @@ const CardAnswerSection = ({
   const hasAnswers = answers && answers.length > 0;
   // Reader (or owner in view mode) with no answers: render nothing. The add
   // affordance appears only in edit mode.
-  if (!hasAnswers && !canEdit) return null;
+  if (!hasAnswers && !canAdd) return null;
 
   return (
     <div style={styles.wrap} onClick={(e) => e.stopPropagation()}>
@@ -164,7 +172,7 @@ const CardAnswerSection = ({
           {answers.map((a) => (
             <div key={a.id} id={`answer-${a.id}`} style={styles.answerRow}>
               <div style={styles.answerTopRow}>
-                {canEdit ? (
+                {canEditAnswer(a) ? (
                   <EditableField
                     value={a.title || ''}
                     onSave={(v) => handleEditField(a.id, { title: v })}
@@ -187,7 +195,7 @@ const CardAnswerSection = ({
                   <span style={styles.answerTitle}>{a.title}</span>
                 )}
               </div>
-              {canEdit ? (
+              {canEditAnswer(a) ? (
                 <div style={styles.answerMetaEdit}>
                   <EditableField
                     value={a.publisher || ''}
@@ -216,10 +224,10 @@ const CardAnswerSection = ({
                   </div>
                 )
               )}
-              {tagGroups.length > 0 && ((a.tagValueIds && a.tagValueIds.length > 0) || canEditTags) && (
+              {tagGroups.length > 0 && ((a.tagValueIds && a.tagValueIds.length > 0) || tagEditable(a)) && (
                 <div style={styles.tagRow} onClick={(e) => e.stopPropagation()}>
                   <TagChips groups={tagGroups} valueIds={a.tagValueIds || []} />
-                  {canEditTags && (
+                  {tagEditable(a) && (
                     <div style={styles.tagPickerWrap}>
                       <button
                         type="button"
@@ -248,7 +256,7 @@ const CardAnswerSection = ({
                   onOpenQuestion={onOpenQuestion}
                 />
               )}
-              {canEdit && (
+              {canEditAnswer(a) && (
                 <div style={styles.answerUrlRow}>
                   <span style={styles.answerUrlLabel}>URL </span>
                   <EditableField
@@ -260,7 +268,7 @@ const CardAnswerSection = ({
                   />
                 </div>
               )}
-              {canEdit ? (
+              {canEditAnswer(a) ? (
                 <div style={styles.answerCommentEdit}>
                   <EditableField
                     value={a.comment || ''}
@@ -279,7 +287,11 @@ const CardAnswerSection = ({
                   <LinkifiedText text={a.comment} lines={3} style={styles.answerComment} />
                 )
               )}
-              {canEdit && (
+              {/* Phase 77: attribution for an answer added by a contributor. */}
+              {a.addedByUsername && !canEditAnswer(a) && (
+                <div style={styles.addedBy}>Added by {a.addedByUsername}</div>
+              )}
+              {canEditAnswer(a) && (
                 <div style={styles.answerActions}>
                   {confirmingId === a.id ? (
                     <>
@@ -297,13 +309,13 @@ const CardAnswerSection = ({
         </div>
       )}
 
-      {canEdit && !showForm && (
+      {canAdd && !showForm && (
         <div style={styles.addRow}>
           <button type="button" onClick={() => setShowForm(true)} style={styles.addBtn}>+ Add answer</button>
         </div>
       )}
 
-      {canEdit && showForm && (
+      {canAdd && showForm && (
         <div style={styles.form}>
           <input
             type="text"
@@ -402,6 +414,7 @@ const styles = {
   answerUrlLabel: { fontSize: '11px', color: '#999', fontFamily: FONT, flexShrink: 0 },
   answerUrlText: { fontSize: '12px', color: '#777', fontFamily: FONT, overflowWrap: 'anywhere', wordBreak: 'break-word' },
   answerCommentEdit: { marginTop: '3px' },
+  addedBy: { fontSize: '12px', color: '#999', fontFamily: FONT, marginTop: '3px' },
   tagRow: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginTop: '4px' },
   tagPickerWrap: { position: 'relative' },
   tagEditBtn: { fontSize: '11px', color: '#777', fontFamily: FONT, border: '1px solid #cfc9bd', borderRadius: '10px', padding: '1px 8px', backgroundColor: 'white', cursor: 'pointer' },

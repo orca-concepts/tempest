@@ -14,6 +14,9 @@ router.get('/', optionalAuth, communitiesController.listCommunities);
 router.post('/:id/rename', authenticateToken, communitiesController.renameCommunity);
 router.post('/:id/owners/add', authenticateToken, communitiesController.addOwner);
 router.post('/:id/owners/remove', authenticateToken, communitiesController.removeOwner);
+// Phase 77: contributor management (owners add/remove; a contributor may leave).
+router.post('/:id/contributors/add', authenticateToken, communitiesController.addContributor);
+router.post('/:id/contributors/remove', authenticateToken, communitiesController.removeContributor);
 // Phase 74c: import an orca-import/1 file into a curated community (owners only).
 // The 15 MB body limit for this route is applied in server.js, before the default
 // 100 KB JSON parser.

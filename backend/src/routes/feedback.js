@@ -14,6 +14,8 @@ router.get('/edge/:edgeId', optionalAuth, feedbackController.getFeedbackForEdge)
 // owner inbox for a whole community (owners only).
 router.get('/page', optionalAuth, feedbackController.getPageFeedback);
 router.get('/inbox', authenticateToken, feedbackController.getInbox);
+// Phase 77: contributions (questions + answers added by contributors; owners only).
+router.get('/contributions', authenticateToken, feedbackController.getContributions);
 
 // Create / edit / delete an item.
 router.post('/', authenticateToken, feedbackCreateLimiter, feedbackController.createFeedback);

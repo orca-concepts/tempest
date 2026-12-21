@@ -34,7 +34,11 @@ const communitiesController = {
                 EXISTS (
                   SELECT 1 FROM community_owners co
                   WHERE co.community_id = comm.id AND co.user_id = $1
-                ) AS is_owner
+                ) AS is_owner,
+                EXISTS (
+                  SELECT 1 FROM community_contributors cc
+                  WHERE cc.community_id = comm.id AND cc.user_id = $1
+                ) AS is_contributor
          FROM communities comm
          LEFT JOIN communities src ON src.id = comm.copied_from_id
          ORDER BY comm.name`,
@@ -60,7 +64,11 @@ const communitiesController = {
                 EXISTS (
                   SELECT 1 FROM community_owners co
                   WHERE co.community_id = comm.id AND co.user_id = $2
-                ) AS is_owner
+                ) AS is_owner,
+                EXISTS (
+                  SELECT 1 FROM community_contributors cc
+                  WHERE cc.community_id = comm.id AND cc.user_id = $2
+                ) AS is_contributor
          FROM communities comm
          LEFT JOIN communities src ON src.id = comm.copied_from_id
          WHERE LOWER(comm.slug) = LOWER($1)`,
@@ -71,8 +79,9 @@ const communitiesController = {
       }
       const community = result.rows[0];
 
-      // Owner usernames are a membership detail; return the `owners` list only to
-      // owners of this community. Readers and guests get `is_owner` but no roster.
+      // Owner and contributor usernames are a membership detail; return the rosters
+      // only to owners of this community. Readers and guests get is_owner /
+      // is_contributor flags but no lists (Phase 77 mirrors the Phase 72a rule).
       if (userId && (await isOwner(community.id, userId))) {
         // LEFT JOIN users through the SET NULL added_by/user_id provenance.
         const owners = await pool.query(
@@ -87,6 +96,19 @@ const communitiesController = {
           userId: o.user_id,
           username: o.username,
           orcidId: o.orcid_id,
+        }));
+        const contributors = await pool.query(
+          `SELECT cc.user_id, u.username, u.orcid_id
+             FROM community_contributors cc
+             LEFT JOIN users u ON u.id = cc.user_id
+            WHERE cc.community_id = $1
+            ORDER BY u.username`,
+          [community.id]
+        );
+        community.contributors = contributors.rows.map((c) => ({
+          userId: c.user_id,
+          username: c.username,
+          orcidId: c.orcid_id,
         }));
       }
 
@@ -272,11 +294,27 @@ const communitiesController = {
       }
       const newOwnerId = userRow.rows[0].id;
 
-      await pool.query(
-        `INSERT INTO community_owners (community_id, user_id, added_by)
-         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-        [communityId, newOwnerId, req.user.userId]
-      );
+      // Phase 77: promoting a contributor to owner removes their contributor row in
+      // the same transaction (owner outranks contributor, so a stale row is noise).
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO community_owners (community_id, user_id, added_by)
+           VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+          [communityId, newOwnerId, req.user.userId]
+        );
+        await client.query(
+          'DELETE FROM community_contributors WHERE community_id = $1 AND user_id = $2',
+          [communityId, newOwnerId]
+        );
+        await client.query('COMMIT');
+      } catch (txErr) {
+        await client.query('ROLLBACK');
+        throw txErr;
+      } finally {
+        client.release();
+      }
 
       res.status(201).json({ message: 'Owner added', owner: { userId: newOwnerId, username: userRow.rows[0].username } });
     } catch (error) {
@@ -343,6 +381,100 @@ const communitiesController = {
       }
     } catch (error) {
       console.error('Error removing community owner:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 77: add a contributor by username (owner-only, curated-only; idempotent).
+  // A contributor can add content and edit/delete their own; they are not an owner.
+  // 409 already_owner if the target is already an owner (owner outranks contributor).
+  addContributor: async (req, res) => {
+    const communityId = parseInt(req.params.id, 10);
+    const { username } = req.body;
+    try {
+      if (!communityId || isNaN(communityId)) {
+        return res.status(400).json({ error: 'Invalid community id' });
+      }
+      if (!username || !username.trim()) {
+        return res.status(400).json({ error: 'username is required' });
+      }
+
+      const commCheck = await pool.query('SELECT id, mode FROM communities WHERE id = $1', [communityId]);
+      if (commCheck.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+      if (commCheck.rows[0].mode !== 'curated') {
+        return res.status(403).json({ error: 'Contributors only exist in curated communities.', code: 'curated_only' });
+      }
+
+      // Caller must be an owner.
+      if (!(await isOwner(communityId, req.user.userId))) {
+        return res.status(403).json({ error: 'Only owners can add contributors', code: 'owner_only' });
+      }
+
+      const userRow = await pool.query(
+        'SELECT id, username FROM users WHERE LOWER(username) = LOWER($1)',
+        [username.trim()]
+      );
+      if (userRow.rows.length === 0) {
+        return res.status(404).json({ error: 'No user with that username' });
+      }
+      const newContributorId = userRow.rows[0].id;
+
+      // Owners cannot also be listed as contributors (owner outranks).
+      if (await isOwner(communityId, newContributorId)) {
+        return res.status(409).json({ error: 'That user is already an owner', code: 'already_owner' });
+      }
+
+      await pool.query(
+        `INSERT INTO community_contributors (community_id, user_id, added_by)
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+        [communityId, newContributorId, req.user.userId]
+      );
+
+      res.status(201).json({ message: 'Contributor added', contributor: { userId: newContributorId, username: userRow.rows[0].username } });
+    } catch (error) {
+      console.error('Error adding community contributor:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 77: remove a contributor (owner-only, OR a contributor removing
+  // themselves — "Leave"). Their content stays in the community. Body { userId }.
+  removeContributor: async (req, res) => {
+    const communityId = parseInt(req.params.id, 10);
+    const { userId } = req.body;
+    try {
+      if (!communityId || isNaN(communityId)) {
+        return res.status(400).json({ error: 'Invalid community id' });
+      }
+      const targetUserId = parseInt(userId, 10);
+      if (!targetUserId || isNaN(targetUserId)) {
+        return res.status(400).json({ error: 'userId is required' });
+      }
+
+      const commCheck = await pool.query('SELECT id FROM communities WHERE id = $1', [communityId]);
+      if (commCheck.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+
+      // An owner may remove anyone; a contributor may remove only themselves (leave).
+      const callerIsOwner = await isOwner(communityId, req.user.userId);
+      if (!callerIsOwner && targetUserId !== req.user.userId) {
+        return res.status(403).json({ error: 'Only owners can remove other contributors', code: 'owner_only' });
+      }
+
+      const del = await pool.query(
+        'DELETE FROM community_contributors WHERE community_id = $1 AND user_id = $2 RETURNING user_id',
+        [communityId, targetUserId]
+      );
+      if (del.rows.length === 0) {
+        return res.status(404).json({ error: 'That user is not a contributor' });
+      }
+
+      res.json({ message: 'Contributor removed', userId: targetUserId });
+    } catch (error) {
+      console.error('Error removing community contributor:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

@@ -21,9 +21,14 @@ module.exports = {
       const edgeId = parseInt(req.params.edgeId, 10);
       if (!edgeId || isNaN(edgeId)) return res.status(400).json({ error: 'edgeId is required' });
 
+      // Phase 77: owners set raised-by on anything; contributors only on questions
+      // they added.
       const community = await communityAccess.getCommunityForEdge(edgeId);
-      const gate = await communityAccess.assertCuratedOwner(community, req.user.userId);
+      const gate = await communityAccess.assertCuratedEditor(community, req.user.userId);
       if (!gate.ok) return res.status(gate.status).json({ error: gate.error, code: gate.code });
+      if (gate.role === 'contributor' && !(await communityAccess.edgeOwnedBy(edgeId, req.user.userId))) {
+        return res.status(403).json({ error: 'You can only set raised-by on questions you added.', code: 'not_own' });
+      }
 
       const edgeRow = (await pool.query('SELECT deleted_at FROM edges WHERE id = $1', [edgeId])).rows[0];
       if (!edgeRow) return res.status(404).json({ error: 'Question not found' });

@@ -2448,11 +2448,15 @@ const votesController = {
       }
       const existing = existingRes.rows[0];
 
-      // Curated-owner gating (open â†’ curated_only, non-owner â†’ curated_owner_only).
+      // Curated editor gating (open â†’ curated_only, reader â†’ curated_owner_only).
+      // Phase 77: a contributor may edit only answers they added (403 not_own).
       const community = await communityAccess.getCommunityForLink(linkId);
-      const gate = await communityAccess.assertCuratedOwner(community, userId);
+      const gate = await communityAccess.assertCuratedEditor(community, userId);
       if (!gate.ok) {
         return res.status(gate.status).json({ error: gate.error, code: gate.code });
+      }
+      if (gate.role === 'contributor' && !(await communityAccess.linkOwnedBy(linkId, userId))) {
+        return res.status(403).json({ error: 'You can only edit answers you added.', code: 'not_own' });
       }
 
       if (existing.legal_hold) {

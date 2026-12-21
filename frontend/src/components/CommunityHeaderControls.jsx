@@ -16,6 +16,10 @@ const CommunityHeaderControls = ({
   // Phase 75c: copying. communityName is the source name (overlay prefill); isGuest
   // hides Copy; onCopied(newCommunity) switches to the new community.
   communityName = '', isGuest = false, onCopied,
+  // Phase 77: contributor role. isContributor = the requester is a (non-owner)
+  // contributor; currentUserId is needed for the self-"Leave" control; onPeopleChanged
+  // refreshes the community record after a leave so the role flags update.
+  isContributor = false, currentUserId = null, onPeopleChanged,
 }) => {
   const [shareCopied, setShareCopied] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
@@ -51,6 +55,13 @@ const CommunityHeaderControls = ({
   const [newOwner, setNewOwner] = useState('');
   const [ownerError, setOwnerError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // Phase 77: contributors (curated). Managed inside the same People overlay.
+  const [contributors, setContributors] = useState([]);
+  const [newContributor, setNewContributor] = useState('');
+  const [contributorError, setContributorError] = useState('');
+  // Contributor self-leave (header control, inline confirm).
+  const [leaveConfirm, setLeaveConfirm] = useState(false);
 
   // Rename (curated owners only)
   const [renameOpen, setRenameOpen] = useState(false);
@@ -111,14 +122,16 @@ const CommunityHeaderControls = ({
     setTimeout(() => setShareCopied(false), 2000);
   };
 
-  const loadOwners = async () => {
+  const loadPeople = async () => {
     if (!communitySlug) return;
     setOwnersLoading(true);
     try {
       const res = await communitiesAPI.getCommunityBySlug(communitySlug);
       setOwners(res.data.community.owners || []);
+      setContributors(res.data.community.contributors || []);
     } catch {
       setOwners([]);
+      setContributors([]);
     } finally {
       setOwnersLoading(false);
     }
@@ -127,8 +140,10 @@ const CommunityHeaderControls = ({
   const openOwners = () => {
     setOwnersOpen(true);
     setOwnerError('');
+    setContributorError('');
     setNewOwner('');
-    loadOwners();
+    setNewContributor('');
+    loadPeople();
   };
 
   const handleAddOwner = async () => {
@@ -139,7 +154,7 @@ const CommunityHeaderControls = ({
     try {
       await communitiesAPI.addOwner(communityId, username);
       setNewOwner('');
-      await loadOwners();
+      await loadPeople();
       if (onCommunitiesChanged) onCommunitiesChanged();
     } catch (err) {
       setOwnerError(err.response?.data?.error || 'Could not add owner');
@@ -154,10 +169,57 @@ const CommunityHeaderControls = ({
     setOwnerError('');
     try {
       await communitiesAPI.removeOwner(communityId, userId);
-      await loadOwners();
+      await loadPeople();
       if (onCommunitiesChanged) onCommunitiesChanged();
     } catch (err) {
       setOwnerError(err.response?.data?.error || 'Could not remove owner');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Phase 77: contributor add/remove (owners only, inside People overlay).
+  const handleAddContributor = async () => {
+    const username = newContributor.trim();
+    if (!username || busy) return;
+    setBusy(true);
+    setContributorError('');
+    try {
+      await communitiesAPI.addContributor(communityId, username);
+      setNewContributor('');
+      await loadPeople();
+    } catch (err) {
+      setContributorError(err.response?.data?.error || 'Could not add contributor');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveContributor = async (userId) => {
+    if (busy) return;
+    setBusy(true);
+    setContributorError('');
+    try {
+      await communitiesAPI.removeContributor(communityId, userId);
+      await loadPeople();
+    } catch (err) {
+      setContributorError(err.response?.data?.error || 'Could not remove contributor');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Phase 77: a contributor (non-owner) leaving the community themselves.
+  const handleLeave = async () => {
+    if (busy || currentUserId == null) return;
+    setBusy(true);
+    try {
+      await communitiesAPI.removeContributor(communityId, currentUserId);
+      setLeaveConfirm(false);
+      if (onPeopleChanged) onPeopleChanged();
+      else if (onCommunitiesChanged) onCommunitiesChanged();
+    } catch {
+      /* leave the button; a transient failure is non-destructive */
     } finally {
       setBusy(false);
     }
@@ -205,9 +267,23 @@ const CommunityHeaderControls = ({
         />
       )}
       {isOwner && (
-        <button style={styles.button} onClick={openOwners} title="Manage community owners">
-          Owners
+        <button style={styles.button} onClick={openOwners} title="Manage community owners and contributors">
+          People
         </button>
+      )}
+      {/* Phase 77: a contributor (non-owner) can leave the community. */}
+      {communityMode === 'curated' && !isOwner && isContributor && (
+        leaveConfirm ? (
+          <span style={styles.leaveConfirmRow}>
+            <span style={styles.muted}>Leave as a contributor?</span>
+            <button style={styles.button} onClick={handleLeave} disabled={busy} title="Leave this community">Yes, leave</button>
+            <button style={styles.button} onClick={() => setLeaveConfirm(false)} disabled={busy}>Cancel</button>
+          </span>
+        ) : (
+          <button style={styles.button} onClick={() => setLeaveConfirm(true)} title="Stop being a contributor to this community">
+            Leave
+          </button>
+        )
       )}
       {!isGuest && (
         <button style={styles.button} onClick={openCopy} title="Copy this community into a new curated community you own">
@@ -268,7 +344,9 @@ const CommunityHeaderControls = ({
       {ownersOpen && (
         <div style={styles.overlay} onClick={() => setOwnersOpen(false)}>
           <div style={styles.modal} onClick={(e) => e.stopPropagation()}>
-            <div style={styles.modalTitle}>Community owners</div>
+            <div style={styles.modalTitle}>People</div>
+
+            <div style={styles.sectionLabel}>Owners</div>
             {ownersLoading ? (
               <div style={styles.muted}>Loading…</div>
             ) : (
@@ -309,6 +387,53 @@ const CommunityHeaderControls = ({
               </button>
             </div>
             {ownerError && <div style={styles.error}>{ownerError}</div>}
+
+            {/* Phase 77: contributors — can add content and edit/delete their own. */}
+            <div style={{ ...styles.sectionLabel, marginTop: '18px' }}>Contributors</div>
+            <div style={styles.contributorNote}>
+              Contributors add questions and answers and edit or delete what they added. Their additions go live immediately.
+            </div>
+            {!ownersLoading && (
+              <div style={styles.ownerList}>
+                {contributors.length === 0 ? (
+                  <div style={styles.muted}>No contributors yet.</div>
+                ) : contributors.map((c) => (
+                  <div key={c.userId} style={styles.ownerItem}>
+                    <span style={styles.ownerName}>
+                      {c.username || '[deleted user]'}
+                      {c.orcidId && <OrcidBadge orcidId={c.orcidId} />}
+                    </span>
+                    <button
+                      style={styles.removeBtn}
+                      onClick={() => handleRemoveContributor(c.userId)}
+                      disabled={busy}
+                      title="Remove this contributor"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div style={styles.addRow}>
+              <input
+                type="text"
+                value={newContributor}
+                onChange={(e) => setNewContributor(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleAddContributor(); }}
+                placeholder="Add contributor by username"
+                style={styles.input}
+              />
+              <button
+                style={{ ...styles.button, ...(busy ? styles.disabled : {}) }}
+                onClick={handleAddContributor}
+                disabled={busy}
+              >
+                Add
+              </button>
+            </div>
+            {contributorError && <div style={styles.error}>{contributorError}</div>}
+
             <div style={styles.closeRow}>
               <button style={styles.button} onClick={() => setOwnersOpen(false)}>Close</button>
             </div>
@@ -351,6 +476,9 @@ const styles = {
     fontFamily: FONT,
   },
   modalTitle: { fontSize: '18px', color: '#222', marginBottom: '14px' },
+  sectionLabel: { fontSize: '14px', color: '#444', fontWeight: '600', marginBottom: '8px', fontFamily: FONT },
+  contributorNote: { fontSize: '12px', color: '#888', marginBottom: '8px', fontFamily: FONT },
+  leaveConfirmRow: { display: 'flex', alignItems: 'center', gap: '8px' },
   muted: { fontSize: '14px', color: '#888' },
   ownerList: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px' },
   ownerItem: {

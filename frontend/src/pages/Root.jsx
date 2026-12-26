@@ -61,6 +61,19 @@ const Root = ({
   // Restructuring (group / move / ungroup / selection) stays OWNER-only.
   const restructuring = editing && communityIsOwner;
   const [showNewCard, setShowNewCard] = useState(false);
+  // Phase 79a: for curated communities, when the graph was last changed (to show the
+  // "Last updated · What changed" line). Fetched by slug because the community list
+  // does not carry it. Null (line hidden) for open communities or no changes yet.
+  const [lastChangedAt, setLastChangedAt] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    setLastChangedAt(null);
+    if (communityMode !== 'curated' || !communitySlug) return undefined;
+    communitiesAPI.getCommunityBySlug(communitySlug)
+      .then((res) => { if (!cancelled) setLastChangedAt(res.data.community.last_changed_at || null); })
+      .catch(() => { if (!cancelled) setLastChangedAt(null); });
+    return () => { cancelled = true; };
+  }, [communityMode, communitySlug]);
   const [concepts, setConcepts] = useState([]);
   const [totalUsers, setTotalUsers] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -460,6 +473,19 @@ const Root = ({
             </div>
           </div>
         )}
+        {/* Phase 79a: curated communities show when they were last changed, with a
+            link to the weekly "What changed" page. Hidden when there are no changes. */}
+        {communityName && communityMode === 'curated' && lastChangedAt && (
+          <div style={styles.lastUpdated}>
+            Last updated {fmtCopiedDate(lastChangedAt)}
+            {communitySlug && (
+              <>
+                {' · '}
+                <a href={`/c/${communitySlug}/changes`} style={styles.lastUpdatedLink}>What changed</a>
+              </>
+            )}
+          </div>
+        )}
         {/* Phase 75c: attribution for a copied community, under the title row. The
             source name links to /c/:slug while the source still exists; plain text
             otherwise. */}
@@ -799,6 +825,17 @@ const styles = {
     marginBottom: '16px',
   },
   copiedFromLink: {
+    color: '#555',
+    textDecoration: 'underline',
+  },
+  lastUpdated: {
+    fontSize: '13px',
+    color: '#888',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    marginTop: '-8px',
+    marginBottom: '16px',
+  },
+  lastUpdatedLink: {
     color: '#555',
     textDecoration: 'underline',
   },

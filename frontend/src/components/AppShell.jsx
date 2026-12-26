@@ -17,6 +17,7 @@ import ComboTabContent from '../components/ComboTabContent';
 import LegalPage from '../components/LegalPage';
 import ContactPage from '../components/ContactPage';
 import QuestionExtractionPage from '../components/QuestionExtractionPage';
+import CommunityChanges from '../pages/CommunityChanges';
 import TermsPage from '../components/TermsPage';
 import PrivacyPage from '../components/PrivacyPage';
 import CopyrightPolicyPage from '../components/CopyrightPolicyPage';
@@ -55,6 +56,9 @@ const AppShell = () => {
   const isLegalPage = LEGAL_SLUGS.some(s => location.pathname === `/${s}`);
   const isContactPage = location.pathname === '/contact';
   const isQuestionExtractionPage = location.pathname === '/question-extraction';
+  // Phase 79a: the weekly "What changed" page, mounted like the static pages. Its
+  // two-segment path does not collide with the single-segment /c/:slug deep link.
+  const isChangesPage = /^\/c\/[^/]+\/changes(\/\d{4}-\d{2}-\d{2})?$/.test(location.pathname);
 
   // Graph tabs (new Phase 5c — persistent navigation panes)
   const [graphTabs, setGraphTabs] = useState([]);
@@ -211,6 +215,11 @@ const AppShell = () => {
   // later cross-community navigation (e.g. "also asked in" bridges).
   const initialReconcileDoneRef = useRef(false);
   useEffect(() => {
+    // Phase 79a: on the /c/:slug/changes page, do not rewrite the address with a
+    // ?gtab tab URL — keep its path and #hash. Return WITHOUT marking the reconcile
+    // done, and depend on isChangesPage, so it still runs when the user moves to a
+    // graph view (leaving the changes page).
+    if (isChangesPage) return;
     if (initialReconcileDoneRef.current) return;
     if (loading || !tabsLoaded || communities.length === 0) return;
     // Phase 72e-1 fix 2: on a deep-link load the deep link decides both the active
@@ -245,7 +254,7 @@ const AppShell = () => {
       const url = buildGraphTabUrl(candidate.id, candidate.tab_type, candidate.concept_id, candidate.path, candidate.view_mode);
       window.history.replaceState(state, '', url);
     }
-  }, [loading, tabsLoaded, communities, activeTab, graphTabs, activeCommunityId]);
+  }, [loading, tabsLoaded, communities, activeTab, graphTabs, activeCommunityId, isChangesPage]);
 
   // Tab-mgmt fix (?gtab root tab): a root tab carries no community (community_id
   // null), so when the page is reloaded with ?gtab=<root tab id>, loadAllTabs
@@ -555,6 +564,10 @@ const AppShell = () => {
 
   // Phase 30c: Seed initial history entry once tabs are loaded
   useEffect(() => {
+    // Phase 79a: don't seed a ?gtab tab URL while the /c/:slug/changes page is shown —
+    // it would clobber the page's path and #hash. Depend on isChangesPage so it still
+    // seeds when the user moves to a graph view.
+    if (isChangesPage) return;
     if (loading || !activeTab || activeTab.type !== 'graph') return;
     // Only seed if history state is not already ours (first load)
     if (window.history.state && window.history.state.orcaNav) return;
@@ -570,7 +583,7 @@ const AppShell = () => {
     };
     const url = buildGraphTabUrl(tab.id, tab.tab_type, tab.concept_id, tab.path, tab.view_mode);
     window.history.replaceState(state, '', url);
-  }, [loading, activeTab, graphTabs]);
+  }, [loading, activeTab, graphTabs, isChangesPage]);
 
   useEffect(() => {
     if (renamingGroupId && groupRenameInputRef.current) {
@@ -1616,7 +1629,7 @@ const AppShell = () => {
         <div style={styles.headerContent}>
           <div style={styles.titleRow}>
             <h1 style={styles.title} onClick={() => navigate('/')} role="button" tabIndex={0}>orca</h1>
-            <button style={{ ...styles.navLink, ...(!infoSlug && !isLegalPage && !isContactPage && !isQuestionExtractionPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/')}>Use Orca</button>
+            <button style={{ ...styles.navLink, ...(!infoSlug && !isLegalPage && !isContactPage && !isQuestionExtractionPage && !isChangesPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/')}>Use Orca</button>
             <button style={{ ...styles.navLink, ...(infoSlug === 'thoroughly-conscious-ignorance' ? styles.navLinkActive : {}) }} onClick={() => navigate('/thoroughly-conscious-ignorance')}>Thoroughly Conscious Ignorance</button>
             <button style={{ ...styles.navLink, ...(infoSlug === 'using-orca' ? styles.navLinkActive : {}) }} onClick={() => navigate('/using-orca')}>What is Orca?</button>
             <button style={{ ...styles.navLink, ...(isQuestionExtractionPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/question-extraction')}>Question Extraction Tool</button>
@@ -1680,9 +1693,10 @@ const AppShell = () => {
 
       {/* Phase 30g: Info pages replace normal layout */}
       {/* Legal pages also replace normal layout */}
-      {infoSlug || isLegalPage || isContactPage || isQuestionExtractionPage ? (
+      {infoSlug || isLegalPage || isContactPage || isQuestionExtractionPage || isChangesPage ? (
         <div style={styles.mainLayout}>
           <div style={styles.contentArea}>
+            {isChangesPage && <CommunityChanges />}
             {infoSlug && <InfoPage slug={infoSlug} onRequestLogin={handleRequestLogin} />}
             {location.pathname === '/contact' && <ContactPage />}
             {location.pathname === '/question-extraction' && <QuestionExtractionPage />}

@@ -2,6 +2,17 @@ const pool = require('../config/database');
 const { isOwner, assertCuratedOwner } = require('../utils/communityAccess');
 const communityCopy = require('../utils/communityCopy');
 const pgRateLimitStore = require('../utils/pgRateLimitStore');
+const changeDigest = require('../utils/changeDigest');
+
+// Phase 79a: a week runs Monday 00:00 UTC to the next Monday. mondayUTC returns the
+// Monday 00:00 UTC of the week containing the given Date.
+function mondayUTC(d) {
+  const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dow = x.getUTCDay(); // 0 Sun .. 6 Sat
+  x.setUTCDate(x.getUTCDate() - (dow === 0 ? 6 : dow - 1));
+  return x;
+}
+const ymdUTC = (d) => d.toISOString().slice(0, 10);
 
 // Derive a URL-safe slug from a community name. Uniqueness is enforced by the
 // caller (append -2, -3, ... on collision).
@@ -113,9 +124,116 @@ const communitiesController = {
         }));
       }
 
+      // Phase 79a: curated communities report when they were last changed (newest
+      // batch that is not baseline/copy), so the community page can link to the
+      // weekly "What changed" page. Null when there are no recorded changes yet.
+      if (community.mode === 'curated') {
+        const lc = await pool.query(
+          `SELECT MAX(created_at) AS t FROM change_batches
+            WHERE community_id = $1 AND source NOT IN ('baseline', 'copy')`,
+          [community.id]
+        );
+        community.last_changed_at = lc.rows[0].t || null;
+      }
+
       res.json({ community });
     } catch (error) {
       console.error('Error fetching community:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 79a: the weekly "What changed" digest for a curated community (guest).
+  // GET /api/communities/:slug/changes[?week=YYYY-MM-DD]. A week is its Monday,
+  // 00:00 UTC to the next Monday. Returns { community, week, weekEnd, isCurrentWeek,
+  // previousWeek, nextWeek, lastChangedAt, historyStartedOn, digest }. No week param
+  // → the most recent week that has changes (week: null if none). 400 invalid_week;
+  // 404 unknown slug or open community (curated_only). No usernames/ids/batch ids.
+  getCommunityChanges: async (req, res) => {
+    const { slug } = req.params;
+    const weekParam = req.query.week;
+    try {
+      const commRow = await pool.query(
+        'SELECT id, name, slug, mode FROM communities WHERE LOWER(slug) = LOWER($1)',
+        [slug]
+      );
+      if (commRow.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+      const community = commRow.rows[0];
+      if (community.mode !== 'curated') {
+        return res.status(404).json({ error: 'Change history is only kept for curated communities.', code: 'curated_only' });
+      }
+
+      const currentMonday = mondayUTC(new Date());
+
+      // Weeks (Mondays, UTC) that have at least one real change (not baseline/copy).
+      const weeksRes = await pool.query(
+        `SELECT DISTINCT to_char(date_trunc('week', cb.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS wk
+           FROM change_batches cb
+          WHERE cb.community_id = $1 AND cb.source IN ('user', 'import')
+          ORDER BY wk`,
+        [community.id]
+      );
+      const changeWeeks = weeksRes.rows.map((r) => r.wk);
+
+      // lastChangedAt + historyStartedOn.
+      const lcRes = await pool.query(
+        `SELECT MAX(created_at) AS t FROM change_batches
+          WHERE community_id = $1 AND source NOT IN ('baseline', 'copy')`,
+        [community.id]
+      );
+      const lastChangedAt = lcRes.rows[0].t || null;
+      const hsRes = await pool.query(
+        `SELECT MIN(created_at) AS t FROM change_batches WHERE community_id = $1`,
+        [community.id]
+      );
+      const historyStartedOn = hsRes.rows[0].t ? ymdUTC(new Date(hsRes.rows[0].t)) : null;
+
+      // Resolve the week to show.
+      let weekStr;
+      if (weekParam !== undefined && weekParam !== null && String(weekParam).length > 0) {
+        const s = String(weekParam);
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+        if (!m) return res.status(400).json({ error: 'Invalid week', code: 'invalid_week' });
+        const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+        const roundtrips = d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+        if (!roundtrips || d.getUTCDay() !== 1) return res.status(400).json({ error: 'Invalid week', code: 'invalid_week' });
+        if (d.getTime() > currentMonday.getTime()) return res.status(400).json({ error: 'Invalid week', code: 'invalid_week' });
+        weekStr = s;
+      } else {
+        // Most recent week with changes (or null if the community has no changes yet).
+        weekStr = changeWeeks.length ? changeWeeks[changeWeeks.length - 1] : null;
+      }
+
+      if (weekStr === null) {
+        return res.json({
+          community: { id: community.id, name: community.name, slug: community.slug, mode: community.mode },
+          week: null, weekEnd: null, isCurrentWeek: false,
+          previousWeek: null, nextWeek: null, lastChangedAt, historyStartedOn, digest: null,
+        });
+      }
+
+      const from = new Date(weekStr + 'T00:00:00.000Z');
+      const to = new Date(from.getTime() + 7 * 86400000);
+      const digest = await changeDigest.buildDigest(pool, { communityId: community.id, from, to });
+
+      const previousWeek = [...changeWeeks].reverse().find((w) => w < weekStr) || null;
+      const nextWeek = changeWeeks.find((w) => w > weekStr) || null;
+
+      res.json({
+        community: { id: community.id, name: community.name, slug: community.slug, mode: community.mode },
+        week: weekStr,
+        weekEnd: ymdUTC(to),
+        isCurrentWeek: from.getTime() === currentMonday.getTime(),
+        previousWeek,
+        nextWeek,
+        lastChangedAt,
+        historyStartedOn,
+        digest,
+      });
+    } catch (error) {
+      console.error('Error building change digest:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

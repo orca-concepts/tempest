@@ -1,0 +1,558 @@
+// Phase 79a: the change-digest engine. Given a curated community and a period
+// [from, to), buildDigest returns everything the weekly "What changed" page shows:
+// counts, rule-picked highlights, additions grouped by goal, and edits — computed by
+// REPLAYING change_events into two states and diffing them (PHASE_79_WHAT_CHANGED.md).
+//
+// Principles baked in here:
+//   - Net changes, not a log: added-then-removed, moved-and-moved-back and
+//     reworded-twice resolve themselves because we diff two states.
+//   - baseline/copy batches are the starting point, never changes (always folded
+//     into both states).
+//   - The page never shows anything not visible in the graph today: every output is
+//     joined to the live tables and dropped if the question/answer (or an ancestor)
+//     is now deleted, hidden or legally held. Legally-held events are still replayed
+//     (so the state stays correct) but their text is never emitted.
+//
+// Nothing here assumes seven days — the email digests (later) reuse buildDigest for a
+// day or a single batch. No usernames, user ids or batch ids are ever output.
+
+const RECENT_DAYS = 60;            // a paper is "recent" if published within 60 days before `from`
+const DISPUTE_LABEL = 'dispute';   // tag value label (case-insensitive, any group) marking a disagreement
+const MOST_NEW_WORK_STEP = 0.6;    // step into a child goal while it holds >= 60% of the additions
+const CACHE_MAX = 200;
+
+const key = (arr) => (arr || []).join(',');
+const startsWith = (p, fp) => p.length >= fp.length && fp.every((v, i) => p[i] === v);
+const ymd = (d) => d.toISOString().slice(0, 10);
+
+// ── Replay ───────────────────────────────────────────────────────────────────
+// Replay change_events (id-ordered) into a state keyed by edge id. Each node holds
+// the question's place (path = concept ids root-to-this inclusive), wording, tags,
+// raised-by and answers (keyed by link id). `opts.until` (Date | null): include only
+// events created before it, PLUS every baseline/copy event regardless (they are the
+// starting point). null includes everything. This is the ONE replay implementation —
+// phase78a-test.js's replay check calls it too.
+function replay(events, { until = null } = {}) {
+  const st = new Map(); // edgeId -> { conceptId, path, text, tags, raisedBy, answers: Map(linkId -> {...}) }
+  for (const e of events) {
+    const include = until == null
+      ? true
+      : (e.source === 'baseline' || e.source === 'copy' || new Date(e.created_at) < until);
+    if (!include) continue;
+    const a = e.after || {};
+    const b = e.before || {};
+    switch (e.kind) {
+      case 'question_added':
+        st.set(e.edge_id, { conceptId: e.concept_id, path: (e.path || []).slice(), text: a.text, tags: a.tags || [], raisedBy: a.raisedBy || [], answers: new Map() });
+        break;
+      case 'question_restored': {
+        const answers = new Map();
+        for (const an of (a.answers || [])) answers.set(an.linkId, { url: an.url, title: an.title, comment: an.comment, publishedOn: an.publishedOn, publisher: an.publisher, tags: an.tags || [] });
+        st.set(e.edge_id, { conceptId: e.concept_id, path: (e.path || []).slice(), text: a.text, tags: a.tags || [], raisedBy: a.raisedBy || [], answers });
+        break;
+      }
+      case 'question_reworded':
+        if (st.has(e.edge_id)) st.get(e.edge_id).text = a.text;
+        break;
+      case 'question_moved': {
+        const beforePath = b.path || [], afterPath = a.path || [];
+        if (st.has(e.edge_id)) st.get(e.edge_id).path = afterPath.slice();
+        for (const de of (b.affectedEdgeIds || [])) {
+          if (st.has(de)) { const p = st.get(de).path; st.get(de).path = [...afterPath, ...p.slice(beforePath.length)]; }
+        }
+        break;
+      }
+      case 'question_removed':
+        st.delete(e.edge_id);
+        for (const de of (b.affectedEdgeIds || [])) st.delete(de);
+        break;
+      case 'answer_added':
+        if (st.has(e.edge_id)) st.get(e.edge_id).answers.set(e.link_id, { url: a.url, title: a.title, comment: a.comment, publishedOn: a.publishedOn, publisher: a.publisher, tags: a.tags || [] });
+        break;
+      case 'answer_edited': {
+        const n = st.get(e.edge_id);
+        if (n && n.answers.has(e.link_id)) { const an = n.answers.get(e.link_id); for (const k of Object.keys(a)) an[k] = a[k]; }
+        break;
+      }
+      case 'answer_removed': {
+        const n = st.get(e.edge_id); if (n) n.answers.delete(e.link_id);
+        break;
+      }
+      case 'question_tags_changed':
+        if (st.has(e.edge_id)) st.get(e.edge_id).tags = a.tags || [];
+        break;
+      case 'answer_tags_changed': {
+        const n = st.get(e.edge_id); if (n && n.answers.has(e.link_id)) n.answers.get(e.link_id).tags = a.tags || [];
+        break;
+      }
+      case 'raised_by_changed':
+        if (st.has(e.edge_id)) st.get(e.edge_id).raisedBy = a.raisedBy || [];
+        break;
+      // tag_definitions_changed: community-level; no per-question state.
+    }
+  }
+  return st;
+}
+
+async function loadEvents(client, communityId) {
+  const r = await client.query(
+    `SELECT ce.id, ce.kind, ce.concept_id, ce.edge_id, ce.link_id, ce.path,
+            ce.before, ce.after, ce.created_at, ce.legal_removal_id, cb.source
+       FROM change_events ce
+       JOIN change_batches cb ON cb.id = ce.batch_id
+      WHERE ce.community_id = $1
+      ORDER BY ce.id`,
+    [communityId]
+  );
+  return r.rows;
+}
+
+// Live tables → what is visible NOW (the join from step 4). An edge is visible when
+// it is not hidden/deleted/legal-held, its concept is not legal-held, and every
+// ancestor edge on its path is likewise visible. A link is visible when it still
+// exists, is not legal-held, and sits on a visible edge.
+async function loadLive(client, communityId) {
+  const edgesRes = await client.query(
+    `SELECT e.id, e.child_id, e.graph_path, e.is_hidden, e.deleted_at, e.legal_hold,
+            c.legal_hold AS concept_legal, c.name
+       FROM edges e JOIN concepts c ON c.id = e.child_id
+      WHERE c.community_id = $1`,
+    [communityId]
+  );
+  const byFullPath = new Map(); // key(fullPath) -> edge row
+  for (const e of edgesRes.rows) {
+    e.fullPath = [...(e.graph_path || []), e.child_id];
+    byFullPath.set(key(e.fullPath), e);
+  }
+  const selfVisible = (e) => !e.is_hidden && e.deleted_at == null && !e.legal_hold && !e.concept_legal;
+  const memo = new Map();
+  const visible = (e) => {
+    if (memo.has(e.id)) return memo.get(e.id);
+    memo.set(e.id, false); // guard (no cycles, but safe)
+    let ok = selfVisible(e);
+    if (ok && (e.graph_path || []).length > 0) {
+      const parent = byFullPath.get(key(e.graph_path));
+      ok = !!parent && visible(parent);
+    }
+    memo.set(e.id, ok);
+    return ok;
+  };
+  const visibleEdgeIds = new Set();
+  const edgeInfo = new Map();       // edgeId -> { path, conceptId, name }
+  const fullPathToEdge = new Map(); // key(fullPath) -> edgeId  (visible only)
+  for (const e of edgesRes.rows) {
+    if (visible(e)) {
+      visibleEdgeIds.add(e.id);
+      edgeInfo.set(e.id, { path: e.fullPath, conceptId: e.child_id, name: e.name });
+      fullPathToEdge.set(key(e.fullPath), e.id);
+    }
+  }
+
+  const linksRes = await client.query(
+    `SELECT cl.id, cl.edge_id, cl.url, cl.title, cl.comment,
+            to_char(cl.published_on, 'YYYY-MM-DD') AS published_on, cl.publisher, cl.legal_hold
+       FROM concept_links cl
+       JOIN edges e ON e.id = cl.edge_id
+       JOIN concepts c ON c.id = e.child_id
+      WHERE c.community_id = $1`,
+    [communityId]
+  );
+  const liveLink = new Map(); // linkId -> {...} (visible answers only)
+  for (const l of linksRes.rows) {
+    if (!l.legal_hold && visibleEdgeIds.has(l.edge_id)) {
+      liveLink.set(l.id, { edgeId: l.edge_id, url: l.url, title: l.title, comment: l.comment, publishedOn: l.published_on, publisher: l.publisher });
+    }
+  }
+  const tagsRes = await client.query(
+    `SELECT lt.link_id, g.name AS grp, v.label AS val
+       FROM link_tags lt
+       JOIN tag_values v ON v.id = lt.value_id
+       JOIN tag_groups g ON g.id = v.group_id
+       JOIN concept_links cl ON cl.id = lt.link_id
+       JOIN edges e ON e.id = cl.edge_id
+       JOIN concepts c ON c.id = e.child_id
+      WHERE c.community_id = $1
+      ORDER BY g.position, g.id, v.position, v.id`,
+    [communityId]
+  );
+  const linkTags = new Map(); // linkId -> [{group,value}]
+  for (const t of tagsRes.rows) {
+    if (!linkTags.has(t.link_id)) linkTags.set(t.link_id, []);
+    linkTags.get(t.link_id).push({ group: t.grp, value: t.val });
+  }
+  return { visibleEdgeIds, edgeInfo, fullPathToEdge, liveLink, linkTags };
+}
+
+const linkHasDispute = (linkTags, linkId) =>
+  (linkTags.get(linkId) || []).some((t) => (t.value || '').toLowerCase() === DISPUTE_LABEL);
+
+// The /concept link target for a question: its concept id + root-to-parent ids.
+const questionLink = (livePath) => ({ conceptId: livePath[livePath.length - 1], path: livePath.slice(0, -1) });
+
+// Restrict a replay state to what is visible now; answers to links visible now.
+function effectiveState(state, visibleEdgeIds, liveLink) {
+  const eff = new Map();
+  for (const [eid, node] of state) {
+    if (!visibleEdgeIds.has(eid)) continue;
+    const answers = new Map();
+    for (const [lid, ans] of node.answers) if (liveLink.has(lid)) answers.set(lid, ans);
+    eff.set(eid, { path: node.path, answers });
+  }
+  return eff;
+}
+
+// The set of edges that are "answered" (self or a visible descendant has an answer),
+// computed over an effective state.
+function answeredSet(eff) {
+  const pathToEdge = new Map();
+  for (const [eid, n] of eff) pathToEdge.set(key(n.path), eid);
+  const answered = new Set();
+  for (const [, n] of eff) {
+    if (n.answers.size === 0) continue;
+    for (let k = 1; k <= n.path.length; k++) {
+      const anc = pathToEdge.get(key(n.path.slice(0, k)));
+      if (anc !== undefined) answered.add(anc);
+    }
+  }
+  return answered;
+}
+
+const answerFields = (ans) => ({ url: ans.url, title: ans.title, comment: ans.comment ?? null, publishedOn: ans.publishedOn ?? null, publisher: ans.publisher ?? null });
+const FIELD_LABEL = { url: 'link', title: 'title', comment: 'comment', publishedOn: 'date', publisher: '"Published in"' };
+
+function sortedTags(tags) { return JSON.stringify((tags || []).map((t) => `${t.group} ${t.value}`).sort()); }
+function sameRaisedBy(a, b) {
+  const norm = (x) => JSON.stringify((x || []).map((r) => `${r.url} ${r.title || ''}`).sort());
+  return norm(a) === norm(b);
+}
+
+// ── The digest ────────────────────────────────────────────────────────────────
+const cache = new Map();
+
+async function buildDigest(client, { communityId, from, to }) {
+  // Cheap key inputs first, so a cache hit does not load every event.
+  const head = await client.query(
+    `SELECT COALESCE(MAX(id), 0) AS maxid,
+            COUNT(*) FILTER (WHERE legal_removal_id IS NOT NULL) AS legalcnt
+       FROM change_events WHERE community_id = $1`,
+    [communityId]
+  );
+  const maxEventId = parseInt(head.rows[0].maxid, 10);
+  const legalCount = parseInt(head.rows[0].legalcnt, 10);
+  const cacheKey = `${communityId}|${from.toISOString()}|${to.toISOString()}|${maxEventId}|${legalCount}|${Math.floor(Date.now() / 60000)}`;
+  if (cache.has(cacheKey)) {
+    const v = cache.get(cacheKey);
+    cache.delete(cacheKey); cache.set(cacheKey, v); // LRU bump
+    return v;
+  }
+
+  const events = await loadEvents(client, communityId);
+  const live = await loadLive(client, communityId);
+  const { visibleEdgeIds, edgeInfo, fullPathToEdge, liveLink, linkTags } = live;
+
+  const stateFrom = replay(events, { until: from });
+  const stateTo = replay(events, { until: to });
+
+  // Path→edge-id maps for each state, so a question's PARENT edge at `from` and at
+  // `to` can be compared by edge id (a move is a change of parent edge, not of path —
+  // a descendant of a moved question keeps the same parent edge, so it is not a move).
+  const fromEdgeByPath = new Map();
+  for (const [eid, n] of stateFrom) fromEdgeByPath.set(key(n.path), eid);
+  const toEdgeByPath = new Map();
+  for (const [eid, n] of stateTo) toEdgeByPath.set(key(n.path), eid);
+
+  // Per-edge event history, to tell a brand-new question from one brought back.
+  const eventsByEdge = new Map();
+  for (const e of events) {
+    if (e.edge_id == null) continue;
+    if (!eventsByEdge.has(e.edge_id)) eventsByEdge.set(e.edge_id, []);
+    eventsByEdge.get(e.edge_id).push(e);
+  }
+  const existedBefore = (eid) => (eventsByEdge.get(eid) || []).some((e) => e.source === 'baseline' || e.source === 'copy' || new Date(e.created_at) < from);
+  const inPeriod = (eid) => (eventsByEdge.get(eid) || []).filter((e) => new Date(e.created_at) >= from && new Date(e.created_at) < to);
+
+  const effFrom = effectiveState(stateFrom, visibleEdgeIds, liveLink);
+  const effTo = effectiveState(stateTo, visibleEdgeIds, liveLink);
+  const answeredFrom = answeredSet(effFrom);
+  const answeredTo = answeredSet(effTo);
+
+  // ── Classify questions ──
+  const addedQuestions = [];   // edge ids (visible, genuinely new)
+  let questionsBroughtBack = 0;
+  let questionsRemoved = 0;
+  let sinceRemovedQuestions = 0;
+
+  for (const [eid] of stateTo) {
+    if (stateFrom.has(eid)) continue; // present in both → not an addition
+    if (!visibleEdgeIds.has(eid)) { sinceRemovedQuestions++; continue; }
+    const per = inPeriod(eid);
+    const hadRestore = per.some((e) => e.kind === 'question_restored');
+    const hadAdd = per.some((e) => e.kind === 'question_added');
+    if (hadRestore && !hadAdd && existedBefore(eid)) questionsBroughtBack++;
+    else addedQuestions.push(eid);
+  }
+  for (const [eid] of stateFrom) {
+    if (!stateTo.has(eid)) questionsRemoved++;
+  }
+  const addedQuestionSet = new Set(addedQuestions);
+
+  // ── Answers: new on existing, removed, edited ──
+  const newAnswersOnExisting = []; // { edgeId, linkId }
+  let answersRemoved = 0;
+  let sinceRemovedAnswers = 0;
+  const editedAnswers = []; // { edgeId, linkId, fields:[labels] }
+  for (const [eid, toNode] of stateTo) {
+    const fromNode = stateFrom.get(eid);
+    if (!fromNode) continue; // the whole question is new; its answers belong to it
+    if (!visibleEdgeIds.has(eid)) continue;
+    for (const [lid, ans] of toNode.answers) {
+      if (!fromNode.answers.has(lid)) {
+        if (!liveLink.has(lid)) { sinceRemovedAnswers++; continue; }
+        newAnswersOnExisting.push({ edgeId: eid, linkId: lid });
+      } else if (liveLink.has(lid)) {
+        // present in both → edited? compare stored fields.
+        const a0 = answerFields(fromNode.answers.get(lid));
+        const a1 = answerFields(ans);
+        const fields = Object.keys(FIELD_LABEL).filter((k) => a0[k] !== a1[k]);
+        if (fields.length) editedAnswers.push({ edgeId: eid, linkId: lid, fields: fields.map((k) => FIELD_LABEL[k]) });
+      }
+    }
+    for (const [lid] of fromNode.answers) {
+      if (!toNode.answers.has(lid)) answersRemoved++;
+    }
+  }
+
+  // ── Moved, reworded, tag/raised-by changed (questions present in both, visible) ──
+  const moved = [];
+  const reworded = [];
+  let tagsOrRaisedByChanged = 0;
+  for (const [eid, toNode] of stateTo) {
+    const fromNode = stateFrom.get(eid);
+    if (!fromNode || !visibleEdgeIds.has(eid)) continue;
+    const info = edgeInfo.get(eid);
+    // A move = the question's PARENT edge changed between the two states.
+    const parentFrom = fromNode.path.length > 1 ? (fromEdgeByPath.get(key(fromNode.path.slice(0, -1))) ?? null) : null;
+    const parentTo = toNode.path.length > 1 ? (toEdgeByPath.get(key(toNode.path.slice(0, -1))) ?? null) : null;
+    if (parentFrom !== parentTo) {
+      // Resolve the old/new goal names and the old goal's current visibility from the
+      // PARENT EDGE ID, not the old path — so a goal that was itself moved later keeps
+      // its name (not "a goal since removed").
+      const oldVisibleNow = parentFrom != null && visibleEdgeIds.has(parentFrom);
+      const toGoal = parentTo != null ? (edgeInfo.get(parentTo) || {}).name || null : null;
+      moved.push({
+        edgeId: eid, ...questionLink(info.path), questionText: info.name,
+        fromGoal: parentFrom == null ? null : (oldVisibleNow ? edgeInfo.get(parentFrom).name : null),
+        fromGoalRemoved: parentFrom != null && !oldVisibleNow,
+        toGoal,
+      });
+    }
+    if (fromNode.text !== toNode.text) {
+      reworded.push({ edgeId: eid, ...questionLink(info.path), from: fromNode.text, to: toNode.text });
+    }
+    if (sortedTags(fromNode.tags) !== sortedTags(toNode.tags) || !sameRaisedBy(fromNode.raisedBy, toNode.raisedBy)) tagsOrRaisedByChanged++;
+    // answer tag changes
+    for (const [lid, ans] of toNode.answers) {
+      const prev = fromNode.answers.get(lid);
+      if (prev && liveLink.has(lid) && sortedTags(prev.tags) !== sortedTags(ans.tags)) tagsOrRaisedByChanged++;
+    }
+  }
+
+  // ── Papers (distinct trimmed URLs new to the community) ──
+  const urlsAtFrom = new Set();
+  for (const [, n] of stateFrom) for (const [, ans] of n.answers) if (ans.url) urlsAtFrom.add(ans.url.trim());
+  // new answers = on added questions + on existing questions
+  const newAnswerEntries = []; // { edgeId, linkId }
+  for (const eid of addedQuestions) {
+    const node = stateTo.get(eid);
+    for (const [lid] of node.answers) if (liveLink.has(lid)) newAnswerEntries.push({ edgeId: eid, linkId: lid });
+  }
+  for (const na of newAnswersOnExisting) newAnswerEntries.push(na);
+  const paperDate = new Map(); // trimmed url -> newest publishedOn seen (or null)
+  for (const { linkId } of newAnswerEntries) {
+    const l = liveLink.get(linkId);
+    if (!l || !l.url) continue;
+    const u = l.url.trim();
+    if (urlsAtFrom.has(u)) continue; // not new to the community
+    const prev = paperDate.has(u) ? paperDate.get(u) : undefined;
+    const d = l.publishedOn || null;
+    if (prev === undefined) paperDate.set(u, d);
+    else if (d && (!prev || d > prev)) paperDate.set(u, d);
+  }
+  const recentCutoff = ymd(new Date(from.getTime() - RECENT_DAYS * 86400000));
+  let papersRecent = 0, papersOlder = 0, papersUndated = 0;
+  for (const [, d] of paperDate) {
+    if (!d) papersUndated++;
+    else if (d >= recentCutoff) papersRecent++;
+    else papersOlder++;
+  }
+
+  // ── Build the item/group structure for "All changes" ──
+  const items = new Map(); // questionEdgeId -> item
+  const makeItem = (eid, newPaperOnExisting) => {
+    const info = edgeInfo.get(eid);
+    const link = questionLink(info.path);
+    return { edgeId: eid, conceptId: link.conceptId, path: link.path, livePath: info.path, questionText: info.name, isOpen: !answeredTo.has(eid), newPaperOnExisting, answers: [] };
+  };
+  const pushAnswer = (item, linkId) => {
+    const l = liveLink.get(linkId);
+    if (!l) return;
+    item.answers.push({ linkId, comment: l.comment, title: l.title, url: l.url, publisher: l.publisher, publishedOn: l.publishedOn, dispute: linkHasDispute(linkTags, linkId) });
+  };
+  for (const eid of addedQuestions) {
+    const item = makeItem(eid, false);
+    const node = stateTo.get(eid);
+    // Fix 4: an answer added with this new question but since removed (gone from the
+    // live tables while the question stayed) is counted as sinceRemoved, not shown.
+    for (const [lid] of node.answers) {
+      if (liveLink.has(lid)) pushAnswer(item, lid);
+      else sinceRemovedAnswers++;
+    }
+    items.set(eid, item);
+  }
+  for (const { edgeId, linkId } of newAnswersOnExisting) {
+    let item = items.get(edgeId);
+    if (!item) { item = makeItem(edgeId, true); items.set(edgeId, item); }
+    pushAnswer(item, linkId);
+  }
+
+  // Group each item by its current parent goal.
+  const groups = new Map(); // goalKey -> group
+  const goalKeyFor = (livePath) => (livePath.length > 1 ? key(livePath.slice(0, -1)) : 'root');
+  for (const item of items.values()) {
+    const gk = goalKeyFor(item.livePath);
+    if (!groups.has(gk)) {
+      let goalEdgeId = null, goalConceptId = null, goalText = null, goalPath = [], parentGoalText = null;
+      if (gk !== 'root') {
+        const parentFull = item.livePath.slice(0, -1);
+        goalEdgeId = fullPathToEdge.get(key(parentFull)) ?? null;
+        const gInfo = goalEdgeId != null ? edgeInfo.get(goalEdgeId) : null;
+        if (gInfo) { goalConceptId = gInfo.conceptId; goalText = gInfo.name; goalPath = gInfo.path.slice(0, -1); }
+        const grandFull = parentFull.slice(0, -1);
+        if (grandFull.length > 0) {
+          const gpe = fullPathToEdge.get(key(grandFull));
+          if (gpe != null) parentGoalText = edgeInfo.get(gpe).name;
+        }
+      }
+      groups.set(gk, { key: gk, goalEdgeId, goalConceptId, goalText, goalPath, parentGoalText, items: [] });
+    }
+    groups.get(gk).items.push(item);
+  }
+  const groupList = [...groups.values()].map((g) => ({ ...g, itemCount: g.items.length }))
+    .sort((a, b) => b.itemCount - a.itemCount || (a.goalText || '').localeCompare(b.goalText || ''));
+
+  // ── Counts ──
+  let newAnsweredQuestions = 0, newOpenQuestions = 0;
+  for (const eid of addedQuestions) { if (answeredTo.has(eid)) newAnsweredQuestions++; else newOpenQuestions++; }
+
+  // ── Highlights ──
+  // 1. Most new work. additions = new questions + new answers on existing, located
+  //    at the question's current path.
+  const additionPaths = [];
+  for (const eid of addedQuestions) { const i = edgeInfo.get(eid); if (i) additionPaths.push(i.path); }
+  for (const { edgeId } of newAnswersOnExisting) { const i = edgeInfo.get(edgeId); if (i) additionPaths.push(i.path); }
+  const countUnder = (fp) => additionPaths.reduce((n, p) => n + (startsWith(p, fp) ? 1 : 0), 0);
+  const childEdgesOf = (fp) => {
+    const out = [];
+    for (const [eid, info] of edgeInfo) {
+      if (info.path.length === fp.length + 1 && startsWith(info.path, fp)) out.push({ edgeId: eid, path: info.path });
+    }
+    return out;
+  };
+  let mostNewWork = [];
+  {
+    let curFP = [];
+    // step down while one child holds >= 60% of the additions under the current node
+    // (several roots are treated as children of one invisible root: curFP = []).
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      const total = countUnder(curFP);
+      if (total === 0) break;
+      const kids = childEdgesOf(curFP);
+      let stepped = null;
+      for (const k of kids) { if (countUnder(k.path) >= MOST_NEW_WORK_STEP * total) { stepped = k; break; } }
+      if (!stepped) break;
+      curFP = stepped.path;
+    }
+    const ranked = childEdgesOf(curFP)
+      .map((k) => ({ ...k, count: countUnder(k.path) }))
+      .filter((k) => k.count >= 2)
+      .sort((a, b) => b.count - a.count);
+    mostNewWork = ranked.slice(0, 3).map((k) => { const i = edgeInfo.get(k.edgeId); const lk = questionLink(i.path); return { edgeId: k.edgeId, conceptId: lk.conceptId, path: lk.path, text: i.name, count: k.count }; });
+    var mostNewWorkMore = Math.max(0, ranked.length - mostNewWork.length);
+  }
+
+  // 2. Disputes: new answers carrying a "Dispute" value.
+  const disputesAll = [];
+  for (const { edgeId, linkId } of newAnswerEntries) {
+    if (!linkHasDispute(linkTags, linkId)) continue;
+    const i = edgeInfo.get(edgeId); const l = liveLink.get(linkId); const lk = questionLink(i.path);
+    disputesAll.push({ edgeId, conceptId: lk.conceptId, path: lk.path, questionText: i.name, paperTitle: l.title, paperUrl: l.url });
+  }
+  const disputes = disputesAll.slice(0, 5);
+  const disputesMore = Math.max(0, disputesAll.length - disputes.length);
+
+  // 3. Open questions with a first answer: existed and open at the start, answered at
+  //    the end; keep only the deepest on each path.
+  let firstAnswerCandidates = [];
+  for (const [eid, n] of effFrom) {
+    if (!stateFrom.has(eid)) continue;
+    if (answeredFrom.has(eid)) continue; // was already answered
+    if (!effTo.has(eid) || !answeredTo.has(eid)) continue; // not answered now
+    firstAnswerCandidates.push({ eid, path: n.path });
+  }
+  // drop any candidate that is an ancestor of another candidate (keep deepest)
+  firstAnswerCandidates = firstAnswerCandidates.filter((c) =>
+    !firstAnswerCandidates.some((o) => o !== c && o.path.length > c.path.length && startsWith(o.path, c.path)));
+  const firstAnswersAll = firstAnswerCandidates.map((c) => { const i = edgeInfo.get(c.eid); const lk = questionLink(i.path); return { edgeId: c.eid, conceptId: lk.conceptId, path: lk.path, questionText: i.name }; });
+  const firstAnswers = firstAnswersAll.slice(0, 5);
+  const firstAnswersMore = Math.max(0, firstAnswersAll.length - firstAnswers.length);
+
+  // 4. New goals: added questions that have visible sub-questions at the end. Compare
+  //    paths within ONE state (effTo) — the question's own effTo path against the
+  //    effTo paths of other nodes — never mixing a live path with effTo paths.
+  const newGoalsAll = [];
+  for (const eid of addedQuestions) {
+    const en = effTo.get(eid);
+    if (!en) continue;
+    let hasChild = false;
+    for (const [oid, on] of effTo) { if (oid !== eid && on.path.length > en.path.length && startsWith(on.path, en.path)) { hasChild = true; break; } }
+    if (hasChild) { const i = edgeInfo.get(eid); const lk = questionLink(i.path); newGoalsAll.push({ edgeId: eid, conceptId: lk.conceptId, path: lk.path, questionText: i.name }); }
+  }
+  const newGoals = newGoalsAll.slice(0, 3);
+  const newGoalsMore = Math.max(0, newGoalsAll.length - newGoals.length);
+
+  const result = {
+    counts: {
+      papers: { recent: papersRecent, older: papersOlder, undated: papersUndated, total: papersRecent + papersOlder + papersUndated },
+      newQuestions: addedQuestions.length,
+      newAnsweredQuestions,
+      newOpenQuestions,
+      newAnswersOnExisting: newAnswersOnExisting.length,
+    },
+    highlights: {
+      mostNewWork, mostNewWorkMore,
+      disputes, disputesMore,
+      firstAnswers, firstAnswersMore,
+      newGoals, newGoalsMore,
+    },
+    groups: groupList,
+    edits: {
+      moved,
+      reworded,
+      editedAnswers: editedAnswers.map((e) => { const i = edgeInfo.get(e.edgeId); const lk = questionLink(i.path); return { edgeId: e.edgeId, linkId: e.linkId, conceptId: lk.conceptId, path: lk.path, questionText: i.name, fields: e.fields }; }),
+      questionsRemoved,
+      answersRemoved,
+      questionsBroughtBack,
+      tagsOrRaisedByChanged,
+    },
+    sinceRemoved: sinceRemovedQuestions + sinceRemovedAnswers,
+  };
+
+  cache.set(cacheKey, result);
+  if (cache.size > CACHE_MAX) { const oldest = cache.keys().next().value; cache.delete(oldest); }
+  return result;
+}
+
+function _clearCache() { cache.clear(); }
+
+module.exports = { replay, loadEvents, buildDigest, RECENT_DAYS, DISPUTE_LABEL, _clearCache };

@@ -13,6 +13,7 @@ const jwt = require('jsonwebtoken');
 const fs = require('fs');
 const path = require('path');
 const changeHistory = require('./src/utils/changeHistory');
+const changeDigest = require('./src/utils/changeDigest');
 
 const BASE = 'http://localhost:5078/api';
 const pool = new Pool({
@@ -76,46 +77,14 @@ const lastBatch = async (cid) => (await pool.query('SELECT * FROM change_batches
 const countBatches = async (cid) => (await pool.query('SELECT COUNT(*)::int c FROM change_batches WHERE community_id=$1', [cid])).rows[0].c;
 const J = (o) => JSON.stringify(o);
 
-// Replay every change_event of a community (any source, id order) into a state keyed
-// by edge id, tracking text, tags, raisedBy and answers (each with its tags). Returns
-// a path→{ text, tags, raisedBy, answers } map (answers sorted) for comparison.
+// Replay every change_event of a community into a path→{ text, tags, raisedBy,
+// answers } map (answers sorted) for comparison with the live graph. Phase 79a:
+// this uses the ONE shared replay in changeDigest.js (full replay, no cutoff).
 async function replaySnapshot(cid) {
-  const st = new Map(); // edgeId -> { path, text, tags, raisedBy, answers: Map(linkId->{...}) }
-  const events = (await pool.query('SELECT * FROM change_events WHERE community_id=$1 ORDER BY id', [cid])).rows;
-  for (const e of events) {
-    const a = e.after || {};
-    if (e.kind === 'question_added') {
-      st.set(e.edge_id, { path: e.path.slice(), text: a.text, tags: a.tags || [], raisedBy: a.raisedBy || [], answers: new Map() });
-    } else if (e.kind === 'question_restored') {
-      const answers = new Map();
-      for (const an of (a.answers || [])) answers.set(an.linkId, { url: an.url, title: an.title, comment: an.comment, publishedOn: an.publishedOn, publisher: an.publisher, tags: an.tags || [] });
-      st.set(e.edge_id, { path: e.path.slice(), text: a.text, tags: a.tags || [], raisedBy: a.raisedBy || [], answers });
-    } else if (e.kind === 'question_reworded') {
-      if (st.has(e.edge_id)) st.get(e.edge_id).text = a.text;
-    } else if (e.kind === 'question_moved') {
-      const before = e.before.path, after = e.after.path;
-      if (st.has(e.edge_id)) st.get(e.edge_id).path = after.slice();
-      for (const de of (e.before.affectedEdgeIds || [])) {
-        if (st.has(de)) { const p = st.get(de).path; st.get(de).path = [...after, ...p.slice(before.length)]; }
-      }
-    } else if (e.kind === 'question_removed') {
-      st.delete(e.edge_id);
-      for (const de of (e.before.affectedEdgeIds || [])) st.delete(de);
-    } else if (e.kind === 'answer_added') {
-      if (st.has(e.edge_id)) st.get(e.edge_id).answers.set(e.link_id, { url: a.url, title: a.title, comment: a.comment, publishedOn: a.publishedOn, publisher: a.publisher, tags: a.tags || [] });
-    } else if (e.kind === 'answer_edited') {
-      const n = st.get(e.edge_id); if (n && n.answers.has(e.link_id)) { const an = n.answers.get(e.link_id); for (const k of Object.keys(a)) an[k] = a[k]; }
-    } else if (e.kind === 'answer_removed') {
-      const n = st.get(e.edge_id); if (n) n.answers.delete(e.link_id);
-    } else if (e.kind === 'question_tags_changed') {
-      if (st.has(e.edge_id)) st.get(e.edge_id).tags = a.tags || [];
-    } else if (e.kind === 'answer_tags_changed') {
-      const n = st.get(e.edge_id); if (n && n.answers.has(e.link_id)) n.answers.get(e.link_id).tags = a.tags || [];
-    } else if (e.kind === 'raised_by_changed') {
-      if (st.has(e.edge_id)) st.get(e.edge_id).raisedBy = a.raisedBy || [];
-    }
-    // tag_definitions_changed: not needed for the question/answer snapshot.
-  }
+  const events = (await pool.query(
+    `SELECT ce.*, cb.source FROM change_events ce JOIN change_batches cb ON cb.id = ce.batch_id
+      WHERE ce.community_id = $1 ORDER BY ce.id`, [cid])).rows;
+  const st = changeDigest.replay(events); // edgeId -> { path, text, tags, raisedBy, answers:Map }
   const out = new Map();
   for (const n of st.values()) {
     const answers = [...n.answers.values()].map((x) => ({ url: x.url, title: x.title, publishedOn: x.publishedOn, tags: x.tags }))

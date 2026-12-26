@@ -26,6 +26,9 @@ router.post('/:id/import', authenticateToken, importLimiter, importController.im
 // Phase 75c: copy a community (any logged-in user; curated result; in-controller
 // daily rate limit).
 router.post('/:id/copy', authenticateToken, communitiesController.copyCommunity);
+// Phase 79a: weekly "What changed" digest (guest). Registered before the `/:slug`
+// catch-all so the two-segment path resolves here.
+router.get('/:slug/changes', optionalAuth, communitiesController.getCommunityChanges);
 router.get('/:slug', optionalAuth, communitiesController.getCommunityBySlug);
 router.post('/', authenticateToken, communitiesController.createCommunity);
 

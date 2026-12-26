@@ -1237,4 +1237,101 @@ note) was verified by reading the component, not by driving a browser.
   all controls are `<button>`s, no `window.confirm`/`alert`, inline styles with
   explicit `fontFamily`, no colored buttons / emoji / italics
 
+## Phase 79a — The weekly "What changed" page (curated communities only)
+
+Scripted coverage lives in `backend/phase79a-test.js` (42 checks, all passing),
+run against a backend on PORT 5082 and the shared dev database. It builds throwaway
+curated/open communities with backdated `change_events` (made through the real
+controllers, then each batch backdated to its week) and asserts digests both through
+the shared engine (`changeDigest.buildDigest`) and through
+`GET /api/communities/:slug/changes`. Re-run: `PORT=5082 node src/server.js`, then
+`node phase79a-test.js`. The engine replay is the same function
+`phase78a-test.js` now uses for its replay check (one replay implementation). The
+Phase 73 (49), 74c (39), 75a (8), 75b (22), 75c (30), 77 (46), 78a (57) and 78b (47)
+suites still pass; `npm run build` passes. A local demo,
+`backend/phase79a-demo.js --owner <username>` (`--remove` to delete; refuses unless
+DB_HOST is local), creates a "Changes Demo" community showing every part of the page.
+No browser driver is available locally, so `CommunityChanges.jsx` and the Root
+"Last updated · What changed" line were verified by `npm run build` and by exercising
+the endpoint they render — not by driving a browser.
+
+### 79a-1 — The engine (`backend/src/utils/changeDigest.js`)
+- [ ] `buildDigest(client, { communityId, from, to })` works for any period (a week, a
+  single day, or a single batch) — nothing assumes seven days; verified for a day
+- [ ] It replays `change_events` into a state just before `from` and just before `to`
+  and diffs them, so net changes resolve: a question added then removed in the week is
+  absent; a question moved and moved back is not a "move"; a question reworded twice
+  shows only the final wording
+- [ ] A move is detected by comparing the question's PARENT EDGE ID in the two states,
+  not its path — so moving a question with several levels beneath it is exactly one
+  move (not one per descendant); grouping two parents-with-children is two moves plus
+  one new question; ungrouping lists only the former direct children. The old goal's
+  name and "a goal since removed" come from the old parent's edge id, so a goal that
+  was itself moved later still shows its name. Path comparisons never mix a past
+  state's paths with live paths (newGoals and firstAnswers each use one state's paths)
+- [ ] `sinceRemoved` also counts an answer added with a new question and later removed
+  while the question stayed (the question still shows, without that answer); each
+  `edits.editedAnswers` entry carries its `linkId`
+- [ ] `baseline` and `copy` batches are the starting point, never changes: baseline
+  questions are not counted as added; a `copy` batch created within a week contributes
+  no additions; a week that starts before the baseline has no changes
+- [ ] Every output is joined to the live tables: a question whose edge is now deleted,
+  hidden, or legally held (itself or an ancestor), or an answer now gone or legally
+  held, never appears in ANY week (including past weeks); what was dropped is counted
+  as `sinceRemoved`. Legally-held events are still replayed but their text is never
+  emitted (searching the raw JSON finds none of it). No usernames, user ids or batch
+  ids anywhere in the response
+- [ ] Papers = distinct trimmed URLs new to the community, split into recent
+  (published within 60 days before `from`, or later), older, and undated (shown only
+  when present); `RECENT_DAYS = 60` is one constant
+- [ ] Highlights by rule, each traceable to the graph: **Most new work** descends
+  while one child goal holds ≥ 60% of the additions, then lists the stop node's child
+  goals (≥ 2 each), at most 3 with a "more" count (both the step-down and the limit
+  are tested); **Disagreements** = new answers tagged with a value "Dispute"
+  (case-insensitive, any group); **Open questions with a first answer** = questions
+  open at the start and answered at the end, deepest-per-path; **New goals** = added
+  questions with visible sub-questions at the end
+- [ ] Cached in memory keyed by community, period, highest event id, legal-marked
+  count, and the current minute (≤ 200 entries). Timing on MechInterp Import Test
+  (5,116 events): ~171 ms uncached, ~3 ms cached
+
+### 79a-2 — API (`GET /api/communities/:slug/changes`, optionalAuth)
+- [ ] Registered before `/:slug`; returns `{ community, week, weekEnd, isCurrentWeek,
+  previousWeek, nextWeek, lastChangedAt, historyStartedOn, digest }`
+- [ ] No `week` → the most recent week with changes; a community with no changes →
+  `week: null`; `previousWeek`/`nextWeek` are the nearest weeks with changes (UTC
+  Mondays) or null; weeks run Monday 00:00 UTC to the next Monday (an event at
+  23:59:59.999 Sunday falls in the earlier week; one at Monday 00:00:00 in the new one)
+- [ ] 400 `invalid_week` (not a date, not a Monday, or in the future); 404 unknown
+  slug; 404 `curated_only` for an open community; a valid week with no changes → 200
+  with empty lists; guests can read it
+- [ ] `lastChangedAt` is the newest non-baseline/copy batch; `GET /api/communities/:slug`
+  also returns `last_changed_at` for curated communities
+
+### 79a-3 — Page (`frontend/src/pages/CommunityChanges.jsx`)
+- [ ] Mounted in `AppShell.jsx` for `^/c/[^/]+/changes(/\d{4}-\d{2}-\d{2})?$`, full
+  width, no sidebar; does not collide with the `/c/:slug`, `/concept/:id` or `/link/:id`
+  deep links (`npm run build` passes; the deep-link regexes are single-segment)
+- [ ] Back link, "What changed" + dates ("so far" for the current week), Earlier/Later
+  week buttons (hidden when null), one-sentence counts, "At a glance" (omitted when all
+  highlights empty), "All changes" grouped by current parent goal (8-item and 40-group
+  "Show all" buttons), "Edits to the graph" (collapsed when > 10 rows), the
+  `sinceRemoved` and history-start notes; question links are
+  `/concept/:id?path=<root-to-parent ids>` (same tab), paper links open in a new tab
+  with `rel="noopener noreferrer"`; groups/items have stable `#goal-<edgeId>` /
+  `#q-<edgeId>` ids and the page scrolls to the URL hash on load; stale navigation
+  fetches are guarded by a request-generation ref. Only "At a glance" links scroll
+  within the page (expanding any "Show all N"/"Show all N goals" first, same for a
+  `#q-`/`#goal-` hash on load, and leaving Ctrl/Cmd/Shift/middle clicks to open a new
+  tab); links in "All changes" and "Edits to the graph" always open the question in
+  Orca. On the changes page AppShell's two `replaceState`/`buildGraphTabUrl` effects
+  do not run (the address keeps its path and `#hash` and gains no `?gtab`), and run
+  again when the user moves to a graph view. Font is `"EB Garamond", Georgia, serif`;
+  counts read "No new papers, N new questions." / "2 recent papers added" (not
+  "(2 recent)"); "under [parent goal]" in a group heading is regular weight
+- [ ] `Root.jsx` shows "Last updated <date> · What changed" under the title for curated
+  communities (hidden when `last_changed_at` is null); Georgia stack, inline styles,
+  underlined links, plain grey chips, `<button>` controls, no colored buttons/emoji/
+  italics
+
 **END OF TESTING CHECKLIST**

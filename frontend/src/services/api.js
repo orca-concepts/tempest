@@ -157,6 +157,11 @@ export const communitiesAPI = {
   getCommunityBySlug: (slug) =>
     api.get(`/communities/${slug}`),
 
+  // Phase 79a: the weekly "What changed" digest (guest). `week` is a Monday
+  // (YYYY-MM-DD); omit it for the most recent week with changes.
+  getCommunityChanges: (slug, week) =>
+    api.get(`/communities/${slug}/changes`, week ? { params: { week } } : undefined),
+
   // Phase 72a: mode ('open' | 'curated') chosen at creation.
   createCommunity: (name, description, mode) =>
     api.post('/communities', { name, description, mode }),

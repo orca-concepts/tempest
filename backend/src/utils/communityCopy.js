@@ -130,8 +130,9 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
     [name, slug, description || null, userId, srcId, (await client.query('SELECT name FROM communities WHERE id = $1', [srcId])).rows[0].name]
   );
   const newCid = commIns.rows[0].id;
+  // Phase 78b: the copier is the copy's only owner and its lead.
   await client.query(
-    `INSERT INTO community_owners (community_id, user_id, added_by) VALUES ($1, $2, $2)`,
+    `INSERT INTO community_owners (community_id, user_id, added_by, is_lead) VALUES ($1, $2, $2, true)`,
     [newCid, userId]
   );
 

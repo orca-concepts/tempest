@@ -62,7 +62,7 @@ async function mkUser(username) {
   return r.rows[0].id;
 }
 function tokenFor(userId) { return jwt.sign({ userId }, process.env.JWT_SECRET); }
-async function addOwner(cid, uid) { await pool.query('INSERT INTO community_owners (community_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [cid, uid]); }
+async function addOwner(cid, uid) { await pool.query('INSERT INTO community_owners (community_id, user_id, is_lead) VALUES ($1,$2, NOT EXISTS (SELECT 1 FROM community_owners WHERE community_id=$1 AND is_lead)) ON CONFLICT DO NOTHING', [cid, uid]); }
 
 async function mkConcept(cid, name) {
   const r = await pool.query('INSERT INTO concepts (name, community_id, created_by) VALUES ($1,$2,NULL) RETURNING id', [name, cid]);

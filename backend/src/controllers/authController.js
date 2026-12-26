@@ -153,6 +153,43 @@ const authController = {
         });
       }
 
+      // Phase 78b: if this user is the lead of any community that still has OTHER
+      // owners, hand the lead role to the earliest remaining owner (created_at, then
+      // user_id) in this same transaction. Capture the led communities BEFORE clearing
+      // the user's own lead flags (clearing first keeps the partial unique index from
+      // seeing two leads when the new lead is set; the user's owner rows CASCADE away
+      // on delete anyway). The sole-owner block above already prevents leaving a
+      // curated community leaderless.
+      const ledCommunities = (await client.query(
+        `SELECT co.community_id
+           FROM community_owners co
+          WHERE co.user_id = $1 AND co.is_lead = true
+            AND EXISTS (
+              SELECT 1 FROM community_owners o2
+               WHERE o2.community_id = co.community_id AND o2.user_id <> $1
+            )`,
+        [req.user.userId]
+      )).rows.map((r) => r.community_id);
+
+      await client.query(
+        'UPDATE community_owners SET is_lead = false WHERE user_id = $1',
+        [req.user.userId]
+      );
+
+      if (ledCommunities.length > 0) {
+        await client.query(
+          `UPDATE community_owners t SET is_lead = true
+             FROM (
+               SELECT DISTINCT ON (o.community_id) o.community_id, o.user_id
+                 FROM community_owners o
+                WHERE o.community_id = ANY($2::int[]) AND o.user_id <> $1
+                ORDER BY o.community_id, o.created_at ASC, o.user_id ASC
+             ) pick
+            WHERE t.community_id = pick.community_id AND t.user_id = pick.user_id`,
+          [req.user.userId, ledCommunities]
+        );
+      }
+
       // Delete the user row — CASCADE and SET NULL handle all child tables
       await client.query('DELETE FROM users WHERE id = $1', [req.user.userId]);
 

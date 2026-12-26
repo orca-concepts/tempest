@@ -60,7 +60,7 @@ async function mkUser(username) {
   return r.rows[0];
 }
 function tokenFor(userId) { return jwt.sign({ userId }, process.env.JWT_SECRET); }
-async function addOwner(cid, uid) { await pool.query('INSERT INTO community_owners (community_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [cid, uid]); }
+async function addOwner(cid, uid) { await pool.query('INSERT INTO community_owners (community_id, user_id, is_lead) VALUES ($1,$2, NOT EXISTS (SELECT 1 FROM community_owners WHERE community_id=$1 AND is_lead)) ON CONFLICT DO NOTHING', [cid, uid]); }
 async function rootEdgeOf(conceptId) {
   const r = await pool.query('SELECT id FROM edges WHERE parent_id IS NULL AND child_id=$1 AND graph_path=$2', [conceptId, '{}']);
   return r.rows[0]?.id;

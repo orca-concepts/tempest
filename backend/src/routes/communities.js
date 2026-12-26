@@ -14,6 +14,8 @@ router.get('/', optionalAuth, communitiesController.listCommunities);
 router.post('/:id/rename', authenticateToken, communitiesController.renameCommunity);
 router.post('/:id/owners/add', authenticateToken, communitiesController.addOwner);
 router.post('/:id/owners/remove', authenticateToken, communitiesController.removeOwner);
+// Phase 78b: hand the lead role to another owner (lead only).
+router.post('/:id/owners/transfer-lead', authenticateToken, communitiesController.transferLead);
 // Phase 77: contributor management (owners add/remove; a contributor may leave).
 router.post('/:id/contributors/add', authenticateToken, communitiesController.addContributor);
 router.post('/:id/contributors/remove', authenticateToken, communitiesController.removeContributor);

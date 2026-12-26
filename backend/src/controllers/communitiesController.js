@@ -85,7 +85,7 @@ const communitiesController = {
       if (userId && (await isOwner(community.id, userId))) {
         // LEFT JOIN users through the SET NULL added_by/user_id provenance.
         const owners = await pool.query(
-          `SELECT co.user_id, u.username, u.orcid_id
+          `SELECT co.user_id, co.is_lead, u.username, u.orcid_id
              FROM community_owners co
              LEFT JOIN users u ON u.id = co.user_id
             WHERE co.community_id = $1
@@ -96,6 +96,7 @@ const communitiesController = {
           userId: o.user_id,
           username: o.username,
           orcidId: o.orcid_id,
+          isLead: o.is_lead, // Phase 78b
         }));
         const contributors = await pool.query(
           `SELECT cc.user_id, u.username, u.orcid_id
@@ -170,10 +171,10 @@ const communitiesController = {
           [trimmedName, slug, description ? description.trim() : null, communityMode, req.user.userId]
         );
 
-        // The creator is the first owner (in both modes).
+        // The creator is the first owner and the lead (Phase 78b), in both modes.
         await client.query(
-          `INSERT INTO community_owners (community_id, user_id, added_by)
-           VALUES ($1, $2, $2) ON CONFLICT DO NOTHING`,
+          `INSERT INTO community_owners (community_id, user_id, added_by, is_lead)
+           VALUES ($1, $2, $2, true) ON CONFLICT DO NOTHING`,
           [insert.rows[0].id, req.user.userId]
         );
 
@@ -323,8 +324,12 @@ const communitiesController = {
     }
   },
 
-  // Phase 72a: remove an owner (owner-only). The last remaining owner cannot be
-  // removed. An owner may remove themselves if another owner remains.
+  // Remove an owner (owner-only). Phase 78b lead rules (both modes):
+  //   - the last-owner rule is checked FIRST (400 last_owner);
+  //   - only the lead may remove ANOTHER owner (non-lead → 403 lead_only);
+  //   - any non-lead owner may remove themselves;
+  //   - the lead cannot leave while other owners remain (409 lead_must_transfer) —
+  //     they must hand off the role first.
   removeOwner: async (req, res) => {
     const communityId = parseInt(req.params.id, 10);
     const { userId } = req.body;
@@ -351,25 +356,41 @@ const communitiesController = {
           return res.status(403).json({ error: 'Only owners can remove owners', code: 'owner_only' });
         }
 
-        // Lock this community's owner rows so two concurrent removals cannot
-        // both pass the last-owner check and leave the community ownerless.
+        // Lock this community's owner rows so two concurrent removals cannot both
+        // pass the last-owner check and leave the community ownerless.
         const lockedOwners = await client.query(
-          'SELECT user_id FROM community_owners WHERE community_id = $1 FOR UPDATE',
+          'SELECT user_id, is_lead FROM community_owners WHERE community_id = $1 FOR UPDATE',
           [communityId]
         );
+        // Last-owner rule FIRST (spec).
         if (lockedOwners.rows.length <= 1) {
           await client.query('ROLLBACK');
           return res.status(400).json({ error: 'A community must keep at least one owner', code: 'last_owner' });
         }
 
-        const del = await client.query(
-          'DELETE FROM community_owners WHERE community_id = $1 AND user_id = $2 RETURNING user_id',
-          [communityId, targetUserId]
-        );
-        if (del.rows.length === 0) {
+        // Target must actually be an owner.
+        if (!lockedOwners.rows.some((o) => o.user_id === targetUserId)) {
           await client.query('ROLLBACK');
           return res.status(404).json({ error: 'That user is not an owner' });
         }
+
+        const callerIsLead = lockedOwners.rows.some((o) => o.user_id === req.user.userId && o.is_lead);
+        const removingSelf = targetUserId === req.user.userId;
+        if (!removingSelf && !callerIsLead) {
+          // Only the lead may remove another owner.
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Only the lead owner can remove another owner', code: 'lead_only' });
+        }
+        if (removingSelf && callerIsLead) {
+          // The lead cannot leave while other owners remain (length > 1 here).
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'Choose a new lead before leaving.', code: 'lead_must_transfer' });
+        }
+
+        await client.query(
+          'DELETE FROM community_owners WHERE community_id = $1 AND user_id = $2',
+          [communityId, targetUserId]
+        );
 
         await client.query('COMMIT');
         res.json({ message: 'Owner removed', userId: targetUserId });
@@ -381,6 +402,79 @@ const communitiesController = {
       }
     } catch (error) {
       console.error('Error removing community owner:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 78b: hand the lead role to another owner (lead-only). One transaction with
+  // the community's owner rows locked so concurrent transfers serialize and the
+  // partial unique index never sees two leads. Body { userId } (the new lead).
+  //   400 invalid ids / already_lead · 403 owner_only (caller not an owner) /
+  //   lead_only (caller not the lead) · 404 community not found / target not an owner.
+  transferLead: async (req, res) => {
+    const communityId = parseInt(req.params.id, 10);
+    const { userId } = req.body;
+    try {
+      if (!communityId || isNaN(communityId)) {
+        return res.status(400).json({ error: 'Invalid community id' });
+      }
+      const targetUserId = parseInt(userId, 10);
+      if (!targetUserId || isNaN(targetUserId)) {
+        return res.status(400).json({ error: 'userId is required' });
+      }
+
+      const commCheck = await pool.query('SELECT id FROM communities WHERE id = $1', [communityId]);
+      if (commCheck.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const owners = await client.query(
+          'SELECT user_id, is_lead FROM community_owners WHERE community_id = $1 FOR UPDATE',
+          [communityId]
+        );
+        const caller = owners.rows.find((o) => o.user_id === req.user.userId);
+        if (!caller) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Only owners can transfer the lead role', code: 'owner_only' });
+        }
+        if (!caller.is_lead) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Only the lead owner can transfer the lead role', code: 'lead_only' });
+        }
+        const target = owners.rows.find((o) => o.user_id === targetUserId);
+        if (!target) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'That user is not an owner', code: 'not_owner' });
+        }
+        if (target.is_lead) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'That owner is already the lead', code: 'already_lead' });
+        }
+
+        // Clear the old lead FIRST, then set the new one, so the partial unique index
+        // never sees two leads in this transaction.
+        await client.query(
+          'UPDATE community_owners SET is_lead = false WHERE community_id = $1 AND user_id = $2',
+          [communityId, req.user.userId]
+        );
+        await client.query(
+          'UPDATE community_owners SET is_lead = true WHERE community_id = $1 AND user_id = $2',
+          [communityId, targetUserId]
+        );
+
+        await client.query('COMMIT');
+        res.json({ message: 'Lead transferred', userId: targetUserId });
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    } catch (error) {
+      console.error('Error transferring lead:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

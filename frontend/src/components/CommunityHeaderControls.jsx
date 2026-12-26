@@ -161,6 +161,8 @@ const CommunityHeaderControls = ({
     setContributorError('');
     setNewOwner('');
     setNewContributor('');
+    setTransferConfirm(null);
+    setLeaveOwnerConfirm(false);
     loadPeople();
   };
 
@@ -191,6 +193,43 @@ const CommunityHeaderControls = ({
       if (onCommunitiesChanged) onCommunitiesChanged();
     } catch (err) {
       setOwnerError(err.response?.data?.error || 'Could not remove owner');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Phase 78b: lead handoff and owner self-leave (inside the People overlay).
+  const [transferConfirm, setTransferConfirm] = useState(null); // userId awaiting "Make lead?" confirm
+  const [leaveOwnerConfirm, setLeaveOwnerConfirm] = useState(false);
+
+  const handleMakeLead = async (userId) => {
+    if (busy) return;
+    setBusy(true);
+    setOwnerError('');
+    try {
+      await communitiesAPI.transferLead(communityId, userId);
+      setTransferConfirm(null);
+      await loadPeople();
+      if (onCommunitiesChanged) onCommunitiesChanged();
+    } catch (err) {
+      setOwnerError(err.response?.data?.error || 'Could not transfer the lead role');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLeaveOwner = async () => {
+    if (busy || currentUserId == null) return;
+    setBusy(true);
+    setOwnerError('');
+    try {
+      await communitiesAPI.removeOwner(communityId, currentUserId);
+      setLeaveOwnerConfirm(false);
+      setOwnersOpen(false);
+      if (onPeopleChanged) onPeopleChanged();
+      else if (onCommunitiesChanged) onCommunitiesChanged();
+    } catch (err) {
+      setOwnerError(err.response?.data?.error || 'Could not leave');
     } finally {
       setBusy(false);
     }
@@ -243,7 +282,8 @@ const CommunityHeaderControls = ({
     }
   };
 
-  const isLastOwner = owners.length <= 1;
+  // Phase 78b: am I the lead of this community? (drives the owner-row controls)
+  const iAmLead = owners.some((o) => o.userId === currentUserId && o.isLead);
 
   return (
     <div style={styles.row}>
@@ -369,22 +409,51 @@ const CommunityHeaderControls = ({
               <div style={styles.muted}>Loading…</div>
             ) : (
               <div style={styles.ownerList}>
-                {owners.map((o) => (
-                  <div key={o.userId} style={styles.ownerItem}>
-                    <span style={styles.ownerName}>
-                      {o.username || '[deleted user]'}
-                      {o.orcidId && <OrcidBadge orcidId={o.orcidId} />}
-                    </span>
-                    <button
-                      style={{ ...styles.removeBtn, ...(isLastOwner ? styles.removeBtnDisabled : {}) }}
-                      onClick={() => handleRemoveOwner(o.userId)}
-                      disabled={isLastOwner || busy}
-                      title={isLastOwner ? 'A community must keep at least one owner' : 'Remove this owner'}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
+                {owners.map((o) => {
+                  const isMe = o.userId === currentUserId;
+                  return (
+                    <div key={o.userId} style={styles.ownerItem}>
+                      <span style={styles.ownerName}>
+                        {o.username || '[deleted user]'}
+                        {o.orcidId && <OrcidBadge orcidId={o.orcidId} />}
+                        {o.isLead && <span style={styles.leadTag}>Lead</span>}
+                      </span>
+                      <span style={styles.ownerControls}>
+                        {/* Lead: Make lead + Remove on OTHER owners. */}
+                        {iAmLead && !isMe && (
+                          transferConfirm === o.userId ? (
+                            <>
+                              <span style={styles.muted}>Make lead?</span>
+                              <button style={styles.removeBtn} onClick={() => handleMakeLead(o.userId)} disabled={busy} title="Make this owner the lead">Yes</button>
+                              <button style={styles.removeBtn} onClick={() => setTransferConfirm(null)} disabled={busy}>Cancel</button>
+                            </>
+                          ) : (
+                            <>
+                              <button style={styles.removeBtn} onClick={() => setTransferConfirm(o.userId)} disabled={busy} title="Make this owner the lead">Make lead</button>
+                              <button style={styles.removeBtn} onClick={() => handleRemoveOwner(o.userId)} disabled={busy} title="Remove this owner">Remove</button>
+                            </>
+                          )
+                        )}
+                        {/* Lead's own row, while other owners exist. */}
+                        {iAmLead && isMe && owners.length > 1 && (
+                          <span style={styles.muted}>Choose a new lead before leaving.</span>
+                        )}
+                        {/* A non-lead owner may leave (own row only). */}
+                        {!iAmLead && isMe && (
+                          leaveOwnerConfirm ? (
+                            <>
+                              <span style={styles.muted}>Leave as an owner?</span>
+                              <button style={styles.removeBtn} onClick={handleLeaveOwner} disabled={busy} title="Leave this community">Yes, leave</button>
+                              <button style={styles.removeBtn} onClick={() => setLeaveOwnerConfirm(false)} disabled={busy}>Cancel</button>
+                            </>
+                          ) : (
+                            <button style={styles.removeBtn} onClick={() => setLeaveOwnerConfirm(true)} disabled={busy} title="Leave this community">Leave</button>
+                          )
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
             <div style={styles.addRow}>
@@ -504,6 +573,8 @@ const styles = {
     padding: '6px 10px', border: '1px solid #e0dcd2', borderRadius: '4px', backgroundColor: '#fffdf9',
   },
   ownerName: { fontSize: '15px', color: '#333', display: 'flex', alignItems: 'center', gap: '6px' },
+  leadTag: { fontSize: '12px', color: '#888', fontFamily: FONT },
+  ownerControls: { display: 'flex', alignItems: 'center', gap: '6px' },
   removeBtn: {
     padding: '3px 10px', fontSize: '13px', fontFamily: FONT,
     backgroundColor: 'transparent', color: '#555', border: '1px solid #ccc',

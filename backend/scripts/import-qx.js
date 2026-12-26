@@ -245,8 +245,8 @@ async function main() {
     const communityId = commInsert.rows[0].id;
 
     await client.query(
-      `INSERT INTO community_owners (community_id, user_id, added_by)
-       VALUES ($1, $2, $2) ON CONFLICT DO NOTHING`,
+      `INSERT INTO community_owners (community_id, user_id, added_by, is_lead)
+       VALUES ($1, $2, $2, true) ON CONFLICT DO NOTHING`,
       [communityId, ownerId]
     );
 

@@ -178,6 +178,10 @@ export const communitiesAPI = {
   removeOwner: (communityId, userId) =>
     api.post(`/communities/${communityId}/owners/remove`, { userId }),
 
+  // Phase 78b: hand the lead role to another owner (lead only).
+  transferLead: (communityId, userId) =>
+    api.post(`/communities/${communityId}/owners/transfer-lead`, { userId }),
+
   // Phase 77: contributor management (owners add/remove; a contributor may leave).
   addContributor: (communityId, username) =>
     api.post(`/communities/${communityId}/contributors/add`, { username }),

@@ -171,11 +171,50 @@ const createTables = async () => {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_community_owners_user ON community_owners (user_id);
     `);
-    // Backfill: every community's creator becomes an owner (skip NULL created_by).
+    // Backfill the creator as owner ONLY for communities that have NO owner rows at
+    // all (seeds ownership for pre-Phase-72a data). This runs on every deploy, so it
+    // must not re-add a creator who later left or was removed from a community that
+    // still has other owners — hence the NOT EXISTS guard, not a blanket insert.
     await client.query(`
       INSERT INTO community_owners (community_id, user_id)
-        SELECT id, created_by FROM communities WHERE created_by IS NOT NULL
+        SELECT c.id, c.created_by
+          FROM communities c
+         WHERE c.created_by IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM community_owners co WHERE co.community_id = c.id)
         ON CONFLICT DO NOTHING;
+    `);
+
+    // Phase 78b: lead owner. Exactly one lead per community; only the lead may
+    // remove another owner or must hand off before leaving. The partial unique index
+    // is the hard guarantee that a community never has two leads.
+    await client.query(`
+      ALTER TABLE community_owners ADD COLUMN IF NOT EXISTS is_lead BOOLEAN NOT NULL DEFAULT false;
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_community_owners_lead
+        ON community_owners (community_id) WHERE is_lead;
+    `);
+    // Backfill a lead for each community that has owners and none yet: the creator if
+    // still an owner, otherwise the earliest owner by created_at, then user_id.
+    // Idempotent — a community that already has a lead is excluded by `needs`, so a
+    // second migration changes nothing.
+    await client.query(`
+      WITH needs AS (
+        SELECT community_id FROM community_owners
+         GROUP BY community_id HAVING bool_or(is_lead) = false
+      ),
+      pick AS (
+        SELECT DISTINCT ON (co.community_id) co.community_id, co.user_id
+          FROM community_owners co
+          JOIN needs n ON n.community_id = co.community_id
+          JOIN communities comm ON comm.id = co.community_id
+         ORDER BY co.community_id,
+                  COALESCE(co.user_id = comm.created_by, false) DESC,
+                  co.created_at ASC, co.user_id ASC
+      )
+      UPDATE community_owners o SET is_lead = true
+        FROM pick
+       WHERE o.community_id = pick.community_id AND o.user_id = pick.user_id;
     `);
 
     // ============================================================

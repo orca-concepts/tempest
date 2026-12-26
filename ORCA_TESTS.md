@@ -1176,4 +1176,65 @@ the changes; `npm run build` passes.
   answers, **tags and raised-by** — verified for a built community (with a delete +
   restore of a question with two tagged answers) and for a `copy` baseline
 
+## Phase 78b — Lead owner
+
+Scripted API coverage lives in `backend/phase78b-test.js` (47 checks, all passing),
+run against a backend on PORT 5080 and the shared dev database. It builds throwaway
+curated + open communities and users, exercises every lead rule and error code in
+both modes, owner / lead / non-lead owner / reader / guest permissions, two
+simultaneous transfers, the delete-account lead handoff, the sole-owner block, and
+the creator-backfill behaviour across a real `migrate` (it shells out to
+`node src/config/migrate.js` mid-test), then cleans up. Re-run:
+`PORT=5080 node src/server.js`, then `node phase78b-test.js`.
+The Phase 73 (49), 74c (39), 75a (8), 75b (22), 75c (30), 77 (46) and 78a (57) suites
+still pass (their owner-insert test helpers now make the first owner the lead);
+`npm run build` passes. No browser driver is available locally, so the People-overlay
+UI (Lead label, Make lead, owner Leave, the lead's "Choose a new lead before leaving."
+note) was verified by reading the component, not by driving a browser.
+
+### 78b-1 — Schema and backfill
+- [ ] `npm run migrate` runs twice cleanly; `\d community_owners` shows
+  `is_lead BOOLEAN NOT NULL DEFAULT false` and the partial unique index
+  `idx_community_owners_lead ON (community_id) WHERE is_lead`
+- [ ] Every community that has owners has exactly one lead after migrate (verified: 5
+  communities, 0 with ≠1 lead); the second migrate leaves the lead assignment
+  byte-for-byte identical (idempotent). Backfill picks `communities.created_by` if
+  still an owner, else the earliest owner by `created_at`, then `user_id`
+- [ ] The creator-owner backfill only seeds a community that has NO owner rows (guarded
+  by `NOT EXISTS`). Since production runs migrate on every deploy, it must never
+  re-add a creator who transferred the lead and left, or who was removed by the new
+  lead; a community with a `created_by` and no owners gets the creator as owner + lead.
+  `backend/scripts/import-qx.js` inserts its owner row with `is_lead = true`
+
+### 78b-2 — Rules and API (both modes)
+- [ ] Creating a community (`POST /communities`) makes the creator the lead;
+  `communityCopy.performCopy` makes the copier the lead
+- [ ] `POST /:id/owners/remove`: last-owner rule checked FIRST (400 `last_owner`,
+  even when the last owner is the lead removing themselves); a non-lead owner removing
+  **another** owner → 403 `lead_only`; a non-lead owner removing **themselves** → 200;
+  the lead removing themselves while others remain → 409 `lead_must_transfer`; the lead
+  removing another owner → 200; non-owner → 403 `owner_only`; guest → 401; target not
+  an owner → 404; missing `userId` → 400
+- [ ] `POST /:id/owners/transfer-lead` (lead only): success moves `is_lead` to the
+  target; non-lead owner → 403 `lead_only`; non-owner → 403 `owner_only`; guest → 401;
+  target not an owner → 404 `not_owner`; target already the lead → 400 `already_lead`;
+  missing `userId` → 400; missing community → 404
+- [ ] Two simultaneous transfers (both from the lead, to different owners) leave
+  exactly one lead — the owner-row `FOR UPDATE` lock plus the partial unique index
+  guarantee it; exactly one of the two requests succeeds
+- [ ] `GET /:slug` adds `isLead` to each owner in the roster (owner view only; the
+  roster is not widened to readers or guests)
+
+### 78b-3 — Account deletion and UI
+- [ ] Deleting a lead's account (`POST /auth/delete-account`) while other owners remain
+  passes the lead role to the earliest remaining owner in the same transaction; the
+  sole-owner block for curated communities is unchanged (sole owner → 400, account
+  kept)
+- [ ] `CommunityHeaderControls` People overlay: "Lead" in plain grey after the lead's
+  username; the lead sees **Make lead** (inline confirm) and **Remove** on other
+  owners; a non-lead owner sees **Leave** (inline confirm) on their own row only; the
+  lead's own row (while other owners exist) shows "Choose a new lead before leaving.";
+  all controls are `<button>`s, no `window.confirm`/`alert`, inline styles with
+  explicit `fontFamily`, no colored buttons / emoji / italics
+
 **END OF TESTING CHECKLIST**

@@ -6,6 +6,7 @@ const { orcidForDisplay } = require('../utils/orcidValidator');
 const communityAccess = require('../utils/communityAccess');
 const { loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
+const { namesForIds } = require('../utils/legalVisibility');
 
 // Phase 72b: validate an answer's publication date. Accepts a strict YYYY-MM-DD
 // calendar date and rejects dates more than one year in the future. Returns
@@ -450,24 +451,18 @@ const votesController = {
         conceptIds.add(row.child_id);
       });
 
-      // Fetch all concept names in one query
-      let conceptNames = {};
-      if (conceptIds.size > 0) {
-        const namesResult = await pool.query(
-          'SELECT id, name FROM concepts WHERE id = ANY($1::integer[])',
-          [Array.from(conceptIds)]
-        );
-        namesResult.rows.forEach(row => {
-          conceptNames[row.id] = row.name;
-        });
-      }
+      // Fetch all concept names via the shared helper, so a legally-removed question
+      // in a path (or a saved edge that was since removed) reads "Removed question".
+      const conceptNames = {};
+      const nameMap = await namesForIds([...conceptIds]);
+      for (const [id, nm] of nameMap) conceptNames[id] = nm;
 
       // Build the edges array with all info the frontend needs
       const edges = result.rows.map(row => ({
         edgeId: row.edge_id,
         parentId: row.parent_id,
         childId: row.child_id,
-        childName: row.child_name,
+        childName: conceptNames[row.child_id] !== undefined ? conceptNames[row.child_id] : row.child_name,
         graphPath: row.graph_path || [],
         attributeId: row.attribute_id,
         attributeName: row.attribute_name,
@@ -1965,19 +1960,23 @@ const votesController = {
         [trimmedUrl]
       );
 
-      // Resolve graph_path concept names for path display
-      const allPathIds = new Set();
+      // Resolve concept names for path display AND for each row's concept/parent name.
+      // Security sweep (item 4): a path or parent name can be a legally-removed
+      // question (an edge can be visible under a hidden ancestor), so resolve every
+      // name through the shared helper ("Removed question").
+      const allIds = new Set();
       result.rows.forEach(r => {
-        if (r.graph_path) r.graph_path.forEach(id => allPathIds.add(id));
+        if (r.graph_path) r.graph_path.forEach(id => allIds.add(id));
+        if (r.concept_id) allIds.add(r.concept_id);
+        if (r.parent_concept_id) allIds.add(r.parent_concept_id);
       });
-      let pathNames = {};
-      if (allPathIds.size > 0) {
-        const namesRes = await pool.query(
-          'SELECT id, name FROM concepts WHERE id = ANY($1::integer[])',
-          [Array.from(allPathIds)]
-        );
-        namesRes.rows.forEach(r => { pathNames[r.id] = r.name; });
-      }
+      const nameMap = await namesForIds([...allIds]);
+      const pathNames = {};
+      for (const [id, nm] of nameMap) pathNames[id] = nm;
+      result.rows.forEach(r => {
+        if (nameMap.has(r.concept_id)) r.concept_name = nameMap.get(r.concept_id);
+        if (r.parent_concept_id != null && nameMap.has(r.parent_concept_id)) r.parent_concept_name = nameMap.get(r.parent_concept_id);
+      });
 
       res.json({ links: result.rows, pathNames });
     } catch (error) {
@@ -2024,14 +2023,21 @@ const votesController = {
         [userId]
       );
 
-      // Resolve graph_path names
-      const allPathIds = new Set();
-      result.rows.forEach(r => { if (r.graph_path) r.graph_path.forEach(id => allPathIds.add(id)); });
-      let pathNames = {};
-      if (allPathIds.size > 0) {
-        const namesRes = await pool.query('SELECT id, name FROM concepts WHERE id = ANY($1::integer[])', [Array.from(allPathIds)]);
-        namesRes.rows.forEach(r => { pathNames[r.id] = r.name; });
-      }
+      // Resolve names via the shared helper (item 4): paths and the parent name can be
+      // a legally-removed question, so they read "Removed question".
+      const allIds = new Set();
+      result.rows.forEach(r => {
+        if (r.graph_path) r.graph_path.forEach(id => allIds.add(id));
+        if (r.concept_id) allIds.add(r.concept_id);
+        if (r.parent_concept_id) allIds.add(r.parent_concept_id);
+      });
+      const nameMap = await namesForIds([...allIds]);
+      const pathNames = {};
+      for (const [id, nm] of nameMap) pathNames[id] = nm;
+      result.rows.forEach(r => {
+        if (nameMap.has(r.concept_id)) r.concept_name = nameMap.get(r.concept_id);
+        if (r.parent_concept_id != null && nameMap.has(r.parent_concept_id)) r.parent_concept_name = nameMap.get(r.parent_concept_id);
+      });
 
       res.json({ links: result.rows, pathNames });
     } catch (error) {
@@ -2356,20 +2362,25 @@ const votesController = {
           }));
       }
 
-      // 5. Concept names for path display
+      // 5. Concept names for path display. Security sweep (item 4): resolve every name
+      // through the shared helper so a legally-removed question anywhere in a saved
+      // tree, a link's edge, or a path reads "Removed question". Also override the
+      // per-edge childName and per-link edgeConceptName that came straight from SQL.
       const conceptIds = new Set();
       for (const e of [...savedEdges, ...contextEdges, ...ancestorEdges]) {
         (e.graphPath || []).forEach(id => conceptIds.add(id));
         if (e.parentId) conceptIds.add(e.parentId);
         conceptIds.add(e.childId);
       }
-      let conceptNames = {};
-      if (conceptIds.size > 0) {
-        const namesResult = await pool.query(
-          'SELECT id, name FROM concepts WHERE id = ANY($1::integer[])',
-          [Array.from(conceptIds)]
-        );
-        namesResult.rows.forEach(row => { conceptNames[row.id] = row.name; });
+      for (const lv of linkVotes) { if (lv.edgeConceptId) conceptIds.add(lv.edgeConceptId); (lv.edgePath || []).forEach(id => conceptIds.add(id)); }
+      const conceptNames = {};
+      const nameMap = await namesForIds([...conceptIds]);
+      for (const [id, nm] of nameMap) conceptNames[id] = nm;
+      for (const e of [...savedEdges, ...contextEdges, ...ancestorEdges]) {
+        if (nameMap.has(e.childId)) e.childName = nameMap.get(e.childId);
+      }
+      for (const lv of linkVotes) {
+        if (nameMap.has(lv.edgeConceptId)) lv.edgeConceptName = nameMap.get(lv.edgeConceptId);
       }
 
       res.json({ savedEdges, linkVotes, contextEdges, ancestorEdges, conceptNames });

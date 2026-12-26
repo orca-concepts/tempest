@@ -4,7 +4,7 @@ const { orcidForDisplay } = require('../utils/orcidValidator');
 const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
 const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
-const { findLegallySuppressedConceptIds, isConceptLegallySuppressed } = require('../utils/legalVisibility');
+const { findLegallySuppressedConceptIds, isConceptLegallySuppressed, namesForIds } = require('../utils/legalVisibility');
 
 // Phase 74b: attach tagValueIds (edges) and per-answer tagValueIds (links) to a
 // set of curated card rows that already carry answers[]. One edge query + one
@@ -554,7 +554,7 @@ const conceptsController = {
       const childIds = childrenResult.rows.map((r) => r.id);
       if (childIds.length > 0) {
         const nestedResult = await pool.query(
-          `SELECT e.child_id, e.id AS edge_id, e.graph_path, pc.name AS parent_name
+          `SELECT e.child_id, e.id AS edge_id, e.graph_path, e.parent_id
            FROM edges e
            JOIN concepts pc ON pc.id = e.parent_id
            WHERE e.graph_path[1:$1] = $2::int[]
@@ -563,13 +563,16 @@ const conceptsController = {
              AND e.child_id = ANY($3::int[])`,
           [graphPath.length, graphPath, childIds]
         );
+        // Security sweep (item 4): the sibling parent name can be a legally-removed
+        // question, so resolve it through the shared name helper ("Removed question").
+        const nestedParentNames = await namesForIds(nestedResult.rows.map((r) => r.parent_id));
         const nestedByChild = new Map();
         for (const row of nestedResult.rows) {
           if (!nestedByChild.has(row.child_id)) nestedByChild.set(row.child_id, []);
           nestedByChild.get(row.child_id).push({
             edgeId: row.edge_id,
             graphPath: row.graph_path,
-            parentName: row.parent_name,
+            parentName: nestedParentNames.get(row.parent_id) || null,
           });
         }
         for (const child of childrenResult.rows) {
@@ -1154,19 +1157,17 @@ const conceptsController = {
         `;
         const placementResult = await pool.query(placementQuery, [cid, conceptIds]);
 
-        // Resolve every ancestor concept id named in any placement path in one query.
+        // Resolve every ancestor concept id named in any placement path. Security
+        // sweep (item 4): a path name can be a legally-removed question, so use the
+        // shared helper ("Removed question"). (Placements only descend through visible
+        // edges, so this is belt-and-suspenders, but applied for one consistent rule.)
         const nameIds = new Set();
         for (const prow of placementResult.rows) {
           for (const pid of prow.graph_path) nameIds.add(pid);
         }
-        let nameMap = {};
-        if (nameIds.size > 0) {
-          const nameResult = await pool.query(
-            'SELECT id, name FROM concepts WHERE id = ANY($1::integer[])',
-            [Array.from(nameIds)]
-          );
-          for (const nr of nameResult.rows) nameMap[nr.id] = nr.name;
-        }
+        const nameMapM = await namesForIds([...nameIds]);
+        const nameMap = {};
+        for (const [id, nm] of nameMapM) nameMap[id] = nm;
 
         for (const prow of placementResult.rows) {
           if (!placementsByConcept[prow.child_id]) placementsByConcept[prow.child_id] = [];
@@ -1414,25 +1415,15 @@ const conceptsController = {
         return res.json({ concepts: [] });
       }
 
-      const result = await pool.query(
-        'SELECT id, name FROM concepts WHERE id = ANY($1)',
-        [idArray]
-      );
-
-      const conceptMap = {};
-      result.rows.forEach(row => {
-        conceptMap[row.id] = row.name;
-      });
-
       // Security sweep: never return the real text of a legally-removed question.
-      // Substitute "Removed question" for a concept that is itself held, or whose
-      // placements are all held with none left visible. Owner-soft-deleted questions
-      // keep their name (breadcrumbs and restore screens depend on it).
-      const suppressed = await findLegallySuppressedConceptIds(idArray);
+      // The shared helper substitutes "Removed question" for a concept that is itself
+      // held, or whose placements are all held with none left visible. Owner-soft-
+      // deleted questions keep their name (breadcrumbs and restore screens need it).
+      const nameMap = await namesForIds(idArray);
 
       const orderedConcepts = idArray.map(id => ({
         id,
-        name: suppressed.has(id) ? 'Removed question' : (conceptMap[id] || `Concept ${id}`)
+        name: nameMap.has(id) ? nameMap.get(id) : `Concept ${id}`
       }));
 
       res.json({ concepts: orderedConcepts });

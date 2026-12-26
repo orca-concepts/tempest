@@ -158,6 +158,11 @@ const moderationController = {
           AND e.graph_path = $1
           AND e.is_hidden = true
           AND e.deleted_at IS NULL
+          -- Security sweep: this is the community-moderation list, not a legal-removal
+          -- surface. A legally-held edge or concept must never appear here (its name
+          -- would leak) and must not be votable/unhidable from it.
+          AND e.legal_hold = false
+          AND c.legal_hold = false
         ORDER BY flag_count DESC, e.created_at DESC`,
         params
       );
@@ -199,10 +204,15 @@ const moderationController = {
 
       // Verify edge exists and is hidden
       const edgeCheck = await pool.query(
-        'SELECT id, is_hidden, deleted_at FROM edges WHERE id = $1',
+        'SELECT id, is_hidden, legal_hold, deleted_at FROM edges WHERE id = $1',
         [edgeId]
       );
       if (edgeCheck.rows.length === 0 || edgeCheck.rows[0].deleted_at) {
+        return res.status(404).json({ error: 'Edge not found' });
+      }
+      // Security sweep: a legally-removed edge is not a community-moderation target;
+      // it cannot be voted on here (item 2 ensures a concept hold also holds its edges).
+      if (edgeCheck.rows[0].legal_hold) {
         return res.status(404).json({ error: 'Edge not found' });
       }
 
@@ -306,10 +316,14 @@ const moderationController = {
 
       // Verify edge exists and is hidden
       const edgeCheck = await pool.query(
-        'SELECT id, is_hidden, deleted_at FROM edges WHERE id = $1',
+        'SELECT id, is_hidden, legal_hold, deleted_at FROM edges WHERE id = $1',
         [edgeId]
       );
       if (edgeCheck.rows.length === 0 || edgeCheck.rows[0].deleted_at) {
+        return res.status(404).json({ error: 'Edge not found' });
+      }
+      // Security sweep: no moderation activity on a legally-removed edge.
+      if (edgeCheck.rows[0].legal_hold) {
         return res.status(404).json({ error: 'Edge not found' });
       }
       if (!edgeCheck.rows[0].is_hidden) {
@@ -356,6 +370,12 @@ const moderationController = {
     try {
       if (!edgeId) {
         return res.status(400).json({ error: 'Edge ID is required' });
+      }
+
+      // Security sweep: moderation discussion on a legally-removed edge is not readable.
+      const edgeCheck = await pool.query('SELECT legal_hold FROM edges WHERE id = $1', [edgeId]);
+      if (edgeCheck.rows.length === 0 || edgeCheck.rows[0].legal_hold) {
+        return res.status(404).json({ error: 'Edge not found' });
       }
 
       const result = await pool.query(

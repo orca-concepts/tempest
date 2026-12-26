@@ -1,5 +1,6 @@
 const pool = require('../config/database');
 const { orcidForDisplay } = require('../utils/orcidValidator');
+const { namesForIds } = require('../utils/legalVisibility');
 
 // List all combos
 const listCombos = async (req, res) => {
@@ -108,6 +109,16 @@ const getCombo = async (req, res) => {
        ORDER BY ce.added_at DESC`,
       [comboId]
     );
+
+    // Security sweep (item 4): a member edge's concept or its parent can be a
+    // legally-removed question; resolve both names through the shared helper.
+    const comboNameIds = new Set();
+    for (const r of edgesResult.rows) { if (r.concept_id) comboNameIds.add(r.concept_id); if (r.parent_id) comboNameIds.add(r.parent_id); }
+    const comboNames = await namesForIds([...comboNameIds]);
+    for (const r of edgesResult.rows) {
+      if (comboNames.has(r.concept_id)) r.concept_name = comboNames.get(r.concept_id);
+      if (r.parent_id != null && comboNames.has(r.parent_id)) r.parent_name = comboNames.get(r.parent_id);
+    }
 
     res.json({
       combo,
@@ -613,6 +624,19 @@ const getComboLinks = async (req, res) => {
       LIMIT 500`,
       [comboId]
     );
+
+    // Security sweep (item 4): resolve the link's concept and parent names + path.
+    const linkNameIds = new Set();
+    for (const r of result.rows) {
+      if (r.concept_id) linkNameIds.add(r.concept_id);
+      if (r.parent_concept_id) linkNameIds.add(r.parent_concept_id);
+      if (r.graph_path) r.graph_path.forEach((id) => linkNameIds.add(id));
+    }
+    const linkNames = await namesForIds([...linkNameIds]);
+    for (const r of result.rows) {
+      if (linkNames.has(r.concept_id)) r.concept_name = linkNames.get(r.concept_id);
+      if (r.parent_concept_id != null && linkNames.has(r.parent_concept_id)) r.parent_concept_name = linkNames.get(r.parent_concept_id);
+    }
 
     res.json({ links: result.rows });
   } catch (error) {

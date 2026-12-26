@@ -331,6 +331,46 @@ function shapeItems(itemRows, { repliesByItem, nodesByItem, userId, canModerate,
   return items;
 }
 
+// Security sweep (item 5): a feedback snapshot keeps a copy of the question text and,
+// for edit_answer, the answer's title/url/comment. When the question is legally
+// removed (its edge or concept held) the snapshot's questionText becomes "Removed
+// question" and its answer fields "Removed"; when the referenced link is legally
+// removed, its answer fields become "Removed" too. This mutates ONLY the in-memory
+// response — the stored snapshot is never changed, so a restore brings the text back.
+// Each row must carry `edge_id` (set by the caller when the query doesn't select it)
+// and `target_link_id`.
+async function redactRemovedSnapshots(rows) {
+  if (!rows || rows.length === 0) return;
+  const edgeIds = [...new Set(rows.map((r) => r.edge_id).filter((x) => x != null))];
+  const linkIds = [...new Set(rows.map((r) => r.target_link_id).filter((x) => x != null))];
+  const removedEdge = new Set();
+  if (edgeIds.length) {
+    const er = await pool.query(
+      `SELECT e.id FROM edges e JOIN concepts c ON c.id = e.child_id
+        WHERE e.id = ANY($1::int[]) AND (e.legal_hold = true OR c.legal_hold = true)`,
+      [edgeIds]
+    );
+    for (const r of er.rows) removedEdge.add(r.id);
+  }
+  const removedLink = new Set();
+  if (linkIds.length) {
+    const lr = await pool.query('SELECT id FROM concept_links WHERE id = ANY($1::int[]) AND legal_hold = true', [linkIds]);
+    for (const r of lr.rows) removedLink.add(r.id);
+  }
+  for (const row of rows) {
+    const snap = row.snapshot;
+    if (!snap || typeof snap !== 'object') continue;
+    const qRemoved = row.edge_id != null && removedEdge.has(row.edge_id);
+    const lRemoved = row.target_link_id != null && removedLink.has(row.target_link_id);
+    if (qRemoved && 'questionText' in snap) snap.questionText = 'Removed question';
+    if ((qRemoved || lRemoved) && snap.answer && typeof snap.answer === 'object') {
+      if ('title' in snap.answer) snap.answer.title = 'Removed';
+      if ('url' in snap.answer) snap.answer.url = 'Removed';
+      if ('comment' in snap.answer) snap.answer.comment = 'Removed';
+    }
+  }
+}
+
 const feedbackController = {
   // GET /api/feedback/edge/:edgeId — live feedback for one card (guest-readable).
   getFeedbackForEdge: async (req, res) => {
@@ -369,6 +409,11 @@ const feedbackController = {
 
       const itemIds = itemsResult.rows.map((r) => r.id);
       const repliesByItem = await loadRepliesByItem(itemIds);
+      // Redact snapshots of any item whose referenced answer was legally removed (the
+      // card's own question is already not held — we 404 above — but a snapshotted
+      // answer may since have been taken down). edge_id is implied by the query.
+      for (const row of itemsResult.rows) row.edge_id = eid;
+      await redactRemovedSnapshots(itemsResult.rows);
       const items = shapeItems(itemsResult.rows, { repliesByItem, userId, canModerate, archived });
 
       res.json({
@@ -587,6 +632,9 @@ const feedbackController = {
       const itemIds = itemsResult.rows.map((r) => r.id);
       const repliesByItem = await loadRepliesByItem(itemIds);
       const nodesByItem = await loadSuggestedNodesByItem(itemIds);
+      // Redact snapshots for a legally-removed parent question / referenced answer.
+      for (const row of itemsResult.rows) row.edge_id = hasParent ? parentEdgeId : null;
+      await redactRemovedSnapshots(itemsResult.rows);
       const items = shapeItems(itemsResult.rows, { repliesByItem, nodesByItem, userId, canModerate, archived });
 
       res.json({
@@ -619,7 +667,7 @@ const feedbackController = {
 
       const statusFilter = req.query.status;
       const result = await pool.query(
-        `SELECT fi.id, fi.kind, fi.edge_id, fi.snapshot, fi.comment, fi.status, fi.is_hidden,
+        `SELECT fi.id, fi.kind, fi.edge_id, fi.target_link_id, fi.snapshot, fi.comment, fi.status, fi.is_hidden,
                 fi.author_id, fi.created_at, fi.updated_at,
                 u.username AS author_username, u.orcid_id AS author_orcid_id,
                 e.graph_path, e.child_id, e.deleted_at,
@@ -631,6 +679,10 @@ const feedbackController = {
           ORDER BY fi.created_at DESC`,
         [cid]
       );
+
+      // Security sweep (item 5): the inbox lists every item, including those on a
+      // legally-removed question — redact their snapshot text (not the stored row).
+      await redactRemovedSnapshots(result.rows);
 
       const counts = { open: 0, incorporated: 0, declined: 0, archived: 0, total: 0 };
       const all = result.rows.map((row) => {

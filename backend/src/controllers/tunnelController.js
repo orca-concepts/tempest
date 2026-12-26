@@ -1,5 +1,6 @@
 const pool = require('../config/database');
 const { orcidForDisplay } = require('../utils/orcidValidator');
+const { namesForIds } = require('../utils/legalVisibility');
 
 const tunnelController = {
   // GET /api/tunnels/:edgeId — get all tunnel links for an edge, grouped by attribute
@@ -58,19 +59,16 @@ const tunnelController = {
         if (row.parent_id) {
           allPathIds.add(row.parent_id);
         }
-      }
-
-      // Batch lookup concept names for paths
-      let nameMap = {};
-      if (allPathIds.size > 0) {
-        const nameResult = await pool.query(
-          'SELECT id, name FROM concepts WHERE id = ANY($1::integer[])',
-          [Array.from(allPathIds)]
-        );
-        for (const r of nameResult.rows) {
-          nameMap[r.id] = r.name;
+        if (row.concept_id) {
+          allPathIds.add(row.concept_id);
         }
       }
+
+      // Batch lookup concept names for paths via the shared helper. Security sweep
+      // (item 4): a path, parent or concept name can be a legally-removed question.
+      const nameMap = {};
+      const nameMapM = await namesForIds([...allPathIds]);
+      for (const [id, nm] of nameMapM) nameMap[id] = nm;
 
       // Fetch addenda for all tunnel links in one query
       const tunnelLinkIds = result.rows.map(r => r.tunnel_link_id);
@@ -107,7 +105,7 @@ const tunnelController = {
           tunnelLinkId: row.tunnel_link_id,
           linkedEdgeId: row.linked_edge_id,
           conceptId: row.concept_id,
-          conceptName: row.concept_name,
+          conceptName: (nameMap[row.concept_id] !== undefined ? nameMap[row.concept_id] : row.concept_name),
           parentId: row.parent_id,
           parentName: row.parent_id ? (nameMap[row.parent_id] || null) : null,
           graphPath: row.graph_path || [],

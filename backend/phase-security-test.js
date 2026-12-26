@@ -52,7 +52,7 @@ let ctr = 0;
 const uniq = () => `${ts}${ctr++}`;
 function freshOrcid() { const g = () => String(1000 + Math.floor(Math.random() * 8999)); return `0000-${g()}-${g()}-${g()}`; }
 
-const created = { users: [], communities: [], concepts: [], removals: [] };
+const created = { users: [], communities: [], concepts: [], removals: [], combos: [] };
 
 async function makeUser(prefix) {
   const u = `${prefix}_${uniq()}`;
@@ -119,6 +119,9 @@ function startServer() {
   const concepts = require('./src/controllers/conceptsController');
   const votes = require('./src/controllers/votesController');
   const feedback = require('./src/controllers/feedbackController');
+  const moderation = require('./src/controllers/moderationController');
+  const combosCtl = require('./src/controllers/comboController');
+  const tunnelCtl = require('./src/controllers/tunnelController');
   const authController = require('./src/controllers/authController');
   const { renderTemplate } = require('./src/utils/email');
   const { createLimiter } = require('./src/utils/securityLimiters');
@@ -368,6 +371,141 @@ function startServer() {
     redirectServer.close();
     dns.promises.lookup = realLookup;
 
+    // Item 6: the fetcher working NORMALLY. The local loopback address is permitted
+    // ONLY via the explicit allowAddress argument (never env/default) — so these pass
+    // with it and fail (null) without it.
+    const pageServer = http.createServer((req2, res2) => {
+      if (req2.url === '/redirect') { res2.writeHead(302, { Location: '/page' }); return res2.end(); }
+      if (req2.url && req2.url.startsWith('/chain/')) {
+        // A redirect chain where each hop waits 3s before redirecting. 3s is under the
+        // 5s per-hop inactivity timeout, so only the 8s OVERALL cap (redirects
+        // included) can stop it — exercising item 1's wall-clock deadline.
+        const n = parseInt(req2.url.slice('/chain/'.length), 10) || 0;
+        const timer = setTimeout(() => { res2.writeHead(302, { Location: `/chain/${n + 1}` }); res2.end(); }, 3000);
+        res2.on('close', () => clearTimeout(timer));
+        return;
+      }
+      res2.writeHead(200, { 'Content-Type': 'text/html' });
+      res2.end('<html><head><title>A Local Paper Title</title></head><body>x</body></html>');
+    });
+    await new Promise((res2) => pageServer.listen(0, '127.0.0.1', res2));
+    const pport = pageServer.address().port;
+    const allow = { allowAddress: '127.0.0.1' };
+
+    const normal = await og.fetchOgTitle(`http://127.0.0.1:${pport}/page`, allow);
+    check('fetchOgTitle returns the title of a normal page (Node-20 lookup hook works)', normal === 'A Local Paper Title', String(normal));
+
+    const viaRedirect = await og.fetchOgTitle(`http://127.0.0.1:${pport}/redirect`, allow);
+    check('fetchOgTitle follows a redirect to a page and returns its title', viaRedirect === 'A Local Paper Title', String(viaRedirect));
+
+    const noAllow = await og.fetchOgTitle(`http://127.0.0.1:${pport}/page`);
+    check('fetchOgTitle refuses the same local page without the allowAddress argument', noAllow === null, String(noAllow));
+
+    const slowStart = Date.now();
+    const slow = await og.fetchOgTitle(`http://127.0.0.1:${pport}/chain/0`, allow);
+    const slowMs = Date.now() - slowStart;
+    check('fetchOgTitle times out a slow redirect chain via the 8s overall cap', slow === null && slowMs >= 7000 && slowMs <= 10000, `${slow} in ${slowMs}ms`);
+    pageServer.close();
+
+    // =====================================================================
+    // I. Item 7: a removed question with a VISIBLE sub-question (link, vote, feedback)
+    //    and a second deeper placement. The removed text must appear in NO response of
+    //    any item 3-5 route, for guest / reader / voter / owner. Restore brings it back.
+    // =====================================================================
+    const cur2 = await makeCommunity('curated', owner.id);
+    const rootA = await makeConcept(`Root A ${uniq()}`, cur2.id, owner.id);
+    const rootEdge = await makeRootEdge(rootA, aId, owner.id);
+    const mid = await makeConcept(`Mid ${uniq()}`, cur2.id, owner.id);
+    const midEdge = await makeChildEdge(rootA, mid, [rootA], aId, owner.id);
+    const qc2Name = `SECRETHELD question ${uniq()}`;
+    const QC2 = await makeConcept(qc2Name, cur2.id, owner.id);
+    const qcEdgeA = await makeChildEdge(rootA, QC2, [rootA], aId, owner.id);         // placement 1
+    const qcEdgeDeep = await makeChildEdge(mid, QC2, [rootA, mid], aId, owner.id);   // placement 2 (deeper)
+    const cc2Name = `Visible sub ${uniq()}`;
+    const CC2 = await makeConcept(cc2Name, cur2.id, owner.id);
+    const ccEdge2 = await makeChildEdge(QC2, CC2, [rootA, QC2], aId, owner.id);      // sub-question of QC2 (stays visible)
+    const lc2Url = `http://sec-cc-${uniq()}.example/paper`;
+    const LC2 = await makeLink(ccEdge2, lc2Url, owner.id, true);                     // link on the sub-question
+    await pool.query('INSERT INTO concept_link_votes (concept_link_id, user_id) VALUES ($1,$2)', [LC2, voter.id]); // a vote
+    const lq2Url = `http://sec-qc-${uniq()}.example/paper`;
+    const LQ2 = await makeLink(qcEdgeA, lq2Url, owner.id, true);                     // answer on QC2's own edge
+    // Feedback: on the sub-question (stays), and two on QC2 itself (must redact on removal).
+    const insFeedback = (edgeId, kind, snapshot, targetLinkId) => pool.query(
+      `INSERT INTO feedback_items (community_id, edge_id, kind, target_link_id, snapshot, comment, author_id, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'open')`,
+      [cur2.id, edgeId, kind, targetLinkId || null, JSON.stringify(snapshot), 'please review', reader.id]
+    );
+    await insFeedback(ccEdge2, 'general', { questionText: cc2Name });
+    await insFeedback(qcEdgeA, 'general', { questionText: qc2Name });
+    await insFeedback(qcEdgeA, 'edit_answer', { questionText: qc2Name, answer: { title: 'LQ2 title', url: lq2Url, comment: 'answer comment', publishedOn: '2024-01-01', publisher: 'V' } }, LQ2);
+    // A combo and a tunnel referencing QC2's (soon-removed) edge.
+    const comboId = (await pool.query('INSERT INTO combos (name, created_by) VALUES ($1,$2) RETURNING id', [`SEC combo ${uniq()}`, owner.id])).rows[0].id;
+    created.combos.push(comboId);
+    await pool.query('INSERT INTO combo_edges (combo_id, edge_id) VALUES ($1,$2),($1,$3)', [comboId, qcEdgeA, ccEdge2]);
+    await pool.query('INSERT INTO tunnel_links (origin_edge_id, linked_edge_id, created_by) VALUES ($1,$2,$3)', [ccEdge2, qcEdgeA, owner.id]);
+
+    // Remove QC2 (concept). Both its placements are hidden+held; CC2 stays visible.
+    r = await legalRemove('concept', QC2);
+    check('item 7: concept removal of QC2 succeeds', r.status === 200, JSON.stringify(r.body));
+    created.removals.push(await lastRemovalId('concept', QC2));
+    const ccStillVisible = (await pool.query('SELECT is_hidden, legal_hold FROM edges WHERE id=$1', [ccEdge2])).rows[0];
+    check('item 7: the sub-question stays visible after its parent is removed', ccStillVisible.is_hidden === false && ccStillVisible.legal_hold === false, JSON.stringify(ccStillVisible));
+
+    async function scanBodies(user, isOwner) {
+      const out = [];
+      const add = async (label, fn, req) => { try { const res = await call(fn, req); out.push(label + ':' + JSON.stringify(res.body)); } catch (e) { out.push(label + ':ERR:' + e.message); } };
+      await add('cwc_rootA', concepts.getConceptWithChildren, { params: { id: String(rootA) }, query: {}, user });
+      await add('cwc_mid', concepts.getConceptWithChildren, { params: { id: String(mid) }, query: { path: String(rootA) }, user });
+      await add('cwc_CC2', concepts.getConceptWithChildren, { params: { id: String(CC2) }, query: { path: `${rootA},${QC2}` }, user });
+      await add('names', concepts.getConceptNames, { query: { ids: `${QC2},${CC2},${rootA},${mid}` } });
+      await add('parents_CC2', concepts.getConceptParents, { params: { id: String(CC2) }, query: {}, user });
+      await add('parents_QC2', concepts.getConceptParents, { params: { id: String(QC2) }, query: {}, user });
+      await add('bridges_QC2', concepts.getConceptBridges, { params: { id: String(QC2) } });
+      await add('diff', concepts.getBatchChildrenForDiff, { body: { panes: [{ conceptId: rootA, path: '' }, { conceptId: mid, path: String(rootA) }, { conceptId: QC2, path: String(rootA) }] }, user });
+      await add('subtree_rootA', concepts.getSubtree, { params: { id: String(rootA) }, query: {}, user });
+      await add('subtree_QC2', concepts.getSubtree, { params: { id: String(QC2) }, query: { path: String(rootA) }, user });
+      await add('search_qc', concepts.searchConcepts, { query: { q: qc2Name, communityId: String(cur2.id) }, user });
+      await add('search_cc', concepts.searchConcepts, { query: { q: cc2Name, communityId: String(cur2.id) }, user });
+      await add('graph', concepts.getGraph, { query: { communityId: String(cur2.id) }, user });
+      await add('weblinks_cc', votes.getWebLinks, { params: { edgeId: String(ccEdge2) }, query: {}, user });
+      await add('byurl', votes.getWebLinksByUrl, { query: { url: lc2Url }, user });
+      await add('location', votes.getWebLinkLocation, { params: { linkId: String(LC2) }, user });
+      await add('fb_cc', feedback.getFeedbackForEdge, { params: { edgeId: String(ccEdge2) }, user });
+      await add('fb_qc', feedback.getFeedbackForEdge, { params: { edgeId: String(qcEdgeA) }, user });
+      await add('page', feedback.getPageFeedback, { query: { communityId: String(cur2.id) }, user });
+      await add('combo', combosCtl.getCombo, { params: { id: String(comboId) }, user });
+      await add('combolinks', combosCtl.getComboLinks, { params: { id: String(comboId) }, query: {}, user });
+      await add('tunnel_cc', tunnelCtl.getTunnelLinks, { params: { edgeId: String(ccEdge2) }, query: {}, user });
+      if (user) {
+        await add('mylinkvotes', votes.getMyLinkVotes, { user });
+        await add('allvotes', votes.getAllVotes, { user, query: {} });
+        await add('saves', votes.getUserSaves, { user, query: {} });
+        await add('hidden_rootA', moderation.getHiddenChildren, { params: { parentId: String(rootA) }, query: {}, user });
+        await add('hidden_mid', moderation.getHiddenChildren, { params: { parentId: String(mid) }, query: { path: String(rootA) }, user });
+        await add('mod_comments_qc', moderation.getComments, { params: { edgeId: String(qcEdgeA) }, user });
+      }
+      if (isOwner) await add('inbox', feedback.getInbox, { query: { communityId: String(cur2.id) }, user });
+      return out;
+    }
+
+    for (const [role, user, isOwner] of [['guest', null, false], ['reader', { userId: reader.id }, false], ['voter', { userId: voter.id }, false], ['owner', { userId: owner.id }, true]]) {
+      const bodies = await scanBodies(user, isOwner);
+      const leaks = bodies.filter((b) => b.includes(qc2Name));
+      check(`item 7: the removed question's text appears in NO item 3-5 response (${role})`, leaks.length === 0, leaks.join(' || ').slice(0, 300));
+    }
+    // The visible sub-question is still reachable (not collateral-hidden).
+    r = await call(concepts.getConceptWithChildren, { params: { id: String(CC2) }, query: { path: `${rootA},${QC2}` }, user: null });
+    check('item 7: the visible sub-question still opens (200)', r.status === 200, `${r.status}`);
+
+    // Restore QC2 → its text is back.
+    const qc2RemovalId = await lastRemovalId('concept', QC2);
+    r = await call(adminLegal.restoreRemoval, { params: { id: qc2RemovalId }, user: { userId: admin.id } });
+    check('item 7: restore of QC2 succeeds', r.status === 200, JSON.stringify(r.body));
+    r = await call(concepts.getConceptNames, { query: { ids: String(QC2) } });
+    check('item 7: after restore, the question text is back in names/batch', r.body.concepts[0].name === qc2Name, JSON.stringify(r.body));
+    r = await call(feedback.getInbox, { query: { communityId: String(cur2.id) }, user: { userId: owner.id } });
+    check('item 7: after restore, the inbox snapshot shows the real text again', JSON.stringify(r.body).includes(qc2Name), 'not found after restore');
+
     // =====================================================================
     // H. HTTP integration — helmet headers, dev route off, 429, login timing
     // =====================================================================
@@ -406,7 +544,8 @@ function startServer() {
     process.env.ENABLE_DEV_AUTH = savedEnv.ENABLE_DEV_AUTH;
     process.env.NODE_ENV = savedEnv.NODE_ENV;
     if (serverProc) { try { serverProc.kill(); } catch (_) {} }
-    // cleanup (bottom-up; edges/links/votes cascade from concepts)
+    // cleanup (bottom-up; edges/links/votes/feedback/combo_edges/tunnels cascade from concepts)
+    for (const id of created.combos) await pool.query('DELETE FROM combos WHERE id=$1', [id]).catch(() => {});
     for (const id of created.removals) await pool.query('DELETE FROM dmca_strikes WHERE legal_removal_id=$1', [id]).catch(() => {});
     for (const id of created.removals) await pool.query('DELETE FROM legal_removals WHERE id=$1', [id]).catch(() => {});
     for (const id of created.concepts) await pool.query('DELETE FROM concepts WHERE id=$1', [id]).catch(() => {});

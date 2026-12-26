@@ -25,6 +25,12 @@ const key = (arr) => (arr || []).join(',');
 const startsWith = (p, fp) => p.length >= fp.length && fp.every((v, i) => p[i] === v);
 const ymd = (d) => d.toISOString().slice(0, 10);
 
+// The single definition of "an edge is self-visible" (not hidden, not deleted, not
+// legally held, and its concept not legally held). loadLive and isEdgeVisible both
+// use it, so there is one rule, not two. The row must carry is_hidden, deleted_at,
+// legal_hold and concept_legal.
+const selfVisible = (e) => !e.is_hidden && e.deleted_at == null && !e.legal_hold && !e.concept_legal;
+
 // ── Replay ───────────────────────────────────────────────────────────────────
 // Replay change_events (id-ordered) into a state keyed by edge id. Each node holds
 // the question's place (path = concept ids root-to-this inclusive), wording, tags,
@@ -124,7 +130,6 @@ async function loadLive(client, communityId) {
     e.fullPath = [...(e.graph_path || []), e.child_id];
     byFullPath.set(key(e.fullPath), e);
   }
-  const selfVisible = (e) => !e.is_hidden && e.deleted_at == null && !e.legal_hold && !e.concept_legal;
   const memo = new Map();
   const visible = (e) => {
     if (memo.has(e.id)) return memo.get(e.id);
@@ -181,6 +186,42 @@ async function loadLive(client, communityId) {
     linkTags.get(t.link_id).push({ group: t.grp, value: t.val });
   }
   return { visibleEdgeIds, edgeInfo, fullPathToEdge, liveLink, linkTags };
+}
+
+// Visibility of ONE edge, without loading the whole community. Uses the same rule as
+// loadLive (selfVisible plus every ancestor edge on the path self-visible). Returns
+// null if the edge does not exist, else { visible, communityId, conceptId, name,
+// graphPath } where graphPath is root-to-parent (for the /concept link). One query:
+// the edge and its ancestor chain (self + the edge at each path prefix) are fetched
+// together; the edge is visible only when every one of them is present and
+// self-visible (a missing ancestor means not visible, matching loadLive).
+async function isEdgeVisible(client, edgeId) {
+  const base = await client.query(
+    `SELECT e.child_id, e.graph_path, c.community_id, c.name
+       FROM edges e JOIN concepts c ON c.id = e.child_id
+      WHERE e.id = $1`,
+    [edgeId]
+  );
+  if (base.rows.length === 0) return null;
+  const { child_id: conceptId, graph_path: graphPathRaw, community_id: communityId, name } = base.rows[0];
+  const graphPath = graphPathRaw || [];
+  const fullPath = [...graphPath, conceptId];
+  // (child, graph_path) of the edge itself and every ancestor edge on the path.
+  const pairs = [];
+  for (let j = 1; j <= fullPath.length; j++) {
+    pairs.push({ child: fullPath[j - 1], gp: fullPath.slice(0, j - 1) });
+  }
+  const valuesSql = pairs.map((_, i) => `($${2 * i + 1}::int, $${2 * i + 2}::int[])`).join(', ');
+  const params = pairs.flatMap((p) => [p.child, '{' + p.gp.join(',') + '}']);
+  const chain = await client.query(
+    `SELECT e.is_hidden, e.deleted_at, e.legal_hold, c.legal_hold AS concept_legal
+       FROM (VALUES ${valuesSql}) AS w(child, gp)
+       JOIN edges e ON e.child_id = w.child AND e.graph_path = w.gp
+       JOIN concepts c ON c.id = e.child_id`,
+    params
+  );
+  const visible = chain.rows.length === pairs.length && chain.rows.every(selfVisible);
+  return { visible, communityId, conceptId, name, graphPath };
 }
 
 const linkHasDispute = (linkTags, linkId) =>
@@ -555,4 +596,4 @@ async function buildDigest(client, { communityId, from, to }) {
 
 function _clearCache() { cache.clear(); }
 
-module.exports = { replay, loadEvents, buildDigest, RECENT_DAYS, DISPUTE_LABEL, _clearCache };
+module.exports = { replay, loadEvents, buildDigest, isEdgeVisible, RECENT_DAYS, DISPUTE_LABEL, _clearCache };

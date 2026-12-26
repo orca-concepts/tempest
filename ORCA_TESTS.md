@@ -1334,4 +1334,133 @@ the endpoint they render — not by driving a browser.
   underlined links, plain grey chips, `<button>` controls, no colored buttons/emoji/
   italics
 
+## Phase 80a — Following curated communities and questions (storage, API, UI)
+
+Scripted API coverage lives in `backend/phase80a-test.js` (35 checks, all passing),
+run against a backend on PORT 5083 and the shared dev database. It builds throwaway
+users/communities, exercises the `/api/follows` endpoints and every error code, moves
+and soft-deletes/restores a followed question, and verifies via SQL, then cleans up.
+80a sends nothing (that is 80b). No browser driver is available locally, so the UI
+checks below are verified by `npm run build` and code inspection only. Re-run:
+`PORT=5083 node src/server.js` then `node phase80a-test.js`.
+
+### 80a-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly; `\d update_follows` shows `id`, `user_id`
+  (FK users CASCADE), `community_id` (FK communities CASCADE), `edge_id` (FK edges
+  CASCADE, nullable), `frequency` VARCHAR(10) CHECK (`every`/`daily`/`weekly`),
+  `sent_through` TIMESTAMPTZ default now(), `created_at`; partial unique indexes
+  `idx_update_follows_community` (`user_id, community_id` WHERE `edge_id IS NULL`) and
+  `idx_update_follows_edge` (`user_id, edge_id` WHERE `edge_id IS NOT NULL`), plus the
+  `idx_update_follows_community_id` index. (No `subscription` naming — that is retired
+  combo code.)
+
+### 80a-2 — API (`/api/follows`, logged-in; curated only)
+- [ ] `POST /` creates a follow for exactly one target — a community (`communityId`) or
+  a question (`edgeId`); neither or both → 400 `invalid_target`; a bad `frequency` → 400
+  `invalid_frequency`; an unknown community or edge → 404; an open community → 403
+  `curated_only`; a not-visible edge (hidden/deleted/legal-held anywhere on its path) →
+  404; a user with `email_verified_at` null → 403 `email_unverified`; the 201st distinct
+  follow → 409 `too_many` (cap 200)
+- [ ] Re-posting the same target updates the frequency in place and leaves `sent_through`
+  unchanged (so 80b never re-sends history)
+- [ ] `GET /status?communityId=` / `?edgeId=` returns `{ follow, community }` for the
+  requester (the edge follow and the whole-community follow separately); an unfollowed
+  target returns `follow: null`
+- [ ] `GET /` lists the user's own follows, communities first then questions, each with
+  `communityName`/`communitySlug` and, for a question, `questionText`/`conceptId`/`path`
+  and `available`; a removed followed question is listed with `available: false` and
+  `questionText: null`, and becomes available again (with its text) after the question is
+  restored
+- [ ] A follow survives moving its question: the follow stores the edge id, so after a
+  Phase 73 group/move the same follow still resolves (new `path`)
+- [ ] `POST /:id/remove` removes the user's own follow (404 if it is not theirs or is
+  already gone); `POST /remove-all` clears all of the user's follows; `/status` and
+  `/remove-all` are registered before `/:id/remove`
+- [ ] A user never sees or removes another user's follow; guests get 401 on every route
+- [ ] Deleting the account removes the user's follows (CASCADE); `GET /users/me/export`
+  includes an `email_updates` array (target community/question, frequency, created_at)
+
+### 80a-3 — Interface (build + inspection; no browser driver)
+- [ ] A shared `FollowButton.jsx` renders an "Email updates" button that, for logged-in
+  users, loads `/status` on mount (guests make no request; a failed/stale status never
+  breaks the page), opens a panel offering the three frequencies and "Stop these emails",
+  closes on Escape/click-outside, fits phone width, and shows an `email_unverified`
+  message when the account's email is unverified; guests are sent to login via
+  `onRequestLogin`
+- [ ] It is mounted (curated only) in `CommunityHeaderControls.jsx` (community level, on
+  the community root page), on each question page in `Concept.jsx` (question/edge level),
+  and in `CommunityChanges.jsx` next to the week nav; `onRequestLogin` is threaded from
+  AppShell to `CommunityChanges`
+- [ ] `ProfilePage.jsx` has an "Email updates" section listing the user's follows with
+  per-follow frequency buttons, "Stop", and "Stop all email updates"; community entries
+  link to `/c/:slug`, available questions to `/concept/:id?path=…`, unavailable ones read
+  "A question that is no longer available"; empty state explains how to follow
+- [ ] `npm run build` passes; inline styles with explicit `fontFamily`; no colored
+  buttons, emoji, italics, or `window.confirm`/`alert`; all controls are `<button>`s;
+  open communities show no follow controls
+
+## Phase 80a fix pass — email verification and FollowButton polish
+
+Scripted coverage is folded into `backend/phase80a-test.js` (48 checks, all passing),
+run against a backend on PORT 5083. The UI items are verified by `npm run build` and
+code inspection — no browser driver is available locally.
+
+### Backend
+- [ ] `PATCH /users/me`: the same address in a different case changes nothing (stays
+  verified, no new token); a real change clears `email_verified_at`, mints a fresh
+  64-char 24-hour token, sends the verification email, and returns `emailVerified:false`;
+  an address already used by another account → 409 "An account with this email already
+  exists"
+- [ ] `POST /users/me/send-verification` (authenticated): mints a fresh token for the
+  current address; 400 `already_verified` when the address is already verified; 502
+  `send_failed` when the email cannot be sent; limited to 5 an hour per user (6th → 429)
+- [ ] `GET /users/:id/profile` returns `emailVerified` only to the account's own user —
+  a reader and a guest get no such field
+- [ ] Data export: a followed question's `question_text` is null when the question is
+  not visible now (same `isEdgeVisible` rule as the follows list)
+- [ ] `utils/email.js`: the three send functions check the `{ error }` that
+  `resend.emails.send` returns and report `success:false` on it; with no API key and
+  `NODE_ENV` not production, `sendVerificationEmail` prints the verification link to the
+  server console
+
+### Interface (build + inspection)
+- [ ] `FollowButton.jsx`: the open panel stays fully inside the window (≥ 8px from both
+  edges) wherever the button sits, recalculated on resize; the button accepts a
+  `buttonStyle` override so it matches the height of the buttons beside it (the question
+  page passes `padding: 8px 16px` to match Share); under the `email_unverified` message a
+  "Send verification email" button calls `POST /users/me/send-verification`
+- [ ] `Concept.jsx` passes the community name to the question-page `FollowButton`
+- [ ] `ProfilePage.jsx`: when the follows list fails to load it says "Could not load your
+  email updates." (not the empty-state text); the email row shows "Not verified" and a
+  "Send verification email" button when the own account is unverified, then "We sent a
+  link to [address]. It works for 24 hours." (also shown right after changing the address)
+- [ ] `VerifyEmailPage.jsx`: the failure screen reads "Log in and open your profile page
+  to get a new link." (replacing the "coming soon" line)
+- [ ] `phase79a-demo.js` sets the demo owner's `email_verified_at` if it is null (so the
+  Email updates button works for them locally)
+
+## Phase 80 sign-up hardening — the ORCID registration ticket
+
+Scripted coverage lives in `backend/phase80-signup-test.js` (10 checks, all passing),
+run against a backend on PORT 5084. Registration never trusts an ORCID iD or verified
+email from the request body.
+
+- [ ] `beginOrcidRegistration` returns a signed `registrationTicket` (and still the iD,
+  name and emails). The ticket holds the ORCID iD and verified emails ORCID returned,
+  valid 1 hour, signed with a key derived from `JWT_SECRET` via the label
+  `orca-registration-v1` (`utils/registrationTicket.js`), so it is not a JWT and cannot
+  be accepted as a login token
+- [ ] `registerWithOrcid` requires the ticket and takes the ORCID iD and verified emails
+  only from it; a `orcidId`/`verifiedEmailsFromOrcid` in the body is ignored; a missing,
+  altered or expired ticket → 400 `registration_expired`
+- [ ] An email in the ticket's verified list marks the new account verified; an email
+  listed only in the body is not
+- [ ] The ticket does not verify under `JWT_SECRET` and is rejected as a bearer token on
+  `GET /auth/me`
+- [ ] Frontend: `OrcidCallback` carries the ticket through `sessionStorage`;
+  `LoginModal` sends it on the sign-up request and, on `registration_expired`, returns to
+  step 1 with "Your ORCID connection expired. Please connect your ORCID iD again."; the
+  dev-only "Skip ORCID" path mints a ticket from `POST /auth/orcid/dev-begin-registration`
+  (404 in production); `npm run build` passes
+
 **END OF TESTING CHECKLIST**

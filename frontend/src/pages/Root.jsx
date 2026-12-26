@@ -468,6 +468,7 @@ const Root = ({
                   communityName={communityName}
                   isGuest={isGuest}
                   onCopied={onCommunityCopied}
+                  onRequestLogin={onRequestLogin}
                 />
               )}
             </div>

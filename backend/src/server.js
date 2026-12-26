@@ -17,6 +17,7 @@ const communityRoutes = require('./routes/communities');
 const feedbackRoutes = require('./routes/feedback');
 const tagRoutes = require('./routes/tags');
 const raisedByRoutes = require('./routes/raisedBy');
+const followRoutes = require('./routes/follows');
 
 const pool = require('./config/database');
 
@@ -116,6 +117,7 @@ app.use('/api/communities', communityRoutes);
 app.use('/api/feedback', feedbackRoutes);
 app.use('/api/tags', tagRoutes);
 app.use('/api/raised-by', raisedByRoutes);
+app.use('/api/follows', followRoutes);
 
 // Health check endpoint
 app.get('/health', (req, res) => {

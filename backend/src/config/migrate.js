@@ -1190,6 +1190,36 @@ const createTables = async () => {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_batch ON change_events(batch_id);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_path ON change_events USING GIN (path);`);
 
+    // ============================================================
+    // Phase 80a: following a curated community or a question for email updates.
+    // Keyed by edge id (not concept or path) so a follow survives a move and a
+    // question in two places can be followed in either. "subscription" is deliberately
+    // avoided in the name (combo_subscriptions is retired code).
+    // ============================================================
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS update_follows (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        edge_id INTEGER REFERENCES edges(id) ON DELETE CASCADE,
+        frequency VARCHAR(10) NOT NULL CHECK (frequency IN ('every', 'daily', 'weekly')),
+        sent_through TIMESTAMPTZ NOT NULL DEFAULT now(),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `);
+    // One follow per user per community (whole-community follow) and per user per edge.
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_update_follows_community
+        ON update_follows (user_id, community_id) WHERE edge_id IS NULL;
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_update_follows_edge
+        ON update_follows (user_id, edge_id) WHERE edge_id IS NOT NULL;
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_update_follows_community_id ON update_follows (community_id);
+    `);
+
     await client.query('COMMIT');
 
     // ============================================================

@@ -4,6 +4,7 @@ import OrcidBadge from './OrcidBadge';
 import TagSettingsOverlay from './TagSettingsOverlay';
 import ImportOverlay from './ImportOverlay';
 import CopyCommunityOverlay from './CopyCommunityOverlay';
+import FollowButton from './FollowButton';
 
 // Phase 72a: community header controls — a Share button (copies the /c/:slug
 // share URL) for everyone, and an owners panel (add/remove owners) for owners.
@@ -20,6 +21,8 @@ const CommunityHeaderControls = ({
   // contributor; currentUserId is needed for the self-"Leave" control; onPeopleChanged
   // refreshes the community record after a leave so the role flags update.
   isContributor = false, currentUserId = null, onPeopleChanged,
+  // Phase 80a: opens the login window when a guest clicks "Email updates".
+  onRequestLogin,
   // Question-page Share: when this header renders on a question page, shareConceptId
   // is the current question and sharePath is its root-to-parent ids. Share then copies
   // the question's deep link (/concept/<id>?path=...) instead of the community link
@@ -290,6 +293,15 @@ const CommunityHeaderControls = ({
       <button style={styles.button} onClick={handleShare} title={shareTitle}>
         {shareCopied ? 'Copied!' : 'Share'}
       </button>
+      {/* Phase 80a: email updates for the whole community (curated only). */}
+      {communityMode === 'curated' && communityId && (
+        <FollowButton
+          communityId={communityId}
+          communityName={communityName}
+          isGuest={isGuest}
+          onRequestLogin={onRequestLogin}
+        />
+      )}
       {communityMode === 'curated' && isOwner && onOpenInbox && (
         <button style={styles.button} onClick={() => onOpenInbox(communityId)} title="Reader feedback inbox for this community">
           Inbox{inboxOpenCount > 0 ? ` (${inboxOpenCount})` : ''}

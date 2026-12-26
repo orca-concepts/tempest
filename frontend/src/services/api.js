@@ -543,6 +543,21 @@ export const usersAPI = {
     api.get('/users/me/export-status'),
   updateProfile: (updates) =>
     api.patch('/users/me', updates),
+  // Phase 80 sign-up fix: resend the email-verification link for the current address.
+  sendVerification: () =>
+    api.post('/users/me/send-verification'),
+};
+
+// Phase 80a: following curated communities / questions for email updates.
+export const followsAPI = {
+  list: () => api.get('/follows'),
+  // status({ communityId }) or status({ edgeId })
+  status: ({ communityId, edgeId }) =>
+    api.get('/follows/status', { params: communityId != null ? { communityId } : { edgeId } }),
+  // save({ communityId | edgeId, frequency })
+  save: (body) => api.post('/follows', body),
+  remove: (id) => api.post(`/follows/${id}/remove`),
+  removeAll: () => api.post('/follows/remove-all'),
 };
 
 export const legalAPI = {

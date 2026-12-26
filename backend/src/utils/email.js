@@ -48,23 +48,34 @@ function renderTemplate(template, vars) {
  * @returns {{ success: boolean, error?: any }}
  */
 async function sendVerificationEmail(email, username, token) {
+  const verifyUrl = `${FRONTEND_BASE_URL}/api/auth/verify-email?token=${token}`;
+
   if (!resend) {
-    console.warn('[email] Skipping verification email (no API key)');
+    // No API key: in dev, print the link so a developer can verify by hand.
+    if (process.env.NODE_ENV !== 'production') {
+      console.log(`[email] No API key — verification link for ${email}: ${verifyUrl}`);
+    } else {
+      console.warn('[email] Skipping verification email (no API key)');
+    }
     return { success: false, error: 'RESEND_API_KEY not configured' };
   }
 
   try {
     const template = loadTemplate('verify-email.html');
-    const verifyUrl = `${FRONTEND_BASE_URL}/api/auth/verify-email?token=${token}`;
     const html = renderTemplate(template, { username, verifyUrl });
 
-    await resend.emails.send({
+    // resend.emails.send does not throw on failure — it returns { data, error }.
+    const { data, error } = await resend.emails.send({
       from: fromAddress,
       to: email,
       subject: 'Verify your email for Orca',
       html,
     });
-    return { success: true };
+    if (error) {
+      console.error('[email] Failed to send verification email:', error.message || error);
+      return { success: false, error: error.message || String(error) };
+    }
+    return { success: true, id: data && data.id };
   } catch (error) {
     console.error('[email] Failed to send verification email:', error.message);
     return { success: false, error: error.message };
@@ -92,13 +103,17 @@ async function sendWelcomeEmail(email, username, options = {}) {
       orcidLinked: options.orcidLinked || false,
     });
 
-    await resend.emails.send({
+    const { data, error } = await resend.emails.send({
       from: fromAddress,
       to: email,
       subject: 'Welcome to Orca',
       html,
     });
-    return { success: true };
+    if (error) {
+      console.error('[email] Failed to send welcome email:', error.message || error);
+      return { success: false, error: error.message || String(error) };
+    }
+    return { success: true, id: data && data.id };
   } catch (error) {
     console.error('[email] Failed to send welcome email:', error.message);
     return { success: false, error: error.message };
@@ -123,13 +138,17 @@ async function sendPasswordResetEmail(email, username, token) {
     const resetUrl = `${FRONTEND_BASE_URL}/reset-password?token=${token}`;
     const html = renderTemplate(template, { username, resetUrl });
 
-    await resend.emails.send({
+    const { data, error } = await resend.emails.send({
       from: fromAddress,
       to: email,
       subject: 'Reset your Orca password',
       html,
     });
-    return { success: true };
+    if (error) {
+      console.error('[email] Failed to send password reset email:', error.message || error);
+      return { success: false, error: error.message || String(error) };
+    }
+    return { success: true, id: data && data.id };
   } catch (error) {
     console.error('[email] Failed to send password reset email:', error.message);
     return { success: false, error: error.message };

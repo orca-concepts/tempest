@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { communitiesAPI } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
+import FollowButton from '../components/FollowButton';
 
 // Phase 79a: the weekly "What changed" page for a curated community. Read-only,
 // guest-friendly, full width (mounted in AppShell like the static pages). It reads
@@ -52,9 +54,10 @@ function GlanceLink({ conceptId, path, edgeId, reveal, children }) {
   return <a href={conceptHref(conceptId, path)} style={styles.link} onClick={onClick}>{children}</a>;
 }
 
-function CommunityChanges() {
+function CommunityChanges({ onRequestLogin }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { isGuest } = useAuth();
   const { slug, week } = parsePath(location.pathname);
 
   const [state, setState] = useState({ loading: true, error: null, data: null });
@@ -144,8 +147,17 @@ function CommunityChanges() {
           <div style={styles.dates}>{fmtRange(wk, weekEnd)}{isCurrentWeek ? ' (so far)' : ''}</div>
 
           <div style={styles.weekNav}>
-            {previousWeek ? <button style={styles.navBtn} onClick={() => goWeek(previousWeek)}>{'←'} Earlier week</button> : <span />}
-            {nextWeek ? <button style={styles.navBtn} onClick={() => goWeek(nextWeek)}>Later week {'→'}</button> : <span />}
+            <span style={styles.weekNavBtns}>
+              {previousWeek && <button style={styles.navBtn} onClick={() => goWeek(previousWeek)}>{'←'} Earlier week</button>}
+              {nextWeek && <button style={styles.navBtn} onClick={() => goWeek(nextWeek)}>Later week {'→'}</button>}
+            </span>
+            {/* Phase 80a: email updates for this community, on the week-buttons line. */}
+            <FollowButton
+              communityId={community.id}
+              communityName={community.name}
+              isGuest={isGuest}
+              onRequestLogin={onRequestLogin}
+            />
           </div>
 
           <p style={styles.summary}>{countsSentence(digest.counts)}</p>
@@ -359,7 +371,8 @@ const styles = {
   backLink: { color: '#1a1a1a', textDecoration: 'underline', fontFamily: FONT, fontSize: '15px' },
   h1: { fontSize: '30px', fontWeight: 'normal', margin: '6px 0 4px' },
   dates: { fontSize: '17px', color: '#444', marginBottom: '14px' },
-  weekNav: { display: 'flex', justifyContent: 'space-between', marginBottom: '18px' },
+  weekNav: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '18px' },
+  weekNavBtns: { display: 'flex', gap: '8px' },
   navBtn: { padding: '6px 12px', backgroundColor: 'transparent', color: '#1a1a1a', border: '1px solid #333', borderRadius: '4px', cursor: 'pointer', fontSize: '14px', fontFamily: FONT },
   summary: { fontSize: '17px', margin: '0 0 22px' },
   section: { marginBottom: '28px' },

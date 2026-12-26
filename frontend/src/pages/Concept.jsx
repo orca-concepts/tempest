@@ -18,6 +18,7 @@ import EditableField from '../components/EditableField';
 import PageFeedbackLauncher from '../components/PageFeedbackLauncher';
 import RestructureBar from '../components/RestructureBar';
 import TagChips from '../components/TagChips';
+import FollowButton from '../components/FollowButton';
 import TagPicker from '../components/TagPicker';
 import TagFilterBar, { applyTagFilterSort } from '../components/TagFilterBar';
 
@@ -33,6 +34,7 @@ const Concept = ({
   isGuest = false,
   onOpenConceptTab,
   onRequestLogin,
+  communityName,
   ownedCombos = [],
   onComboEdgeAdded,
   pendingScrollLinkId,
@@ -908,6 +910,16 @@ const Concept = ({
                 {shareLinkCopied ? 'Copied!' : 'Share'}
               </button>
             </div>
+            {/* Phase 80a: email updates for this question (curated only). */}
+            {communityMode === 'curated' && currentEdgeId && (
+              <FollowButton
+                edgeId={currentEdgeId}
+                communityName={communityName}
+                isGuest={isGuest}
+                onRequestLogin={onRequestLogin}
+                buttonStyle={{ padding: '8px 16px' }}
+              />
+            )}
             {user && !isGuest && parentEdgeId && ownedCombos.length > 0 && (
               <div style={{ position: 'relative' }} ref={comboPickerRef}>
                 <button

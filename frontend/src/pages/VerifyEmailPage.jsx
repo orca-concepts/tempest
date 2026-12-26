@@ -36,7 +36,7 @@ const VerifyEmailPage = () => {
         <>
           <div style={styles.title}>Verification Failed</div>
           <p style={styles.text}>{message}</p>
-          <p style={styles.subtext}>A "request new verification email" feature is coming soon.</p>
+          <p style={styles.subtext}>Log in and open your profile page to get a new link.</p>
           <button onClick={() => navigate('/')} style={styles.button}>
             Return to Home
           </button>

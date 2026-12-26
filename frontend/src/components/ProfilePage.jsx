@@ -1,9 +1,116 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { usersAPI, authAPI } from '../services/api';
+import { usersAPI, authAPI, followsAPI } from '../services/api';
 import { PRIVACY_CONTACT_EMAIL } from '../config/constants';
 import { isValidOrcid } from '../utils/orcidValidator';
+
+const EU_FONT = '"EB Garamond", Georgia, serif';
+const EU_FREQ = [{ key: 'every', label: 'Every change' }, { key: 'daily', label: 'Daily' }, { key: 'weekly', label: 'Weekly' }];
+
+// Phase 80a: the own-profile "Email updates" section. Lists what the person follows,
+// lets them change each frequency, stop one, or stop all (inline confirm).
+const EmailUpdatesSection = () => {
+  const [follows, setFollows] = useState(null); // null = loading
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [confirmAll, setConfirmAll] = useState(false);
+
+  const load = () => followsAPI.list()
+    .then((r) => { setLoadFailed(false); setFollows(r.data.follows); })
+    .catch(() => { setLoadFailed(true); setFollows([]); });
+  useEffect(() => { load(); }, []);
+
+  const change = async (f, frequency) => {
+    if (busy || f.frequency === frequency) return;
+    setBusy(true); setError('');
+    try {
+      await followsAPI.save(f.edgeId != null ? { edgeId: f.edgeId, frequency } : { communityId: f.communityId, frequency });
+      await load();
+    } catch (e) { setError((e.response && e.response.data && e.response.data.error) || 'Could not save.'); }
+    finally { setBusy(false); }
+  };
+  const stopOne = async (f) => {
+    if (busy) return;
+    setBusy(true); setError('');
+    try { await followsAPI.remove(f.id); await load(); }
+    catch (e) { setError((e.response && e.response.data && e.response.data.error) || 'Could not stop.'); }
+    finally { setBusy(false); }
+  };
+  const stopAll = async () => {
+    if (busy) return;
+    setBusy(true); setError('');
+    try { await followsAPI.removeAll(); setConfirmAll(false); await load(); }
+    catch (e) { setError((e.response && e.response.data && e.response.data.error) || 'Could not stop.'); }
+    finally { setBusy(false); }
+  };
+
+  const nameFor = (f) => {
+    if (f.edgeId == null) return <a href={`/c/${f.communitySlug}`} style={euStyles.link}>{f.communityName}</a>;
+    if (!f.available) return <span style={euStyles.muted}>A question that is no longer available</span>;
+    return <a href={`/concept/${f.conceptId}?path=${(f.path || []).join(',')}`} style={euStyles.link}>{f.questionText}</a>;
+  };
+
+  return (
+    <div style={euStyles.section}>
+      <h3 style={euStyles.heading}>Email updates</h3>
+      {error && <p style={euStyles.error}>{error}</p>}
+      {follows === null ? (
+        <p style={euStyles.muted}>Loading…</p>
+      ) : loadFailed ? (
+        <p style={euStyles.muted}>Could not load your email updates.</p>
+      ) : follows.length === 0 ? (
+        <p style={euStyles.muted}>You are not following anything. Use the Email updates button on a curated community or question.</p>
+      ) : (
+        <>
+          <div style={euStyles.stopAllRow}>
+            {confirmAll ? (
+              <>
+                <span style={euStyles.muted}>Stop all email updates?</span>
+                <button style={euStyles.smallBtn} onClick={stopAll} disabled={busy}>Yes, stop all</button>
+                <button style={euStyles.smallBtn} onClick={() => setConfirmAll(false)} disabled={busy}>Cancel</button>
+              </>
+            ) : (
+              <button style={euStyles.smallBtn} onClick={() => setConfirmAll(true)} disabled={busy}>Stop all email updates</button>
+            )}
+          </div>
+          {follows.map((f) => (
+            <div key={f.id} style={euStyles.row}>
+              <div style={euStyles.rowName}>{nameFor(f)}</div>
+              <div style={euStyles.rowControls}>
+                {f.available && EU_FREQ.map((opt) => (
+                  <button
+                    key={opt.key}
+                    style={{ ...euStyles.freqBtn, ...(f.frequency === opt.key ? euStyles.freqBtnCurrent : {}) }}
+                    onClick={() => change(f, opt.key)}
+                    disabled={busy}
+                  >{opt.label}</button>
+                ))}
+                <button style={euStyles.smallBtn} onClick={() => stopOne(f)} disabled={busy}>Stop</button>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+};
+
+const euStyles = {
+  section: { marginTop: '28px', paddingTop: '20px', borderTop: '1px solid #e0dcd2' },
+  heading: { fontSize: '18px', fontFamily: EU_FONT, color: '#222', marginBottom: '12px' },
+  row: { display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 0', borderBottom: '1px solid #efece4' },
+  rowName: { fontSize: '15px', fontFamily: EU_FONT, color: '#222' },
+  rowControls: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' },
+  freqBtn: { padding: '4px 10px', backgroundColor: 'transparent', color: '#333', border: '1px solid #ccc', borderRadius: '4px', cursor: 'pointer', fontSize: '13px', fontFamily: EU_FONT },
+  freqBtnCurrent: { border: '1px solid #333', backgroundColor: '#f3f1ea' },
+  smallBtn: { padding: '4px 10px', backgroundColor: 'transparent', color: '#333', border: '1px solid #999', borderRadius: '4px', cursor: 'pointer', fontSize: '13px', fontFamily: EU_FONT },
+  stopAllRow: { display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '10px' },
+  link: { color: '#1a1a1a', textDecoration: 'underline' },
+  muted: { fontSize: '14px', color: '#777', fontFamily: EU_FONT },
+  error: { fontSize: '13px', color: '#c33', fontFamily: EU_FONT },
+};
 
 const ProfilePage = () => {
   const { userId } = useParams();
@@ -28,6 +135,8 @@ const ProfilePage = () => {
   const [emailError, setEmailError] = useState(null);
   const [emailSuccess, setEmailSuccess] = useState(null);
   const [emailBusy, setEmailBusy] = useState(false);
+  const [verifyMsg, setVerifyMsg] = useState(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
   const [exportStatus, setExportStatus] = useState(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState(null);
@@ -73,16 +182,42 @@ const ProfilePage = () => {
     try {
       setEmailBusy(true);
       setEmailError(null);
-      await usersAPI.updateProfile({ email: trimmed });
-      setProfile(prev => ({ ...prev, email: trimmed }));
+      const res = await usersAPI.updateProfile({ email: trimmed });
+      const nowVerified = res.data && res.data.emailVerified;
+      setProfile(prev => ({ ...prev, email: trimmed, emailVerified: nowVerified }));
       await refreshUser();
       setEditingEmail(false);
       setEmailSuccess('Email updated');
       setTimeout(() => setEmailSuccess(null), 2000);
+      // A changed address is unverified again; tell them a link is on its way.
+      if (nowVerified === false) {
+        setVerifyMsg(`We sent a link to ${trimmed}. It works for 24 hours.`);
+      } else {
+        setVerifyMsg(null);
+      }
     } catch (err) {
       setEmailError(err.response?.data?.error || 'Failed to update email');
     } finally {
       setEmailBusy(false);
+    }
+  };
+
+  const handleSendVerification = async () => {
+    try {
+      setVerifyBusy(true);
+      setEmailError(null);
+      await usersAPI.sendVerification();
+      setVerifyMsg(`We sent a link to ${profile.email}. It works for 24 hours.`);
+    } catch (err) {
+      const code = err.response?.data?.error;
+      if (code === 'already_verified') {
+        setProfile(prev => ({ ...prev, emailVerified: true }));
+        setVerifyMsg(null);
+      } else {
+        setEmailError('Could not send the verification email. Please try again.');
+      }
+    } finally {
+      setVerifyBusy(false);
     }
   };
 
@@ -204,6 +339,8 @@ const ProfilePage = () => {
           </div>
         )}
 
+        {isOwnProfile && <EmailUpdatesSection />}
+
         {isOwnProfile && (
           <div style={styles.privacySection}>
             <h3 style={styles.sectionHeading}>Privacy & Data</h3>
@@ -214,15 +351,27 @@ const ProfilePage = () => {
               {emailSuccess && <p style={styles.successText}>{emailSuccess}</p>}
               {emailError && <p style={styles.errorText}>{emailError}</p>}
               {!editingEmail ? (
-                <div style={styles.emailReadRow}>
-                  <span style={styles.emailValue}>{profile.email || 'Not set'}</span>
-                  <button
-                    onClick={() => { setEmailDraft(profile.email || ''); setEditingEmail(true); setEmailError(null); }}
-                    style={styles.editLink}
-                  >
-                    Edit
-                  </button>
-                </div>
+                <>
+                  <div style={styles.emailReadRow}>
+                    <span style={styles.emailValue}>{profile.email || 'Not set'}</span>
+                    {profile.emailVerified === false && <span style={styles.mutedText}>Not verified</span>}
+                    <button
+                      onClick={() => { setEmailDraft(profile.email || ''); setEditingEmail(true); setEmailError(null); }}
+                      style={styles.editLink}
+                    >
+                      Edit
+                    </button>
+                  </div>
+                  {profile.emailVerified === false && (
+                    <div style={styles.verifyRow}>
+                      {verifyMsg
+                        ? <span style={styles.mutedText}>{verifyMsg}</span>
+                        : <button onClick={handleSendVerification} disabled={verifyBusy} style={styles.cancelButton}>
+                            {verifyBusy ? 'Sending…' : 'Send verification email'}
+                          </button>}
+                    </div>
+                  )}
+                </>
               ) : (
                 <div style={styles.emailEditRow}>
                   <input
@@ -457,6 +606,9 @@ const styles = {
     display: 'flex',
     alignItems: 'center',
     gap: '10px',
+  },
+  verifyRow: {
+    marginTop: '6px',
   },
   emailValue: {
     fontSize: '14px',

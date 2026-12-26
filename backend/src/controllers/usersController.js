@@ -1,6 +1,9 @@
+const crypto = require('crypto');
 const pool = require('../config/database');
 const { PRIVACY_CONTACT_EMAIL } = require('../config/constants');
 const { orcidForDisplay } = require('../utils/orcidValidator');
+const { sendVerificationEmail } = require('../utils/email');
+const { isEdgeVisible } = require('../utils/changeDigest');
 
 const ORCID_PATTERN = /^\d{4}(-\d{4}){0,2}(-\d{3}[\dX])?$/;
 
@@ -58,7 +61,7 @@ const usersController = {
       }
 
       const userResult = await pool.query(
-        'SELECT id, username, email, orcid_id, created_at FROM users WHERE id = $1',
+        'SELECT id, username, email, orcid_id, created_at, email_verified_at FROM users WHERE id = $1',
         [userId]
       );
 
@@ -73,14 +76,22 @@ const usersController = {
         'SELECT COUNT(*) FROM combos WHERE created_by = $1', [userId]
       );
 
-      res.json({
+      const payload = {
         id: user.id,
         username: user.username,
-        email: user.email || null,
         orcidId: orcidForDisplay(user.orcid_id),
         createdAt: user.created_at,
         comboCount: Number(comboResult.rows[0].count),
-      });
+      };
+
+      // The email address and its verification state are private — only the account's
+      // own user sees them. Everyone else (readers and guests) gets neither field.
+      if (req.user && req.user.userId === userId) {
+        payload.email = user.email || null;
+        payload.emailVerified = user.email_verified_at != null;
+      }
+
+      res.json(payload);
     } catch (error) {
       console.error('Get user profile error:', error);
       res.status(500).json({ error: 'Internal server error' });
@@ -103,18 +114,93 @@ const usersController = {
         return res.status(400).json({ error: 'Invalid email address.' });
       }
 
-      const result = await pool.query(
-        'UPDATE users SET email = $1 WHERE id = $2 RETURNING id, username, email',
+      const current = await pool.query(
+        'SELECT username, email, email_verified_at FROM users WHERE id = $1',
+        [userId]
+      );
+      if (current.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+      const row = current.rows[0];
+      const currentEmail = (row.email || '').trim().toLowerCase();
+
+      // Same address (ignoring case): change nothing.
+      if (currentEmail === trimmed) {
+        return res.json({ user: { id: userId, username: row.username, email: row.email }, emailVerified: row.email_verified_at != null });
+      }
+
+      // The address really changes. Reject it if another account already uses it.
+      const clash = await pool.query(
+        'SELECT 1 FROM users WHERE LOWER(email) = $1 AND id != $2',
         [trimmed, userId]
       );
+      if (clash.rows.length > 0) {
+        return res.status(409).json({ error: 'An account with this email already exists' });
+      }
 
+      // Store the new address, clear verification, and mint a fresh 24-hour token.
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const result = await pool.query(
+        `UPDATE users
+            SET email = $1,
+                email_verified_at = NULL,
+                email_verification_token = $2,
+                email_verification_expires_at = $3
+          WHERE id = $4
+        RETURNING id, username, email`,
+        [trimmed, token, expiresAt, userId]
+      );
+
+      // Send the verification email (fire-and-forget — response does not wait on it).
+      sendVerificationEmail(trimmed, row.username, token).catch((err) => {
+        console.error('Failed to send verification email after email change:', err);
+      });
+
+      res.json({ user: result.rows[0], emailVerified: false });
+    } catch (error) {
+      console.error('Update profile error:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // POST /api/users/me/send-verification — a fresh token + email for the current
+  // address (Phase 80 sign-up fix). 400 already_verified, 502 send_failed.
+  sendVerification: async (req, res) => {
+    try {
+      const userId = req.user.userId;
+      const result = await pool.query(
+        'SELECT username, email, email_verified_at FROM users WHERE id = $1',
+        [userId]
+      );
       if (result.rows.length === 0) {
         return res.status(404).json({ error: 'User not found' });
       }
+      const { username, email, email_verified_at } = result.rows[0];
+      if (email_verified_at != null) {
+        return res.status(400).json({ error: 'already_verified' });
+      }
+      if (!email) {
+        return res.status(400).json({ error: 'No email address on file.' });
+      }
 
-      res.json({ user: result.rows[0] });
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await pool.query(
+        `UPDATE users
+            SET email_verification_token = $1,
+                email_verification_expires_at = $2
+          WHERE id = $3`,
+        [token, expiresAt, userId]
+      );
+
+      const sent = await sendVerificationEmail(email, username, token);
+      if (!sent.success) {
+        return res.status(502).json({ error: 'send_failed' });
+      }
+      res.json({ sent: true, email });
     } catch (error) {
-      console.error('Update profile error:', error);
+      console.error('Send verification error:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },
@@ -178,7 +264,7 @@ const usersController = {
         webLinkVotes, flagVotes, tunnelVotes, pageCommentVotes,
         comboSubs, graphTabs,
         feedbackItems, feedbackReplies, feedbackVotes, linkAddenda,
-        communitiesGoverned, conceptsCreated, edgesCreated, changeBatches,
+        communitiesGoverned, conceptsCreated, edgesCreated, changeBatches, emailFollows,
       ] = await Promise.all([
         // Web links added by user
         pool.query(
@@ -366,6 +452,20 @@ const usersController = {
             ORDER BY cb.created_at DESC`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: change_batches failed:', e.message); return []; }),
+
+        // Phase 80a: what the user follows for email updates (community or question,
+        // frequency, when it was created).
+        pool.query(
+          `SELECT f.id, f.frequency, f.created_at, f.edge_id,
+                  comm.name AS community_name, comm.slug AS community_slug, c.name AS question_text
+             FROM update_follows f
+             LEFT JOIN communities comm ON comm.id = f.community_id
+             LEFT JOIN edges e ON e.id = f.edge_id
+             LEFT JOIN concepts c ON c.id = e.child_id
+            WHERE f.user_id = $1
+            ORDER BY (f.edge_id IS NULL) DESC, f.id`,
+          [userId]
+        ).then(r => r.rows).catch(e => { console.error('export: email_updates failed:', e.message); return []; }),
       ]);
 
       // Record the export request (after successful data collection)
@@ -373,6 +473,26 @@ const usersController = {
         'INSERT INTO data_export_requests (user_id) VALUES ($1)',
         [userId]
       );
+
+      // Phase 80: a followed question's text is only shown while the question is
+      // still visible (same rule as the follows list); null it out otherwise.
+      const emailUpdates = [];
+      for (const f of emailFollows) {
+        let questionText = null;
+        if (f.edge_id != null) {
+          const vis = await isEdgeVisible(pool, f.edge_id).catch(() => null);
+          questionText = vis && vis.visible ? (f.question_text || null) : null;
+        }
+        emailUpdates.push({
+          id: f.id,
+          target: f.edge_id == null ? 'community' : 'question',
+          community_name: f.community_name,
+          community_slug: f.community_slug,
+          question_text: questionText,
+          frequency: f.frequency,
+          created_at: f.created_at,
+        });
+      }
 
       const exportObj = {
         exported_at: new Date().toISOString(),
@@ -428,6 +548,7 @@ const usersController = {
           created_at: c.created_at,
           added_at: c.owner_added_at,
         })),
+        email_updates: emailUpdates,
       };
 
       const isoDate = new Date().toISOString().split('T')[0];

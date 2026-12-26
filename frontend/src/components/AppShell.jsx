@@ -1696,7 +1696,7 @@ const AppShell = () => {
       {infoSlug || isLegalPage || isContactPage || isQuestionExtractionPage || isChangesPage ? (
         <div style={styles.mainLayout}>
           <div style={styles.contentArea}>
-            {isChangesPage && <CommunityChanges />}
+            {isChangesPage && <CommunityChanges onRequestLogin={handleRequestLogin} />}
             {infoSlug && <InfoPage slug={infoSlug} onRequestLogin={handleRequestLogin} />}
             {location.pathname === '/contact' && <ContactPage />}
             {location.pathname === '/question-extraction' && <QuestionExtractionPage />}
@@ -1971,6 +1971,7 @@ const AppShell = () => {
                         isGuest={isGuest}
                         onOpenConceptTab={handleOpenConceptTab}
                         onRequestLogin={handleRequestLogin}
+                        communityName={activeCommunityName}
                         onNavigateToSituation={handleNavigateToSituation}
                         ownedCombos={ownedCombos}
                         onComboEdgeAdded={() => setComboRefreshKey(k => k + 1)}

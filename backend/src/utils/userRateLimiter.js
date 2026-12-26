@@ -42,4 +42,12 @@ module.exports = {
   // Phase 74c: community imports (curated owners only). Each call can be a large
   // file; a tight budget (dry runs plus the occasional real run) is plenty.
   importLimiter: perUserHourly(30, 'import'),
+
+  // Phase 80a: following a community/question (toggling frequency). Clicked a few
+  // times per session; a generous budget that only guards against runaway loops.
+  followWriteLimiter: perUserHourly(120, 'follow'),
+
+  // Phase 80 sign-up fix: resend the email-verification link. At most 5 an hour
+  // per user, so a stuck sender cannot be used to spam an address.
+  sendVerificationLimiter: perUserHourly(5, 'send verification'),
 };

@@ -44,6 +44,8 @@ router.post('/orcid/dev-connect', authenticateToken, authController.devConnectOr
 
 // ORCID-first registration + email-based auth (Phase 61b)
 router.post('/orcid/begin-registration', authController.beginOrcidRegistration);
+// Dev-only: mint a registration ticket for the "Dev: Skip ORCID" sign-up path (404 in production)
+router.post('/orcid/dev-begin-registration', authController.devBeginOrcidRegistration);
 router.post('/register-with-orcid', authController.registerWithOrcid);
 router.get('/verify-email', authController.verifyEmail);
 router.post('/forgot-password', forgotPasswordLimiter, authController.forgotPassword);

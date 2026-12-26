@@ -179,15 +179,16 @@ const LoginModal = ({ isOpen, onClose, initialTab = 'login', notice, pendingOrci
       return;
     }
     setLoading(true);
+    // The ORCID iD and verified emails are taken from the signed ticket on the server;
+    // we only carry the ticket through. (The server ignores any iD/emails in the body.)
     const result = await registerWithOrcid({
-      orcidId: orcidData.orcidId,
+      registrationTicket: orcidData.registrationTicket,
       email: signUpEmail.trim(),
       password: signUpPassword,
       username: username.trim(),
       tosAccepted: true,
       tosVersion: CURRENT_TOS_VERSION,
       ageVerified: true,
-      verifiedEmailsFromOrcid: orcidData.verifiedEmails || [],
     });
     if (result.success) {
       if (onClearPendingOrcid) onClearPendingOrcid();
@@ -199,6 +200,13 @@ const LoginModal = ({ isOpen, onClose, initialTab = 'login', notice, pendingOrci
       } else {
         onClose();
       }
+    } else if (result.code === 'registration_expired') {
+      // The ticket lapsed — send them back to step 1 to reconnect ORCID.
+      try { sessionStorage.removeItem('orca_pending_orcid_registration'); } catch {}
+      if (onClearPendingOrcid) onClearPendingOrcid();
+      setOrcidData(null);
+      setSignupStep(1);
+      setError('Your ORCID connection expired. Please connect your ORCID iD again.');
     } else {
       setError(result.error);
     }
@@ -298,10 +306,23 @@ const LoginModal = ({ isOpen, onClose, initialTab = 'login', notice, pendingOrci
       </button>
       {import.meta.env.DEV && (
         <button
-          onClick={() => {
-            const fakeId = '0000-0000-0000-' + String(Math.floor(Math.random() * 9000) + 1000);
-            setOrcidData({ orcidId: fakeId, name: 'Dev User', verifiedEmails: [], unverifiedEmails: [] });
-            setSignupStep(2);
+          onClick={async () => {
+            // Dev-only: the server mints a real registration ticket for a fake iD, so
+            // the ticket-required sign-up path still works without an ORCID exchange.
+            setError('');
+            try {
+              const resp = await fetch('/api/auth/orcid/dev-begin-registration', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+              });
+              if (!resp.ok) throw new Error('dev ticket failed');
+              const data = await resp.json();
+              setOrcidData(data);
+              setSignupStep(2);
+            } catch {
+              setError('Dev: could not mint a registration ticket.');
+            }
           }}
           style={{ ...styles.submitBtn, backgroundColor: '#888', borderColor: '#888' }}
         >

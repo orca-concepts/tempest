@@ -73,14 +73,21 @@ const usersController = {
         'SELECT COUNT(*) FROM combos WHERE created_by = $1', [userId]
       );
 
-      res.json({
+      const payload = {
         id: user.id,
         username: user.username,
-        email: user.email || null,
         orcidId: orcidForDisplay(user.orcid_id),
         createdAt: user.created_at,
         comboCount: Number(comboResult.rows[0].count),
-      });
+      };
+
+      // The email address is private — only the account's own user sees it.
+      // Everyone else (readers and guests) gets no email field.
+      if (req.user && req.user.userId === userId) {
+        payload.email = user.email || null;
+      }
+
+      res.json(payload);
     } catch (error) {
       console.error('Get user profile error:', error);
       res.status(500).json({ error: 'Internal server error' });

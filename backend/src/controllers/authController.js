@@ -6,6 +6,7 @@ const pool = require('../config/database');
 const { exchangeOrcidCode, fetchOrcidEmails, verifyOrcidExists } = require('../utils/orcid');
 const { isValidOrcid } = require('../utils/orcidValidator');
 const { sendVerificationEmail, sendWelcomeEmail, sendPasswordResetEmail } = require('../utils/email');
+const registrationTicket = require('../utils/registrationTicket');
 require('dotenv').config();
 
 // Password validation helper (NIST SP 800-63B)
@@ -312,11 +313,17 @@ const authController = {
       // Fetch emails from ORCID
       const emails = await fetchOrcidEmails(orcidId, accessToken);
 
+      // Sign the ORCID iD and verified emails into a 1-hour ticket. Step 2 reads the
+      // iD and verified emails only from this ticket, so the browser cannot substitute
+      // another iD or claim a verified email it was never handed.
+      const ticket = registrationTicket.create({ orcidId, verifiedEmails: emails.verified });
+
       res.json({
         orcidId,
         name,
         verifiedEmails: emails.verified,
         unverifiedEmails: emails.unverified,
+        registrationTicket: ticket,
       });
     } catch (error) {
       console.error('Begin ORCID registration error:', error);
@@ -324,16 +331,49 @@ const authController = {
     }
   },
 
+  // Dev-only: mint a registration ticket for a fake ORCID iD so the "Dev: Skip ORCID"
+  // sign-up path still works without a real ORCID code exchange. 404 in production.
+  devBeginOrcidRegistration: async (req, res) => {
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(404).json({ error: 'Route not found' });
+    }
+    let { orcidId } = req.body || {};
+    if (!orcidId || !isValidOrcid(orcidId)) {
+      orcidId = '0000-0000-0000-' + String(Math.floor(Math.random() * 9000) + 1000);
+    }
+    const ticket = registrationTicket.create({ orcidId, verifiedEmails: [] });
+    res.json({
+      orcidId,
+      name: 'Dev User',
+      verifiedEmails: [],
+      unverifiedEmails: [],
+      registrationTicket: ticket,
+    });
+  },
+
   // Step 2: Create account with ORCID + email + password
   registerWithOrcid: async (req, res) => {
-    const { orcidId, email, password, username, tosAccepted, tosVersion, ageVerified, verifiedEmailsFromOrcid } = req.body;
+    const { email, password, username, tosAccepted, tosVersion, ageVerified } = req.body;
+
+    // The ORCID iD and verified emails come ONLY from the signed ticket issued by
+    // beginOrcidRegistration — never from the request body, which a caller controls.
+    // Any orcidId / verifiedEmailsFromOrcid in the body is ignored.
+    const ticketData = registrationTicket.verify(req.body.registrationTicket);
+    if (!ticketData) {
+      return res.status(400).json({
+        error: 'registration_expired',
+        message: 'Your ORCID connection expired. Please connect your ORCID iD again.',
+      });
+    }
+    const orcidId = ticketData.orcidId;
+    const verifiedEmailsFromOrcid = ticketData.verifiedEmails;
 
     // Validate required fields
-    if (!orcidId || !email || !password || !username) {
-      return res.status(400).json({ error: 'All fields are required (orcidId, email, password, username)' });
+    if (!email || !password || !username) {
+      return res.status(400).json({ error: 'All fields are required (email, password, username)' });
     }
 
-    // Validate ORCID format
+    // Validate ORCID format (the ticket's iD; a defensive check)
     if (!isValidOrcid(orcidId)) {
       return res.status(400).json({ error: 'Invalid ORCID format' });
     }

@@ -136,9 +136,10 @@ export const AuthProvider = ({ children }) => {
       setUser(user);
       return { success: true, emailVerificationStatus };
     } catch (error) {
-      const message = error.response?.data?.error || 'Registration failed';
+      const code = error.response?.data?.error;
+      const message = error.response?.data?.message || code || 'Registration failed';
       setError(message);
-      return { success: false, error: message };
+      return { success: false, error: message, code };
     }
   };
 

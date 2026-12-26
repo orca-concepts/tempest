@@ -25,13 +25,29 @@ function loadTemplate(filename) {
   return fs.readFileSync(path.join(templatesDir, filename), 'utf-8');
 }
 
+// Security sweep (item 9): HTML-escape every interpolated value so a value that ever
+// contains markup (e.g. a community name in the planned digest emails) cannot inject
+// HTML into an email body. URLs stay valid: &, " etc. become entities that the mail
+// client decodes in an href, and the only special char the current templates insert
+// in a URL is a token (hex) with none. A replacement function is used so a value
+// containing '$' is not treated as a regex replacement pattern.
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function renderTemplate(template, vars) {
   let result = template;
-  // Simple {{var}} replacement
+  // Simple {{var}} replacement, HTML-escaped.
   for (const [key, value] of Object.entries(vars)) {
-    result = result.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), value || '');
+    const replacement = (value === undefined || value === null || value === false) ? '' : escapeHtml(value);
+    result = result.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), () => replacement);
   }
-  // Simple {{#if var}}...{{/if}} blocks
+  // Simple {{#if var}}...{{/if}} blocks (static template content, not escaped)
   result = result.replace(/\{\{#if (\w+)\}\}([\s\S]*?)\{\{\/if\}\}/g, (_, varName, content) => {
     return vars[varName] ? content : '';
   });
@@ -136,4 +152,4 @@ async function sendPasswordResetEmail(email, username, token) {
   }
 }
 
-module.exports = { sendVerificationEmail, sendWelcomeEmail, sendPasswordResetEmail };
+module.exports = { sendVerificationEmail, sendWelcomeEmail, sendPasswordResetEmail, renderTemplate, escapeHtml };

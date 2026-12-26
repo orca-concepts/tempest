@@ -9,6 +9,20 @@ const { sendVerificationEmail, sendWelcomeEmail, sendPasswordResetEmail } = requ
 const registrationTicket = require('../utils/registrationTicket');
 require('dotenv').config();
 
+// Security sweep (item 7): the ORCID developer backdoors (dev-connect,
+// dev-begin-registration) and the skip of the live ORCID existence check are enabled
+// only by an explicit opt-in — ENABLE_DEV_AUTH === 'true' AND NODE_ENV !== 'production'.
+// A forgotten or mistyped NODE_ENV in production therefore leaves them OFF rather than
+// opening them (fail closed).
+function isDevAuthEnabled() {
+  return process.env.ENABLE_DEV_AUTH === 'true' && process.env.NODE_ENV !== 'production';
+}
+
+// Security sweep (item 8): a fixed valid bcrypt hash (same cost as real password
+// hashes) to compare against when the account does not exist, so a missing user takes
+// about as long to reject as a wrong password — no username-existence timing oracle.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('orca-login-timing-equalizer', 10);
+
 // Password validation helper (NIST SP 800-63B)
 function validatePassword(password, userInputs = []) {
   if (!password || typeof password !== 'string') {
@@ -77,6 +91,9 @@ const authController = {
       }
 
       if (!user || !user.password_hash) {
+        // Equalize timing: do a throwaway compare so "no such user" is not faster
+        // than "wrong password".
+        await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
         return res.status(401).json({ error: 'Invalid credentials' });
       }
 
@@ -229,9 +246,10 @@ const authController = {
     }
   },
 
-  // Phase 41a: Dev-mode ORCID bypass (non-production only)
+  // Phase 41a: Dev-mode ORCID bypass. Security sweep (item 7): requires the explicit
+  // ENABLE_DEV_AUTH opt-in and a non-production NODE_ENV, so it fails closed.
   devConnectOrcid: async (req, res) => {
-    if (process.env.NODE_ENV === 'production') {
+    if (!isDevAuthEnabled()) {
       return res.status(404).json({ error: 'Route not found' });
     }
 
@@ -334,7 +352,7 @@ const authController = {
   // Dev-only: mint a registration ticket for a fake ORCID iD so the "Dev: Skip ORCID"
   // sign-up path still works without a real ORCID code exchange. 404 in production.
   devBeginOrcidRegistration: async (req, res) => {
-    if (process.env.NODE_ENV === 'production') {
+    if (!isDevAuthEnabled()) {
       return res.status(404).json({ error: 'Route not found' });
     }
     let { orcidId } = req.body || {};
@@ -412,8 +430,10 @@ const authController = {
     }
 
     try {
-      // Re-verify ORCID iD exists via public API (skip in dev mode)
-      if (process.env.NODE_ENV === 'production') {
+      // Re-verify ORCID iD exists via public API. Security sweep (item 7): the check
+      // is skipped only under the explicit dev-auth opt-in; otherwise it always runs
+      // (so a misconfigured production still verifies).
+      if (!isDevAuthEnabled()) {
         const orcidExists = await verifyOrcidExists(orcidId);
         if (!orcidExists) {
           return res.status(400).json({ error: 'Could not verify ORCID iD. Please try again.' });

@@ -38,6 +38,7 @@ const tunnelController = {
         JOIN attributes a ON e.attribute_id = a.id
         LEFT JOIN users u ON tl.created_by = u.id
         WHERE tl.origin_edge_id = $1
+          AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
       `;
 
       const result = await pool.query(linksQuery, [edgeId, userId]);

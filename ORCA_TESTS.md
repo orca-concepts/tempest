@@ -1463,4 +1463,65 @@ email from the request body.
   dev-only "Skip ORCID" path mints a ticket from `POST /auth/orcid/dev-begin-registration`
   (404 in production); `npm run build` passes
 
+## Security sweep hardening (December 2026)
+
+Scripted coverage lives in `backend/phase-security-test.js` (57 checks, all passing),
+which drives the controllers directly against the local database (so the test process
+can act as admin) and spawns a server on PORT 5099 for the HTTP checks. It creates
+throwaway users/communities and cleans them up. Re-run: `node phase-security-test.js`
+(it starts its own server). The phase 77, 78a, 78b, 79a, 80a and sign-up suites and
+`npm run build` still pass.
+
+### Legal removals reach every read surface
+- [ ] Admin `legalRemove` of a **concept** also hides and holds every edge where the
+  concept is the child, so the question drops out of search, the root list, children,
+  graph view, placements and copy at once; `migrate.js` carries an idempotent backfill
+  that applies the same to concepts already held (runs twice cleanly, no-op the second
+  time)
+- [ ] A legally-removed question returns 404 on `GET /concepts/:id`, reads as "Removed
+  question" from `GET /concepts/names/batch`, and is absent from `/concepts/:id/parents`
+  (including as a parent of a visible child), `/concepts/:id/bridges`, `/concepts/:id/subtree`,
+  `/concepts/batch-children-for-diff`, `/concepts/search`, `/concepts/graph`,
+  `/feedback/edge/:edgeId`, combos, tunnels and the data export — checked as guest,
+  reader and owner. An owner-soft-deleted (not legally held) question still reads, so
+  breadcrumbs and restore flows are unchanged
+- [ ] A legally-removed **link** is absent from `/votes/web-links/by-url`,
+  `/votes/web-links/votes/me`, `/votes/me/all`, `/votes/web-links/:edgeId`,
+  `/votes/web-links/:linkId/location`, combo links and the export
+- [ ] A new placement of a held question is refused (409 `legal_hold`) in create-root,
+  create-child and import; copy never carries held content
+- [ ] Restore clears the hold and unhides, but leaves an edge hidden when it is
+  soft-deleted or at the flag threshold, and leaves it held when another active removal
+  still covers it (concept + edge overlap); the change-history mark is cleared and any
+  other still-active removal re-applied
+
+### Safer defaults
+- [ ] The dev ORCID routes and the skipped ORCID existence check are enabled only when
+  `ENABLE_DEV_AUTH=true` AND `NODE_ENV` is not `production` (404 otherwise, including a
+  misconfigured production); `.env.example` documents the flag and `.env` is never
+  committed
+- [ ] Login runs a bcrypt compare against a fixed hash when the account does not exist,
+  so a missing user is not measurably faster than a wrong password; both return 401
+- [ ] `renderTemplate` HTML-escapes every interpolated value; the three existing email
+  links still resolve (escaped `&` entities in an href)
+
+### Limits, fetching, headers
+- [ ] In-memory per-IP limiters return 429 with a plain sentence: search 120/min, graph
+  and subtree 60/min each, the two legal forms 10/hour, begin-registration and
+  register-with-orcid 30/hour; copy dry runs are limited to 30/hour per user (real
+  copies keep their own 10/day limit); the frontend surfaces 429s without forcing a
+  logout
+- [ ] `ogTitleFetcher` follows redirects by hand (max 5), validates every resolved
+  address and pins the connection to it (so a second lookup cannot swap the IP), keeps
+  TLS host-name validation, and blocks private/loopback/link-local, IPv4-mapped IPv6,
+  100.64.0.0/10, multicast and reserved ranges; a URL resolving to or redirecting to a
+  private address returns null
+- [ ] `helmet` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: strict-origin-when-cross-origin`, HSTS in production only, and no
+  `X-Powered-By`; the CSP carries only `frame-ancestors 'none'`, `object-src 'none'`
+  and `base-uri 'self'` (no script/style/default-src directives)
+- [ ] `PATCH /api/users/me` draws on the same 5/hour/user budget as
+  `POST /me/send-verification` when the email actually changes; saving the same address
+  (any case) does not count
+
 **END OF TESTING CHECKLIST**

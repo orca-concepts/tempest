@@ -4,6 +4,7 @@ const conceptsController = require('../controllers/conceptsController');
 const authenticateToken = require('../middleware/auth');
 const { optionalAuth } = require('../middleware/auth');
 const { rootConceptCreateLimiter, childConceptCreateLimiter } = require('../utils/userRateLimiter');
+const { searchLimiter, graphLimiter, subtreeLimiter } = require('../utils/securityLimiters');
 
 // GET routes use optionalAuth — guests can browse read-only
 // POST routes use authenticateToken — must be logged in to create
@@ -11,14 +12,14 @@ const { rootConceptCreateLimiter, childConceptCreateLimiter } = require('../util
 router.get('/root', optionalAuth, conceptsController.getRootConcepts);
 // Phase 72d: graph view (guest-accessible). Registered before `/:id` so the
 // literal `/graph` path isn't captured by the id param.
-router.get('/graph', optionalAuth, conceptsController.getGraph);
+router.get('/graph', optionalAuth, graphLimiter, conceptsController.getGraph);
 router.get('/attributes', optionalAuth, conceptsController.getAttributes);
-router.get('/search', optionalAuth, conceptsController.searchConcepts);
+router.get('/search', optionalAuth, searchLimiter, conceptsController.searchConcepts);
 router.get('/names/batch', optionalAuth, conceptsController.getConceptNames);
 router.get('/:id/community', optionalAuth, conceptsController.getConceptCommunity);
 router.get('/:id/parents', optionalAuth, conceptsController.getConceptParents);
 router.get('/:id/votesets', optionalAuth, conceptsController.getVoteSets);
-router.get('/:id/subtree', optionalAuth, conceptsController.getSubtree);
+router.get('/:id/subtree', optionalAuth, subtreeLimiter, conceptsController.getSubtree);
 router.get('/:id/bridges', optionalAuth, conceptsController.getConceptBridges);
 router.get('/:id', optionalAuth, conceptsController.getConceptWithChildren);
 

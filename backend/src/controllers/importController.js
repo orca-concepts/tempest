@@ -670,9 +670,17 @@ const importController = {
 
             // Resolve concept (reuse same-text in community).
             let conceptId;
-            const existingConcept = await client.query('SELECT id FROM concepts WHERE community_id = $1 AND LOWER(name) = LOWER($2)', [communityId, q.text]);
-            if (existingConcept.rows.length) conceptId = existingConcept.rows[0].id;
-            else conceptId = (await client.query('INSERT INTO concepts (name, created_by, community_id) VALUES ($1, $2, $3) RETURNING id', [q.text, userId, communityId])).rows[0].id;
+            const existingConcept = await client.query('SELECT id, legal_hold FROM concepts WHERE community_id = $1 AND LOWER(name) = LOWER($2)', [communityId, q.text]);
+            if (existingConcept.rows.length) {
+              // Security sweep (item 6): a held question must not gain a new placement
+              // through an import that reuses its concept row.
+              if (existingConcept.rows[0].legal_hold) {
+                lists.conflicts.push({ id: q.id, text: q.text, reason: 'a question with that name is held for legal reasons' });
+                resolvedEdge.set(q.id, { deleted: true });
+                continue;
+              }
+              conceptId = existingConcept.rows[0].id;
+            } else conceptId = (await client.query('INSERT INTO concepts (name, created_by, community_id) VALUES ($1, $2, $3) RETURNING id', [q.text, userId, communityId])).rows[0].id;
 
             // Cycle via concept reuse (concept already an ancestor at this placement).
             if (targetPath.includes(conceptId)) {

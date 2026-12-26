@@ -5,6 +5,7 @@ const importController = require('../controllers/importController');
 const authenticateToken = require('../middleware/auth');
 const { optionalAuth } = require('../middleware/auth');
 const { importLimiter } = require('../utils/userRateLimiter');
+const { copyDryRunLimiter } = require('../utils/securityLimiters');
 
 // GET routes use optionalAuth — guests can browse read-only.
 // POST requires login.
@@ -25,7 +26,7 @@ router.post('/:id/contributors/remove', authenticateToken, communitiesController
 router.post('/:id/import', authenticateToken, importLimiter, importController.importGraph);
 // Phase 75c: copy a community (any logged-in user; curated result; in-controller
 // daily rate limit).
-router.post('/:id/copy', authenticateToken, communitiesController.copyCommunity);
+router.post('/:id/copy', authenticateToken, copyDryRunLimiter, communitiesController.copyCommunity);
 // Phase 79a: weekly "What changed" digest (guest). Registered before the `/:slug`
 // catch-all so the two-segment path resolves here.
 router.get('/:slug/changes', optionalAuth, communitiesController.getCommunityChanges);

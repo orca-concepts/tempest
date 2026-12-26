@@ -104,6 +104,7 @@ const getCombo = async (req, res) => {
        LEFT JOIN concepts parent_c ON parent_c.id = e.parent_id
        JOIN attributes a ON a.id = e.attribute_id
        WHERE ce.combo_id = $1
+         AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
        ORDER BY ce.added_at DESC`,
       [comboId]
     );
@@ -603,7 +604,8 @@ const getComboLinks = async (req, res) => {
       -- One vote per user per link.
       LEFT JOIN concept_link_votes clv ON clv.concept_link_id = cl.id
       WHERE ce.combo_id = $1
-        AND e.is_hidden = false
+        AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+        AND cl.legal_hold = false
       GROUP BY cl.id, cl.edge_id, e.child_id, child_c.name,
                e.parent_id, parent_c.name, e.graph_path, a.name,
                cl.url, cl.title, cl.comment, cl.added_by, u.username, cl.created_at

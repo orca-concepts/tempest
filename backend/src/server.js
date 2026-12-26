@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const rateLimitStore = require('./utils/pgRateLimitStore');
 require('dotenv').config();
 
@@ -28,6 +29,32 @@ const PORT = process.env.PORT || 5000;
 // which makes IP-keyed rate limiters work correctly in production.
 // Must be set before any rate limiter or route mounts.
 app.set('trust proxy', 2);
+
+// Security sweep (item 12): baseline security headers via helmet. Deliberately
+// minimal — nosniff, no framing (X-Frame-Options: DENY + CSP frame-ancestors),
+// strict-origin-when-cross-origin referrers, HSTS in production only, and no
+// X-Powered-By. The CSP carries ONLY frame-ancestors/object-src/base-uri — no
+// script-src/style-src yet (useDefaults:false, so there is no default-src fallback
+// either); those rules need testing against the live site before being added.
+app.disable('x-powered-by');
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: false,
+    // No default-src on purpose: a default-src would act as a fallback for script-src
+    // and style-src, which we are deliberately not setting yet (they need testing on
+    // the live site). Only the three directives below are emitted.
+    directives: {
+      'default-src': helmet.contentSecurityPolicy.dangerouslyDisableDefaultSrc,
+      'frame-ancestors': ["'none'"],
+      'object-src': ["'none'"],
+      'base-uri': ["'self'"],
+    },
+  },
+  frameguard: { action: 'deny' },
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  // HSTS only in production (never instruct browsers to force HTTPS on localhost).
+  hsts: process.env.NODE_ENV === 'production' ? undefined : false,
+}));
 
 // CORS configuration
 const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')

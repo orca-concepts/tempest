@@ -1,76 +1,177 @@
 // ogTitleFetcher.js — Server-side Open Graph title extraction with SSRF protections.
 //
-// SSRF defense: Before making any HTTP request, the target hostname is resolved
-// via DNS and the resulting IP is checked against private/loopback/link-local
-// ranges. This prevents attackers from submitting URLs that redirect to internal
-// services (e.g., http://localhost, http://169.254.169.254 for cloud metadata).
-// Each redirect hop is re-validated to block redirect-based SSRF bypasses.
+// Security sweep (item 11): hardened against DNS-rebinding and redirect-based SSRF.
+//   - Redirects are followed BY HAND (at most 5). Every hop's hostname is resolved
+//     and every resolved address validated BEFORE connecting.
+//   - The connection is PINNED to the exact validated IP (via the agent `lookup`
+//     hook), so a second DNS lookup at connect time cannot swap in an internal IP
+//     (time-of-check/time-of-use rebinding).
+//   - TLS still validates the certificate against the real hostname (servername is
+//     the hostname; rejectUnauthorized stays on), so pinning the IP is safe.
+//   - Blocked ranges include private/loopback/link-local, IPv4-mapped IPv6,
+//     100.64.0.0/10 (CGNAT), multicast and reserved ranges.
+//   - 5s timeout per hop, 64 KB body cap, http(s) only. Never throws — returns null.
 
+const http = require('http');
+const https = require('https');
 const dns = require('dns');
 const net = require('net');
+const { URL } = require('url');
 
-// --- Private IP range checks ---
+const MAX_REDIRECTS = 5;
+const TIMEOUT_MS = 5000;
+const MAX_BYTES = 64 * 1024;
 
-function isPrivateIPv4(ip) {
+// --- Blocked IP range checks ---
+
+function isBlockedIPv4(ip) {
   const parts = ip.split('.').map(Number);
-  if (parts.length !== 4) return true; // malformed = reject
-  const [a, b] = parts;
-  if (a === 10) return true;                          // 10.0.0.0/8
-  if (a === 172 && b >= 16 && b <= 31) return true;   // 172.16.0.0/12
-  if (a === 192 && b === 168) return true;             // 192.168.0.0/16
-  if (a === 127) return true;                          // 127.0.0.0/8
-  if (a === 169 && b === 254) return true;             // 169.254.0.0/16
-  if (a === 0) return true;                            // 0.0.0.0/8
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = parts;
+  if (a === 0) return true;                               // 0.0.0.0/8 "this network"
+  if (a === 10) return true;                              // 10.0.0.0/8 private
+  if (a === 100 && b >= 64 && b <= 127) return true;      // 100.64.0.0/10 CGNAT
+  if (a === 127) return true;                             // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true;                // 169.254.0.0/16 link-local (incl. cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true;       // 172.16.0.0/12 private
+  if (a === 192 && b === 0 && c === 0) return true;        // 192.0.0.0/24 IETF protocol
+  if (a === 192 && b === 0 && c === 2) return true;        // 192.0.2.0/24 TEST-NET-1
+  if (a === 192 && b === 168) return true;                 // 192.168.0.0/16 private
+  if (a === 198 && (b === 18 || b === 19)) return true;    // 198.18.0.0/15 benchmark
+  if (a === 198 && b === 51 && c === 100) return true;     // 198.51.100.0/24 TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true;      // 203.0.113.0/24 TEST-NET-3
+  if (a >= 224 && a <= 239) return true;                   // 224.0.0.0/4 multicast
+  if (a >= 240) return true;                               // 240.0.0.0/4 reserved + 255.255.255.255 broadcast
   return false;
 }
 
-function isPrivateIPv6(ip) {
-  const normalized = ip.toLowerCase();
-  if (normalized === '::1') return true;               // loopback
-  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // fc00::/7
-  if (normalized.startsWith('fe8') || normalized.startsWith('fe9') ||
-      normalized.startsWith('fea') || normalized.startsWith('feb')) return true; // fe80::/10
+function isBlockedIPv6(ip) {
+  let n = ip.toLowerCase();
+  const pct = n.indexOf('%');
+  if (pct !== -1) n = n.slice(0, pct);                     // drop zone id
+  if (n === '::' || n === '::1') return true;              // unspecified / loopback
+  // IPv4-mapped (::ffff:a.b.c.d) or -compatible: validate the embedded IPv4.
+  if (n.includes('.')) {
+    const quad = n.slice(n.lastIndexOf(':') + 1);
+    if (net.isIPv4(quad)) return isBlockedIPv4(quad);
+    return true; // dotted but not a clean quad = reject
+  }
+  if (n.startsWith('fc') || n.startsWith('fd')) return true;   // fc00::/7 unique-local
+  if (n.startsWith('fe8') || n.startsWith('fe9') ||
+      n.startsWith('fea') || n.startsWith('feb')) return true; // fe80::/10 link-local
+  if (n.startsWith('ff')) return true;                         // ff00::/8 multicast
   return false;
 }
 
-function isPrivateIP(ip) {
-  if (net.isIPv4(ip)) return isPrivateIPv4(ip);
-  if (net.isIPv6(ip)) return isPrivateIPv6(ip);
+function isBlockedIP(ip) {
+  if (net.isIPv4(ip)) return isBlockedIPv4(ip);
+  if (net.isIPv6(ip)) return isBlockedIPv6(ip);
   return true; // unknown format = reject
 }
 
-// Resolve hostname and check against private ranges
-async function validateHost(hostname) {
-  // If the hostname is already an IP literal, check it directly
+// Resolve every address for a hostname and return ONE validated IP to pin the
+// connection to. Returns null if resolution fails or ANY resolved address is
+// blocked (so a rebinding record that returns both a public and an internal IP is
+// refused outright).
+async function resolvePinnedAddress(hostname) {
   if (net.isIP(hostname)) {
-    return !isPrivateIP(hostname);
+    return isBlockedIP(hostname) ? null : { address: hostname, family: net.isIPv6(hostname) ? 6 : 4 };
   }
+  let records;
   try {
-    const { address } = await dns.promises.lookup(hostname);
-    return !isPrivateIP(address);
+    records = await dns.promises.lookup(hostname, { all: true });
   } catch {
-    return false; // DNS failure = reject
+    return null;
   }
+  if (!records || records.length === 0) return null;
+  for (const r of records) {
+    if (isBlockedIP(r.address)) return null;
+  }
+  return { address: records[0].address, family: records[0].family };
 }
 
 // --- HTML title extraction via regex (no external parser needed) ---
 
 function extractTitle(html) {
-  // Priority 1: og:title
   const ogMatch = html.match(/<meta[^>]+property\s*=\s*["']og:title["'][^>]+content\s*=\s*["']([^"']+)["']/i)
     || html.match(/<meta[^>]+content\s*=\s*["']([^"']+)["'][^>]+property\s*=\s*["']og:title["']/i);
   if (ogMatch) return ogMatch[1];
 
-  // Priority 2: twitter:title
   const twMatch = html.match(/<meta[^>]+name\s*=\s*["']twitter:title["'][^>]+content\s*=\s*["']([^"']+)["']/i)
     || html.match(/<meta[^>]+content\s*=\s*["']([^"']+)["'][^>]+name\s*=\s*["']twitter:title["']/i);
   if (twMatch) return twMatch[1];
 
-  // Priority 3: <title>
   const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
   if (titleMatch) return titleMatch[1];
 
   return null;
+}
+
+// Perform ONE request to the validated+pinned target. Resolves to
+// { redirect: location } for a 3xx, { html } for a 200 HTML body, or null.
+function requestOnce(targetUrl, pinned) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+
+    let parsed;
+    try { parsed = new URL(targetUrl); } catch { return done(null); }
+    const isHttps = parsed.protocol === 'https:';
+    const lib = isHttps ? https : http;
+
+    const options = {
+      protocol: parsed.protocol,
+      hostname: parsed.hostname,
+      port: parsed.port || (isHttps ? 443 : 80),
+      path: (parsed.pathname || '/') + (parsed.search || ''),
+      method: 'GET',
+      headers: {
+        'User-Agent': 'OrcaBot/1.0 (+https://orcaconcepts.org)',
+        'Accept': 'text/html, */*;q=0.1',
+        Host: parsed.host,
+      },
+      // Pin: Node connects to the already-validated IP; the hostname is still used
+      // for the Host header and (https) TLS SNI + certificate validation.
+      lookup: (host, opts, cb) => cb(null, pinned.address, pinned.family),
+      servername: isHttps ? parsed.hostname : undefined,
+      // rejectUnauthorized defaults to true — certificates are checked.
+    };
+
+    let req;
+    try {
+      req = lib.request(options, (res) => {
+        const status = res.statusCode;
+        if ([301, 302, 303, 307, 308].includes(status)) {
+          res.resume();
+          return done({ redirect: res.headers.location || null });
+        }
+        if (status !== 200) { res.resume(); return done(null); }
+        const ct = (res.headers['content-type'] || '').toLowerCase();
+        if (!ct.includes('text/html') && !ct.startsWith('text/')) { res.resume(); return done(null); }
+
+        const chunks = [];
+        let total = 0;
+        let capped = false;
+        res.on('data', (c) => {
+          if (capped) return;
+          chunks.push(c);
+          total += c.length;
+          if (total >= MAX_BYTES) {
+            capped = true;
+            req.destroy();
+            done({ html: Buffer.concat(chunks).toString('utf-8') });
+          }
+        });
+        res.on('end', () => done({ html: Buffer.concat(chunks).toString('utf-8') }));
+        res.on('error', () => done(null));
+      });
+    } catch {
+      return done(null);
+    }
+    req.on('error', () => done(null));
+    req.setTimeout(TIMEOUT_MS, () => { req.destroy(); done(null); });
+    req.end();
+  });
 }
 
 /**
@@ -80,84 +181,35 @@ function extractTitle(html) {
  */
 async function fetchOgTitle(url) {
   try {
-    // Validate URL format
-    let parsed;
-    try {
-      parsed = new URL(url);
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
+    let current = String(url);
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      let parsed;
+      try { parsed = new URL(current); } catch { return null; }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
 
-    // SSRF check: resolve hostname and block private IPs
-    const hostSafe = await validateHost(parsed.hostname);
-    if (!hostSafe) return null;
+      const pinned = await resolvePinnedAddress(parsed.hostname);
+      if (!pinned) return null;
 
-    // Fetch with timeout and redirect handling
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+      const result = await requestOnce(current, pinned);
+      if (!result) return null;
 
-    let response;
-    try {
-      response = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'OrcaBot/1.0 (+https://orcaconcepts.org)',
-          'Accept': 'text/html, */*;q=0.1',
-        },
-        redirect: 'follow', // Node fetch follows redirects automatically
-      });
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    if (!response.ok) return null;
-
-    // After redirects, re-validate the final URL's host (redirect-based SSRF bypass defense)
-    if (response.url && response.url !== url) {
-      try {
-        const finalParsed = new URL(response.url);
-        const finalSafe = await validateHost(finalParsed.hostname);
-        if (!finalSafe) return null;
-      } catch {
-        return null;
+      if (result.redirect) {
+        if (hop === MAX_REDIRECTS) return null; // too many redirects
+        let next;
+        try { next = new URL(result.redirect, current).toString(); } catch { return null; }
+        current = next;
+        continue; // re-resolve + re-validate the new host before connecting
       }
+
+      const rawTitle = extractTitle(result.html);
+      if (!rawTitle) return null;
+      const cleaned = rawTitle.replace(/[\r\n]+/g, ' ').trim();
+      return cleaned.substring(0, 255) || null;
     }
-
-    // Check Content-Type — only parse HTML-ish responses
-    const contentType = response.headers.get('content-type') || '';
-    if (!contentType.includes('text/html') && !contentType.startsWith('text/')) {
-      return null;
-    }
-
-    // Read only the first 64KB to avoid downloading huge pages
-    const reader = response.body.getReader();
-    const chunks = [];
-    let totalBytes = 0;
-    const MAX_BYTES = 64 * 1024;
-
-    while (totalBytes < MAX_BYTES) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      totalBytes += value.length;
-    }
-    reader.cancel(); // stop reading the rest
-
-    const html = Buffer.concat(chunks).toString('utf-8');
-
-    const rawTitle = extractTitle(html);
-    if (!rawTitle) return null;
-
-    // Clean up: trim whitespace, collapse newlines, cap at 255 chars
-    const cleaned = rawTitle.replace(/[\r\n]+/g, ' ').trim();
-    return cleaned.substring(0, 255) || null;
+    return null;
   } catch {
-    // Timeout, network error, abort, etc. — all return null
     return null;
   }
 }
 
-module.exports = { fetchOgTitle };
+module.exports = { fetchOgTitle, isBlockedIP, resolvePinnedAddress };

@@ -10,7 +10,9 @@
 //     the hostname; rejectUnauthorized stays on), so pinning the IP is safe.
 //   - Blocked ranges include private/loopback/link-local, IPv4-mapped IPv6,
 //     100.64.0.0/10 (CGNAT), multicast and reserved ranges.
-//   - 5s timeout per hop, 64 KB body cap, http(s) only. Never throws — returns null.
+//   - 5s per-hop timeout and an 8s overall wall-clock deadline (covering a slow page
+//     that trickles bytes, not just a silent socket), 64 KB body cap, http(s) only.
+//     Never throws — returns null.
 
 const http = require('http');
 const https = require('https');
@@ -19,7 +21,8 @@ const net = require('net');
 const { URL } = require('url');
 
 const MAX_REDIRECTS = 5;
-const TIMEOUT_MS = 5000;
+const TIMEOUT_MS = 5000;        // per-hop socket inactivity timeout
+const OVERALL_TIMEOUT_MS = 8000; // wall-clock cap for the whole fetch, redirects included
 const MAX_BYTES = 64 * 1024;
 
 // --- Blocked IP range checks ---
@@ -73,9 +76,17 @@ function isBlockedIP(ip) {
 // connection to. Returns null if resolution fails or ANY resolved address is
 // blocked (so a rebinding record that returns both a public and an internal IP is
 // refused outright).
-async function resolvePinnedAddress(hostname) {
+//
+// `allow` is an optional Set of IP strings the caller explicitly permits even if
+// they are in a blocked range. It is ONLY ever passed by the test harness (via the
+// fetchOgTitle options argument) so a local server can be reached; it is never read
+// from the environment or a default, so production never bypasses the block.
+async function resolvePinnedAddress(hostname, allow) {
+  const permitted = (ip) => !!(allow && allow.has(ip));
   if (net.isIP(hostname)) {
-    return isBlockedIP(hostname) ? null : { address: hostname, family: net.isIPv6(hostname) ? 6 : 4 };
+    return (isBlockedIP(hostname) && !permitted(hostname))
+      ? null
+      : { address: hostname, family: net.isIPv6(hostname) ? 6 : 4 };
   }
   let records;
   try {
@@ -85,7 +96,7 @@ async function resolvePinnedAddress(hostname) {
   }
   if (!records || records.length === 0) return null;
   for (const r of records) {
-    if (isBlockedIP(r.address)) return null;
+    if (isBlockedIP(r.address) && !permitted(r.address)) return null;
   }
   return { address: records[0].address, family: records[0].family };
 }
@@ -107,12 +118,19 @@ function extractTitle(html) {
   return null;
 }
 
-// Perform ONE request to the validated+pinned target. Resolves to
-// { redirect: location } for a 3xx, { html } for a 200 HTML body, or null.
-function requestOnce(targetUrl, pinned) {
+// Perform ONE request to the validated+pinned target, bounded by `timeoutMs` of
+// wall-clock (not just socket silence). Resolves to { redirect: location } for a
+// 3xx, { html } for a 200 HTML body, or null.
+function requestOnce(targetUrl, pinned, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
-    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    let hardTimer = null;
+    const done = (v) => {
+      if (settled) return;
+      settled = true;
+      if (hardTimer) clearTimeout(hardTimer);
+      resolve(v);
+    };
 
     let parsed;
     try { parsed = new URL(targetUrl); } catch { return done(null); }
@@ -131,8 +149,14 @@ function requestOnce(targetUrl, pinned) {
         Host: parsed.host,
       },
       // Pin: Node connects to the already-validated IP; the hostname is still used
-      // for the Host header and (https) TLS SNI + certificate validation.
-      lookup: (host, opts, cb) => cb(null, pinned.address, pinned.family),
+      // for the Host header and (https) TLS SNI + certificate validation. Node 20+
+      // calls the lookup hook with { all: true } and expects an array of records; it
+      // uses the (host, opts, cb) form otherwise. Answer both, or the connection
+      // never resolves and every fetch returns null.
+      lookup: (host, opts, cb) => {
+        if (opts && opts.all) return cb(null, [{ address: pinned.address, family: pinned.family }]);
+        return cb(null, pinned.address, pinned.family);
+      },
       servername: isHttps ? parsed.hostname : undefined,
       // rejectUnauthorized defaults to true — certificates are checked.
     };
@@ -169,7 +193,11 @@ function requestOnce(targetUrl, pinned) {
       return done(null);
     }
     req.on('error', () => done(null));
+    // Per-hop socket inactivity timeout...
     req.setTimeout(TIMEOUT_MS, () => { req.destroy(); done(null); });
+    // ...plus an absolute wall-clock cap for this hop, so a page that trickles bytes
+    // (resetting the inactivity timer forever) still cannot hold the request open.
+    hardTimer = setTimeout(() => { try { req.destroy(); } catch (_) {} done(null); }, Math.max(1, timeoutMs));
     req.end();
   });
 }
@@ -178,19 +206,31 @@ function requestOnce(targetUrl, pinned) {
  * Fetch the Open Graph (or fallback) title for a URL.
  * Returns a trimmed title string (max 255 chars) or null on any failure.
  * Never throws — all errors are caught and return null.
+ *
+ * @param {string} url
+ * @param {{ allowAddress?: string|string[] }} [opts] — test-only: IP(s) to permit
+ *   even in a blocked range so a local server can be reached. Never used in
+ *   production (no env/default source).
  */
-async function fetchOgTitle(url) {
+async function fetchOgTitle(url, opts = {}) {
   try {
+    const allow = opts && opts.allowAddress
+      ? new Set(Array.isArray(opts.allowAddress) ? opts.allowAddress : [opts.allowAddress])
+      : null;
+    const deadline = Date.now() + OVERALL_TIMEOUT_MS;
     let current = String(url);
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (Date.now() >= deadline) return null; // overall wall-clock cap hit
+
       let parsed;
       try { parsed = new URL(current); } catch { return null; }
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
 
-      const pinned = await resolvePinnedAddress(parsed.hostname);
+      const pinned = await resolvePinnedAddress(parsed.hostname, allow);
       if (!pinned) return null;
 
-      const result = await requestOnce(current, pinned);
+      const budget = Math.max(1, Math.min(TIMEOUT_MS, deadline - Date.now()));
+      const result = await requestOnce(current, pinned, budget);
       if (!result) return null;
 
       if (result.redirect) {

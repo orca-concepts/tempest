@@ -273,8 +273,11 @@ const usersController = {
            FROM concept_links cl
            LEFT JOIN edges e ON e.id = cl.edge_id
            LEFT JOIN concepts c ON c.id = e.child_id
-           -- Security sweep: a legally-removed link is not re-served, even to its author.
-           WHERE cl.added_by = $1 AND cl.legal_hold = false`,
+           -- Security sweep: a legally-removed link, or a link on a legally-removed
+           -- edge/question (whose name would otherwise show), is not re-served.
+           WHERE cl.added_by = $1 AND cl.legal_hold = false
+             AND (e.legal_hold = false OR e.legal_hold IS NULL)
+             AND (c.legal_hold = false OR c.legal_hold IS NULL)`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: web_links failed:', e.message); return []; }),
 
@@ -306,7 +309,11 @@ const usersController = {
            FROM votes v
            LEFT JOIN edges e ON e.id = v.edge_id
            LEFT JOIN concepts c ON c.id = e.child_id
-           WHERE v.user_id = $1`,
+           -- Security sweep: omit a save whose edge/question is legally removed, so its
+           -- name is not re-served through the export.
+           WHERE v.user_id = $1
+             AND (e.legal_hold = false OR e.legal_hold IS NULL)
+             AND (c.legal_hold = false OR c.legal_hold IS NULL)`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: graph_votes failed:', e.message); return []; }),
 

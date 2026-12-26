@@ -1465,7 +1465,7 @@ email from the request body.
 
 ## Security sweep hardening (December 2026)
 
-Scripted coverage lives in `backend/phase-security-test.js` (57 checks, all passing),
+Scripted coverage lives in `backend/phase-security-test.js` (71 checks, all passing),
 which drives the controllers directly against the local database (so the test process
 can act as admin) and spawns a server on PORT 5099 for the HTTP checks. It creates
 throwaway users/communities and cleans them up. Re-run: `node phase-security-test.js`
@@ -1523,5 +1523,31 @@ throwaway users/communities and cleans them up. Re-run: `node phase-security-tes
 - [ ] `PATCH /api/users/me` draws on the same 5/hour/user budget as
   `POST /me/send-verification` when the email actually changes; saving the same address
   (any case) does not count
+
+### Fix pass (December 2026)
+- [ ] `ogTitleFetcher` answers the Node-20 lookup hook in both forms (an array for
+  `{ all: true }`, otherwise `(address, family)`), so a local test server returns its
+  `<title>` and a redirect is followed to a page; an 8s overall deadline (redirects
+  included) stops a slow redirect chain even though each hop stays under the per-hop
+  timeout. The local loopback address is reachable only through the test-only
+  `allowAddress` argument — the same URL without it returns null (no env/default bypass)
+- [ ] `helmet` is pinned to `^8.3.1` (v9 requires Node 22) and emits the same headers
+- [ ] Moderation: `GET /moderation/hidden/:parentId` excludes legally-held edges and
+  concepts; voting on, commenting on, reading comments for, or unhiding a legally-held
+  edge is refused (404/403)
+- [ ] One shared `namesForIds` helper ("Removed question" for suppressed ids) resolves
+  every parent/path name returned to a non-admin: concepts (`nestedLocations`, search
+  placement ancestor names, `names/batch`), votes (`by-url`, `votes/me`, `me/all`,
+  `/saved`), combos, tunnels, and the data export
+- [ ] A removed question with a VISIBLE sub-question (link, vote, feedback) and a second
+  deeper placement: the removed text appears in NO response of any legal/moderation read
+  route for a guest, reader, voter or owner; the sub-question stays reachable; a restore
+  brings the text back
+- [ ] Feedback snapshots on the card, the page panel and the owners' inbox show "Removed
+  question" / "Removed" for a removed question or a removed link — the stored snapshot is
+  unchanged, so a restore brings the real text back
+- [ ] The "What changed" digest and the follows list resolve names only from edges that
+  are visible with every ancestor visible, so a removed question — or a visible
+  sub-question under a removed goal — never surfaces its text there
 
 **END OF TESTING CHECKLIST**

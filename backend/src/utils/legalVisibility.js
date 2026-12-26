@@ -56,4 +56,22 @@ async function isConceptLegallySuppressed(id, client = pool) {
   return set.has(n);
 }
 
-module.exports = { findLegallySuppressedConceptIds, isConceptLegallySuppressed };
+// The one place a set of concept ids is turned into display names for a non-admin.
+// Returns a Map id -> name, substituting "Removed question" for any id whose name is
+// legally suppressed (per findLegallySuppressedConceptIds). Use this anywhere a
+// PARENT name or a PATH / breadcrumb name is returned, so a removed question's text
+// never leaks via a still-visible sub-question's ancestry. One suppression query +
+// one name query regardless of list size.
+async function namesForIds(ids, client = pool) {
+  const list = [...new Set((Array.isArray(ids) ? ids : [ids])
+    .map((n) => parseInt(n, 10))
+    .filter(Number.isInteger))];
+  const map = new Map();
+  if (list.length === 0) return map;
+  const suppressed = await findLegallySuppressedConceptIds(list, client);
+  const res = await client.query('SELECT id, name FROM concepts WHERE id = ANY($1::int[])', [list]);
+  for (const r of res.rows) map.set(r.id, suppressed.has(r.id) ? 'Removed question' : r.name);
+  return map;
+}
+
+module.exports = { findLegallySuppressedConceptIds, isConceptLegallySuppressed, namesForIds };

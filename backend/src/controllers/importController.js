@@ -22,8 +22,29 @@ const pool = require('../config/database');
 const communityAccess = require('../utils/communityAccess');
 const safeBrowsing = require('../utils/safeBrowsing');
 const conceptsController = require('./conceptsController');
+const changeHistory = require('../utils/changeHistory');
 
 const { applyPathRewrite } = conceptsController._restructure;
+
+// Phase 78a: the file's tags object → ordered [{ group, value }] labels for the
+// given side, from the already-validated groupByKey. Used to fold a new item's tags
+// into its `added` event (Rule 7), with no DB read.
+function fileTagsToLabels(tags, side, groupByKey) {
+  const out = [];
+  if (!tags) return out;
+  for (const gkey of Object.keys(tags)) {
+    const g = groupByKey.get(gkey);
+    if (!g) continue;
+    if (g.appliesTo !== 'both' && g.appliesTo !== side) continue;
+    let vks = tags[gkey] || [];
+    if (!g.multi && vks.length > 1) vks = vks.slice(0, 1);
+    for (const vk of vks) {
+      const label = g.values.get(trimmed(vk));
+      if (label) out.push({ group: g.name, value: label });
+    }
+  }
+  return out;
+}
 
 const TEXT_MAX = 255;
 const URL_MAX = 2048;
@@ -267,10 +288,21 @@ function validateFile(file, removeIds) {
 
 // ── Apply helpers ──────────────────────────────────────────────────────────
 
+// Phase 78a: a tag group's definition { group, appliesTo, multi, values } read on
+// the client (matches tagsController.groupDef) for tag_definitions_changed events.
+async function groupDefIn(client, gid) {
+  const g = (await client.query('SELECT name, applies_to, multi FROM tag_groups WHERE id = $1', [gid])).rows[0];
+  if (!g) return null;
+  const vs = (await client.query('SELECT label FROM tag_values WHERE group_id = $1 ORDER BY position, id', [gid])).rows.map((r) => r.label);
+  return { group: g.name, appliesTo: g.applies_to, multi: g.multi, values: vs };
+}
+
 // Resolve (and record) the tag groups/values declared in the file. Creates by key
 // when missing, reusing an existing same-name group/value (keeping owner names).
+// Fix #3 (rule 9): records one tag_definitions_changed per group it creates or
+// extends (adds a value to), on the import batch `rec`.
 // Returns { groupMeta: Map(key→{gid, appliesTo, multi}), valueId: Map(`gkey:vkey`→vid), warnings }.
-async function resolveTags(client, sourceId, communityId, groupByKey, userId, map) {
+async function resolveTags(client, sourceId, communityId, groupByKey, userId, map, rec) {
   const groupMeta = new Map();
   const valueId = new Map();
   const warnings = [];
@@ -280,6 +312,7 @@ async function resolveTags(client, sourceId, communityId, groupByKey, userId, ma
   for (const g of groupByKey.values()) {
     const mapped = map.get(`tag_group:${g.key}`);
     let gid = null;
+    let createdGroup = false;
     if (mapped && mapped.tag_group_id) {
       const exists = await client.query('SELECT id, applies_to, multi FROM tag_groups WHERE id = $1', [mapped.tag_group_id]);
       if (exists.rows.length) {
@@ -302,11 +335,16 @@ async function resolveTags(client, sourceId, communityId, groupByKey, userId, ma
           [communityId, g.name, g.appliesTo, g.multi, g.showOnCards, pos, userId]
         );
         gid = ins.rows[0].id;
+        createdGroup = true;
         groupCount++;
         groupMeta.set(g.key, { gid, appliesTo: g.appliesTo, multi: g.multi });
       }
       await upsertMap(client, sourceId, 'tag_group', g.key, { tag_group_id: gid });
     }
+
+    // The group's definition before this import added any values (null if created now).
+    const beforeDef = createdGroup ? null : await groupDefIn(client, gid);
+    let extended = false;
 
     // Values
     let valueCount = (await client.query('SELECT COUNT(*)::int AS c FROM tag_values WHERE group_id = $1', [gid])).rows[0].c;
@@ -328,10 +366,16 @@ async function resolveTags(client, sourceId, communityId, groupByKey, userId, ma
           const ins = await client.query('INSERT INTO tag_values (group_id, label, position) VALUES ($1, $2, $3) RETURNING id', [gid, label, pos]);
           vid = ins.rows[0].id;
           valueCount++;
+          extended = true;
         }
         await upsertMap(client, sourceId, 'tag_value', vmapKey, { tag_value_id: vid });
       }
       valueId.set(vmapKey, vid);
+    }
+
+    // Rule 9: one tag_definitions_changed per group created or extended this import.
+    if (rec && (createdGroup || extended)) {
+      rec.add({ kind: 'tag_definitions_changed', before: beforeDef, after: await groupDefIn(client, gid) });
     }
   }
   return { groupMeta, valueId, warnings };
@@ -429,7 +473,16 @@ async function moveEdge(client, edge, newParentFullPath) {
     if (e.restructureCode === 'conflict') return { ok: false, reason: 'a question with the same name already exists at the destination' };
     throw e;
   }
-  return { ok: true };
+  // Phase 78a: report the move for change history. affectedEdgeIds = the moved
+  // subtree's descendant edges (not the question's own edge), excluding any that were
+  // already soft-deleted before this move (fix #7 — the path rewrite above still moves
+  // them via movedRows). Paths are the full root-to-this paths (graph_path || child_id).
+  return {
+    ok: true,
+    affectedEdgeIds: movedRows.filter((r) => r.id !== edge.id && !r.deleted_at).map((r) => r.id),
+    oldPath: fullOld,
+    newPath: [...Gnew, C],
+  };
 }
 
 const importController = {
@@ -484,6 +537,15 @@ const importController = {
       try {
         await client.query('BEGIN');
 
+        // Phase 78a: one change-history batch for the whole import (source 'import').
+        // importRunId is set at the end once the import_runs row exists; flushed just
+        // before COMMIT on a real run. A dry run rolls back and never flushes.
+        const rec = changeHistory.startBatch(client, { communityId, userId, source: 'import', action: 'import', importRunId: null });
+        // Added events for new questions, kept by external id so the deferred
+        // raised-by pass can fold a new question's raised-by into its added event
+        // (Rule 7 — no separate raised_by event for a new item).
+        const addedQEventByExt = new Map();
+
         // Ensure the import source row (rolled back on dry run).
         let sourceId;
         const srcIns = await client.query(
@@ -499,8 +561,9 @@ const importController = {
         const map = new Map();
         for (const r of mapRows) map.set(`${r.kind}:${r.external_id}`, r);
 
-        // Resolve tag groups/values (create missing).
-        const { groupMeta, valueId, warnings: tagWarnings } = await resolveTags(client, sourceId, communityId, data.groupByKey, userId, map);
+        // Resolve tag groups/values (create missing). Records one
+        // tag_definitions_changed per group it creates or extends (rule 9).
+        const { groupMeta, valueId, warnings: tagWarnings } = await resolveTags(client, sourceId, communityId, data.groupByKey, userId, map, rec);
         for (const w of tagWarnings) lists.warnings.push(w);
 
         // ── Questions ──
@@ -625,22 +688,59 @@ const importController = {
               [conceptId, pathLiteral, parentConcept, attributeId]
             );
             let edgeId;
+            // 'created' = a brand-new edge; 'restored' = a soft-deleted edge brought
+            // back; 'matched' = an edge already VISIBLE here (rule 8: nothing added).
+            let edgeState;
             if (existingEdge.rows.length) {
               edgeId = existingEdge.rows[0].id;
               if (existingEdge.rows[0].deleted_at) {
                 await client.query('UPDATE edges SET deleted_at = NULL, deleted_by = NULL, delete_batch_id = NULL, is_hidden = false WHERE id = $1', [edgeId]);
+                edgeState = 'restored';
+              } else {
+                edgeState = 'matched';
               }
             } else {
               edgeId = (await client.query(
                 'INSERT INTO edges (parent_id, child_id, graph_path, attribute_id, created_by) VALUES ($1, $2, $3::integer[], $4, $5) RETURNING id',
                 [parentConcept, conceptId, pathLiteral, attributeId, userId]
               )).rows[0].id;
+              edgeState = 'created';
             }
+            // counts are unchanged by Phase 78a (fix #4): a matched existing edge still
+            // counts as newQuestions, as before.
             counts.newQuestions++;
             await upsertMap(client, sourceId, 'question', q.id, { edge_id: edgeId, imported_text: q.text, imported_parent: q.parent });
-            if (await applyTags(client, 'question', edgeId, q.tags, data.groupByKey, groupMeta, valueId, userId)) { /* part of creation; not counted */ }
-            // Phase 75b: a new question gets the source's raised-by set.
-            if (q.raisedBy) { pendingRaisedBy.push({ edgeId, qId: q.id, qText: q.text, sourceUrls: q.raisedBy.map((r) => r.url), sourceTitles: raisedByTitleMap(q.raisedBy), importedUrls: null, isNew: true }); }
+            const qPath = [...targetPath, conceptId]; // graph_path || child_id
+
+            if (edgeState === 'created') {
+              // Rule 7: a truly new question folds its tags (and, via the deferred
+              // pass, raised-by) into its question_added event — no separate events.
+              await applyTags(client, 'question', edgeId, q.tags, data.groupByKey, groupMeta, valueId, userId);
+              const addedEvt = rec.add({
+                kind: 'question_added', conceptId, edgeId, path: qPath, questionText: q.text,
+                after: { text: q.text, tags: fileTagsToLabels(q.tags, 'question', data.groupByKey), raisedBy: [] },
+              });
+              addedQEventByExt.set(q.id, addedEvt);
+              if (q.raisedBy) pendingRaisedBy.push({ edgeId, qId: q.id, qText: q.text, conceptId, path: qPath, sourceUrls: q.raisedBy.map((r) => r.url), sourceTitles: raisedByTitleMap(q.raisedBy), mode: 'folded' });
+            } else {
+              // restored: record what it comes back with (tags, raised-by, answers).
+              // matched (rule 8): no question event at all.
+              if (edgeState === 'restored') {
+                const payload = await changeHistory.restoredPayload(client, edgeId, conceptId);
+                rec.add({ kind: 'question_restored', conceptId, edgeId, path: qPath, questionText: q.text, after: payload });
+              }
+              // Any tag change the import makes is its own event (not folded).
+              if (q.tags != null) {
+                const beforeTags = await changeHistory.tagLabelsForEdge(client, edgeId);
+                if (await applyTags(client, 'question', edgeId, q.tags, data.groupByKey, groupMeta, valueId, userId)) {
+                  const afterTags = await changeHistory.tagLabelsForEdge(client, edgeId);
+                  rec.add({ kind: 'question_tags_changed', conceptId, edgeId, path: qPath, questionText: q.text, before: { tags: beforeTags }, after: { tags: afterTags } });
+                }
+              }
+              // Raised-by applies against the current list (no owner-edit reconcile —
+              // there is no prior import mapping here) and is its own event.
+              if (q.raisedBy) pendingRaisedBy.push({ edgeId, qId: q.id, qText: q.text, conceptId, path: qPath, sourceUrls: q.raisedBy.map((r) => r.url), sourceTitles: raisedByTitleMap(q.raisedBy), mode: 'apply' });
+            }
             resolvedEdge.set(q.id, { edgeId, childId: conceptId, graphPath: targetPath, deleted: false });
             continue;
           }
@@ -677,6 +777,20 @@ const importController = {
               await client.query('UPDATE concepts SET name = $1 WHERE id = $2', [q.text, curEdge.child_id]);
               counts.renamed++;
               await upsertMap(client, sourceId, 'question', q.id, { imported_text: q.text });
+              // Phase 78a (fix #5): a concept rename changes its name everywhere, so
+              // record one question_reworded per VISIBLE placement (rule 6).
+              const placements = await client.query(
+                `SELECT id AS edge_id, graph_path, child_id FROM edges
+                  WHERE child_id = $1 AND is_hidden = false AND deleted_at IS NULL`,
+                [curEdge.child_id]
+              );
+              for (const pl of placements.rows) {
+                rec.add({
+                  kind: 'question_reworded', conceptId: curEdge.child_id, edgeId: pl.edge_id,
+                  path: [...(pl.graph_path || []), pl.child_id], questionText: q.text,
+                  before: { text: currentName }, after: { text: q.text },
+                });
+              }
             }
           }
 
@@ -702,6 +816,13 @@ const importController = {
               } else {
                 counts.moved++;
                 await upsertMap(client, sourceId, 'question', q.id, { imported_parent: q.parent });
+                // Phase 78a: question_moved (Rule 5 — one event with the subtree's
+                // descendant edge ids). Paths from moveEdge are full root-to-this.
+                rec.add({
+                  kind: 'question_moved', conceptId: curEdge.child_id, edgeId: curEdge.id,
+                  path: mv.newPath, questionText: q.text,
+                  before: { path: mv.oldPath, affectedEdgeIds: mv.affectedEdgeIds }, after: { path: mv.newPath },
+                });
                 // The move rewrote this edge and its mapped descendants; refresh all
                 // live / placement / resolvedEdge state so later questions and
                 // answers attach to the new locations.
@@ -712,13 +833,27 @@ const importController = {
             }
           }
 
-          // Tags.
-          if (await applyTags(client, 'question', curEdge.id, q.tags, data.groupByKey, groupMeta, valueId, userId)) counts.tagsChanged++;
+          // Tags. Phase 78a: for an EXISTING question a change is a
+          // question_tags_changed event (a new question folded its tags into its
+          // added event). Read the full label set before/after only when q.tags is
+          // present, and record only if it actually changed.
+          if (q.tags != null) {
+            const beforeTags = await changeHistory.tagLabelsForEdge(client, curEdge.id);
+            if (await applyTags(client, 'question', curEdge.id, q.tags, data.groupByKey, groupMeta, valueId, userId)) {
+              counts.tagsChanged++;
+              const afterTags = await changeHistory.tagLabelsForEdge(client, curEdge.id);
+              rec.add({
+                kind: 'question_tags_changed', conceptId: curEdge.child_id, edgeId: curEdge.id,
+                path: [...(curEdge.graph_path || []), curEdge.child_id], questionText: q.text,
+                before: { tags: beforeTags }, after: { tags: afterTags },
+              });
+            }
+          }
 
           // Phase 75b: raised-by (deferred apply). Owner edits are detected in the
           // deferred pass against imported_raised_by.
           if (q.raisedBy) {
-            pendingRaisedBy.push({ edgeId: curEdge.id, qId: q.id, qText: q.text, sourceUrls: q.raisedBy.map((r) => r.url), sourceTitles: raisedByTitleMap(q.raisedBy), importedUrls: mapped.imported_raised_by || null, isNew: false });
+            pendingRaisedBy.push({ edgeId: curEdge.id, qId: q.id, qText: q.text, conceptId: curEdge.child_id, path: [...(curEdge.graph_path || []), curEdge.child_id], sourceUrls: q.raisedBy.map((r) => r.url), sourceTitles: raisedByTitleMap(q.raisedBy), importedUrls: mapped.imported_raised_by || null, mode: 'reconcile' });
           }
 
           resolvedEdge.set(q.id, { edgeId: curEdge.id, childId: curEdge.child_id, graphPath: curEdge.graph_path || [], deleted: false });
@@ -792,25 +927,83 @@ const importController = {
           counts.newAnswers++;
           await upsertMap(client, sourceId, 'answer', a.id, { link_id: linkId, imported_hash: srcHash, imported_parent: a.question });
           await applyTags(client, 'answer', linkId, a.tags, data.groupByKey, groupMeta, valueId, userId);
+          // Phase 78a: answer_added. Rule 7 — a new answer carries its tags here.
+          const qe = resolvedEdge.get(a.question);
+          if (qe && !qe.deleted) {
+            rec.add({
+              kind: 'answer_added', conceptId: qe.childId, edgeId, linkId,
+              path: [...qe.graphPath, qe.childId], questionText: (data.qById.get(a.question) || {}).text || null,
+              after: { url: a.url, title: a.title, comment: a.comment, publishedOn: a.date, publisher: a.publisher, tags: fileTagsToLabels(a.tags, 'answer', data.groupByKey) },
+            });
+          }
         }
         for (const { a, live, linkId, srcHash } of toEdit) {
           if (trimmed(a.url) !== live.url && unsafe.has(a.url)) { counts.unsafeUrls++; lists.unsafeUrls.push({ id: a.id, url: a.url, reason: 'flagged by Google Safe Browsing' }); continue; }
+          const newPublisher = a.publisher != null ? a.publisher : live.publisher;
           await client.query(
             `UPDATE concept_links SET url = $2, title = $3, comment = $4, published_on = $5, publisher = $6, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-            [linkId, a.url, a.title, a.comment, a.date, a.publisher != null ? a.publisher : live.publisher]
+            [linkId, a.url, a.title, a.comment, a.date, newPublisher]
           );
           counts.answersChanged++;
           await upsertMap(client, sourceId, 'answer', a.id, { imported_hash: srcHash, imported_parent: a.question });
-          if (await applyTags(client, 'answer', linkId, a.tags, data.groupByKey, groupMeta, valueId, userId)) counts.tagsChanged++;
+          // Phase 78a (fix #2): record answer_tags_changed when an edited answer's
+          // tags change.
+          const qeForTags = resolvedEdge.get(a.question);
+          if (a.tags != null) {
+            const beforeTags = await changeHistory.tagLabelsForLink(client, linkId);
+            if (await applyTags(client, 'answer', linkId, a.tags, data.groupByKey, groupMeta, valueId, userId)) {
+              counts.tagsChanged++;
+              const afterTags = await changeHistory.tagLabelsForLink(client, linkId);
+              if (qeForTags && !qeForTags.deleted) {
+                rec.add({
+                  kind: 'answer_tags_changed', conceptId: qeForTags.childId, edgeId: qeForTags.edgeId, linkId,
+                  path: [...qeForTags.graphPath, qeForTags.childId], questionText: (data.qById.get(a.question) || {}).text || null,
+                  before: { tags: beforeTags }, after: { tags: afterTags },
+                });
+              }
+            }
+          }
+          // Phase 78a: answer_edited — changed fields only.
+          const qe = resolvedEdge.get(a.question);
+          const beforeFields = {}; const afterFields = {};
+          if (a.url !== live.url) { beforeFields.url = live.url; afterFields.url = a.url; }
+          if (a.title !== live.title) { beforeFields.title = live.title; afterFields.title = a.title; }
+          if ((a.comment || null) !== (live.comment || null)) { beforeFields.comment = live.comment; afterFields.comment = a.comment; }
+          if (a.date !== live.published_on) { beforeFields.publishedOn = live.published_on; afterFields.publishedOn = a.date; }
+          if ((newPublisher || null) !== (live.publisher || null)) { beforeFields.publisher = live.publisher; afterFields.publisher = newPublisher; }
+          if (qe && !qe.deleted && Object.keys(afterFields).length > 0) {
+            rec.add({
+              kind: 'answer_edited', conceptId: qe.childId, edgeId: qe.edgeId, linkId,
+              path: [...qe.graphPath, qe.childId], questionText: (data.qById.get(a.question) || {}).text || null,
+              before: beforeFields, after: afterFields,
+            });
+          }
         }
         for (const { a, linkId } of toTagOnly) {
-          if (await applyTags(client, 'answer', linkId, a.tags, data.groupByKey, groupMeta, valueId, userId)) counts.tagsChanged++;
+          // Phase 78a (fix #2): the answer itself is unchanged, but its tags may be.
+          if (a.tags == null) continue;
+          const beforeTags = await changeHistory.tagLabelsForLink(client, linkId);
+          if (await applyTags(client, 'answer', linkId, a.tags, data.groupByKey, groupMeta, valueId, userId)) {
+            counts.tagsChanged++;
+            const afterTags = await changeHistory.tagLabelsForLink(client, linkId);
+            const qe = resolvedEdge.get(a.question);
+            if (qe && !qe.deleted) {
+              rec.add({
+                kind: 'answer_tags_changed', conceptId: qe.childId, edgeId: qe.edgeId, linkId,
+                path: [...qe.graphPath, qe.childId], questionText: (data.qById.get(a.question) || {}).text || null,
+                before: { tags: beforeTags }, after: { tags: afterTags },
+              });
+            }
+          }
         }
 
         // ── Raised-by (Phase 75b, deferred so its URLs join the one SB batch) ──
-        // Re-import rule: apply the source's set when Orca's current set equals
-        // imported_raised_by (not owner-edited); otherwise skip and list a conflict.
-        // Unsafe URLs are dropped and listed. New questions always apply.
+        // Modes (Phase 78a): 'folded' = a brand-new question, fold raised-by into its
+        // question_added event (Rule 7, no own event); 'reconcile' = an existing
+        // mapped question, apply the source set only if Orca's current set matches the
+        // last import (else conflict), its own raised_by_changed event; 'apply' = a
+        // restored or matched-existing question (no prior mapping), apply the source
+        // set, its own raised_by_changed event, no owner-edit reconcile.
         for (const p of pendingRaisedBy) {
           const safeUrls = [];
           for (const u of p.sourceUrls) {
@@ -822,7 +1015,7 @@ const importController = {
           const curRows = (await client.query('SELECT btrim(url) AS url FROM edge_raised_by WHERE edge_id = $1', [p.edgeId])).rows.map((r) => r.url);
           const curSorted = [...new Set(curRows)].sort();
 
-          if (!p.isNew) {
+          if (p.mode === 'reconcile') {
             const importedSorted = Array.isArray(p.importedUrls) ? [...p.importedUrls].map(String).sort() : [];
             if (!arraysEqual(curSorted, importedSorted)) {
               lists.conflicts.push({ id: p.qId, text: p.qText, reason: 'raised-by edited in Orca since the last import' });
@@ -830,19 +1023,38 @@ const importController = {
             }
           }
 
+          // Phase 78a: title per URL (item's own, else a same-URL answer title in
+          // the file, else null) and the resulting [{ url, title }] list.
+          const titleFor = (u) => (p.sourceTitles && p.sourceTitles.get(u)) || fileAnswerTitleByUrl.get(u) || null;
+          const afterList = safeUrls.map((u) => ({ url: u, title: titleFor(u) }));
+
           if (!arraysEqual(curSorted, sourceSorted)) {
+            const beforeList = await changeHistory.raisedByForEdge(client, p.edgeId);
             await client.query('DELETE FROM edge_raised_by WHERE edge_id = $1', [p.edgeId]);
-            for (const u of safeUrls) {
-              // Phase 76: title = the item's own title if given, else a same-URL
-              // answer title from the file, else null.
-              const title = (p.sourceTitles && p.sourceTitles.get(u)) || fileAnswerTitleByUrl.get(u) || null;
+            for (const it of afterList) {
               await client.query(
                 `INSERT INTO edge_raised_by (edge_id, url, title, added_by) VALUES ($1, $2, $3, $4)
                  ON CONFLICT (edge_id, url) DO NOTHING`,
-                [p.edgeId, u, title, userId]
+                [p.edgeId, it.url, it.title, userId]
               );
             }
             counts.raisedByChanged++;
+            // A brand-new question folds raised-by into its added event; every other
+            // mode records its own raised_by_changed event.
+            if (p.mode === 'folded') {
+              const evt = addedQEventByExt.get(p.qId);
+              if (evt && evt.after) evt.after.raisedBy = afterList;
+            } else {
+              rec.add({
+                kind: 'raised_by_changed', conceptId: p.conceptId, edgeId: p.edgeId,
+                path: p.path, questionText: p.qText,
+                before: { raisedBy: beforeList }, after: { raisedBy: afterList },
+              });
+            }
+          } else if (p.mode === 'folded') {
+            // No change to apply, but still record what the new question ended up with.
+            const evt = addedQEventByExt.get(p.qId);
+            if (evt && evt.after) evt.after.raisedBy = afterList;
           }
           // Record what the import set (the safe source set), so the next import can
           // tell a later source change from an owner edit.
@@ -868,13 +1080,26 @@ const importController = {
               if (held.rows.length || heldLink.rows.length) {
                 lists.warnings.push(`Could not remove "${text}": it (or part of its subtree) is held for legal reasons.`);
               } else {
-                await client.query(
+                const delRes = await client.query(
                   `UPDATE edges e SET deleted_at = CURRENT_TIMESTAMP, deleted_by = $4, delete_batch_id = $5, is_hidden = true
-                    WHERE ${pred} AND e.deleted_at IS NULL`,
+                    WHERE ${pred} AND e.deleted_at IS NULL
+                   RETURNING e.id`,
                   [liveEdge.id, n, literal, userId, removalBatch]
                 );
                 await client.query('DELETE FROM import_map WHERE source_id = $1 AND kind = $2 AND external_id = $3', [sourceId, 'question', r.external_id]);
                 removed = true;
+                // Phase 78a: question_removed (reason 'import_removed'), one event
+                // with its subtree's descendant edge ids (Rule 5).
+                const allDeleted = delRes.rows.map((x) => x.id);
+                const affectedEdgeIds = allDeleted.filter((id) => id !== liveEdge.id);
+                const affectedLinkCount = allDeleted.length
+                  ? parseInt((await client.query('SELECT COUNT(*)::int AS c FROM concept_links WHERE edge_id = ANY($1::int[])', [allDeleted])).rows[0].c, 10)
+                  : 0;
+                rec.add({
+                  kind: 'question_removed', conceptId: liveEdge.child_id, edgeId: liveEdge.id, path: fullPath, questionText: text,
+                  before: { text, path: fullPath, reason: 'import_removed', affectedEdgeIds, affectedLinkCount },
+                  after: null,
+                });
               }
             }
             lists.notInSource.push({ id: r.external_id, kind: 'question', text, reason: 'No longer in the source', removed });
@@ -890,6 +1115,19 @@ const importController = {
                 await client.query('DELETE FROM concept_links WHERE id = $1 AND legal_hold = false', [r.link_id]);
                 await client.query('DELETE FROM import_map WHERE source_id = $1 AND kind = $2 AND external_id = $3', [sourceId, 'answer', r.external_id]);
                 removed = true;
+                // Phase 78a: answer_removed, before = the removed answer's fields.
+                const eRow = (await client.query(
+                  'SELECT e.graph_path, e.child_id, c.name FROM edges e JOIN concepts c ON c.id = e.child_id WHERE e.id = $1',
+                  [live.edge_id]
+                )).rows[0];
+                if (eRow) {
+                  rec.add({
+                    kind: 'answer_removed', conceptId: eRow.child_id, edgeId: live.edge_id, linkId: r.link_id,
+                    path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
+                    before: { url: live.url, title: live.title, comment: live.comment, publishedOn: live.published_on, publisher: live.publisher },
+                    after: null,
+                  });
+                }
               }
             }
             lists.notInSource.push({ id: r.external_id, kind: 'answer', text, reason: 'No longer in the source', removed });
@@ -906,6 +1144,11 @@ const importController = {
             [sourceId, userId, fileSha, JSON.stringify(counts)]
           );
           runId = runIns.rows[0].id;
+          // Phase 78a: one batch for the whole import, linked to this run. flush()
+          // writes nothing (and leaves no batch) when the import had no events — an
+          // unchanged re-import. Inside the transaction, so it's atomic with the run.
+          rec.importRunId = runId;
+          await rec.flush();
           await client.query('COMMIT');
           return res.json({ dryRun: false, runId, createdAt: runIns.rows[0].created_at, counts, lists, lastImport });
         }

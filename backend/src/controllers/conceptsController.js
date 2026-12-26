@@ -4,6 +4,7 @@ const { orcidForDisplay } = require('../utils/orcidValidator');
 const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
 const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
+const changeHistory = require('../utils/changeHistory');
 
 // Phase 74b: attach tagValueIds (edges) and per-answer tagValueIds (links) to a
 // set of curated card rows that already carry answers[]. One edge query + one
@@ -1320,6 +1321,17 @@ const conceptsController = {
                 RETURNING *`,
               [existingEdge.rows[0].id]
             );
+            // Phase 78a: record a question_restored (curated only). change_events.path
+            // is root-to-this-question inclusive (graph_path || child_id).
+            if (commModeRow.rows[0] && commModeRow.rows[0].mode === 'curated') {
+              const qText = conceptResult.rows[0].name;
+              // Rule: a restored question brings back its tags, raised-by and own
+              // answers (read after the edge is un-hidden above).
+              const payload = await changeHistory.restoredPayload(client, existingEdge.rows[0].id, conceptId);
+              const rec = changeHistory.startBatch(client, { communityId, userId: req.user.userId, source: 'user', action: 'add_question' });
+              rec.add({ kind: 'question_restored', conceptId, edgeId: existingEdge.rows[0].id, path: [...graphPath, conceptId], questionText: qText, after: payload });
+              await rec.flush();
+            }
             await client.query('COMMIT');
             const attrName = (await pool.query('SELECT name FROM attributes WHERE id = $1', [attributeId])).rows[0].name;
             return res.status(201).json({
@@ -1346,6 +1358,15 @@ const conceptsController = {
           'INSERT INTO edges (parent_id, child_id, graph_path, attribute_id, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING *',
           [parentId, conceptId, graphPath, attributeId, req.user.userId]
         );
+
+        // Phase 78a: record a question_added (curated only). Rule 7 — a new question
+        // carries its (empty) tags and raised-by in the added event.
+        if (commModeRow.rows[0] && commModeRow.rows[0].mode === 'curated') {
+          const qText = conceptResult.rows[0].name;
+          const rec = changeHistory.startBatch(client, { communityId, userId: req.user.userId, source: 'user', action: 'add_question' });
+          rec.add({ kind: 'question_added', conceptId, edgeId: edgeResult.rows[0].id, path: [...graphPath, conceptId], questionText: qText, after: { text: qText, tags: [], raisedBy: [] } });
+          await rec.flush();
+        }
 
         await client.query('COMMIT');
 
@@ -1471,6 +1492,14 @@ const conceptsController = {
                   WHERE id = $1`,
                 [existingRootEdge.rows[0].id]
               );
+              // Phase 78a: record a question_restored (curated only). path for a
+              // root question is just [conceptId] (graph_path '{}' || child_id).
+              if (communityCheck.rows[0] && communityCheck.rows[0].mode === 'curated') {
+                const payload = await changeHistory.restoredPayload(client, existingRootEdge.rows[0].id, conceptId);
+                const rec = changeHistory.startBatch(client, { communityId: cid, userId: req.user.userId, source: 'user', action: 'add_question' });
+                rec.add({ kind: 'question_restored', conceptId, edgeId: existingRootEdge.rows[0].id, path: [conceptId], questionText: conceptRow.name, after: payload });
+                await rec.flush();
+              }
               await client.query('COMMIT');
               const attrName = (await pool.query('SELECT name FROM attributes WHERE id = $1', [attributeId])).rows[0].name;
               return res.status(201).json({
@@ -1494,10 +1523,18 @@ const conceptsController = {
           conceptRow = result.rows[0];
         }
 
-        await client.query(
-          'INSERT INTO edges (parent_id, child_id, graph_path, attribute_id, created_by) VALUES (NULL, $1, $2, $3, $4)',
+        const rootEdgeInsert = await client.query(
+          'INSERT INTO edges (parent_id, child_id, graph_path, attribute_id, created_by) VALUES (NULL, $1, $2, $3, $4) RETURNING id',
           [conceptId, '{}', attributeId, req.user.userId]
         );
+
+        // Phase 78a: record a question_added (curated only). Rule 7 — a new question
+        // carries its (empty) tags and raised-by in the added event.
+        if (communityCheck.rows[0] && communityCheck.rows[0].mode === 'curated') {
+          const rec = changeHistory.startBatch(client, { communityId: cid, userId: req.user.userId, source: 'user', action: 'add_question' });
+          rec.add({ kind: 'question_added', conceptId, edgeId: rootEdgeInsert.rows[0].id, path: [conceptId], questionText: conceptRow.name, after: { text: conceptRow.name, tags: [], raisedBy: [] } });
+          await rec.flush();
+        }
 
         await client.query('COMMIT');
 
@@ -2061,6 +2098,7 @@ const conceptsController = {
         );
         N = created.rows[0].id;
       }
+      const parentWasRestored = newEdgeId !== null;
       if (newEdgeId === null) {
         const ce = await client.query(
           'INSERT INTO edges (parent_id, child_id, graph_path, attribute_id, created_by) VALUES ($1, $2, $3::integer[], $4, $5) RETURNING id',
@@ -2094,6 +2132,51 @@ const conceptsController = {
         await client.query('ROLLBACK');
         return res.json({ dryRun: true, movedCount, descendantCount, answersRemoved: 0 });
       }
+
+      // Phase 78a: one batch — added (or restored) for the new goal question, then a
+      // moved event per selected question (Rule 5: one event each, with its subtree's
+      // edge ids as affectedEdgeIds). change_events.path is root-to-this inclusive,
+      // after the change. (Curated only — reached only through assertCuratedOwner.)
+      {
+        const rec = changeHistory.startBatch(client, { communityId: v.communityId, userId: req.user.userId, source: 'user', action: 'group' });
+        const Lg = v.G.length;
+        const goalName = (await client.query('SELECT name FROM concepts WHERE id = $1', [N])).rows[0].name;
+        const goalPath = [...v.G, N];
+        rec.add(parentWasRestored
+          ? { kind: 'question_restored', conceptId: N, edgeId: newEdgeId, path: goalPath, questionText: goalName, after: await changeHistory.restoredPayload(client, newEdgeId, N) }
+          : { kind: 'question_added', conceptId: N, edgeId: newEdgeId, path: goalPath, questionText: goalName, after: { text: goalName, tags: [], raisedBy: [] } });
+        // Names for the selected top questions.
+        const nameRows = await client.query('SELECT id, name FROM concepts WHERE id = ANY($1::int[])', [v.selectedChildIds]);
+        const nameById = new Map(nameRows.rows.map((r) => [r.id, r.name]));
+        const selSet = new Set(selectedEdgeIds);
+        // Partition descendants (pre-rewrite paths) by their top selected concept,
+        // which sits at 0-indexed position Lg of the descendant's graph_path.
+        // Fix #7: affectedEdgeIds leaves out descendants that were already soft-deleted
+        // before the move (the path rewrite still moved them, via movedRows).
+        const descByTop = new Map();
+        for (const r of movedRows) {
+          const gp = r.graph_path || [];
+          if (gp.length > Lg && !r.deleted_at) {
+            const topChild = gp[Lg];
+            if (!descByTop.has(topChild)) descByTop.set(topChild, []);
+            descByTop.get(topChild).push(r.id);
+          }
+        }
+        for (const r of movedRows) {
+          if (!selSet.has(r.id)) continue; // tops only
+          const childId = r.child_id;
+          const oldFull = [...v.G, childId];
+          const newFull = [...v.G, N, childId];
+          rec.add({
+            kind: 'question_moved', conceptId: childId, edgeId: r.id, path: newFull,
+            questionText: nameById.get(childId) || null,
+            before: { path: oldFull, affectedEdgeIds: descByTop.get(childId) || [] },
+            after: { path: newFull },
+          });
+        }
+        await rec.flush();
+      }
+
       await client.query('COMMIT');
       return res.status(201).json({
         message: 'Grouped under a new question',
@@ -2189,6 +2272,40 @@ const conceptsController = {
         await client.query('ROLLBACK');
         return res.json({ dryRun: true, movedCount, descendantCount, answersRemoved: 0 });
       }
+
+      // Phase 78a: a moved event per selected question (Rule 5). N = the target's
+      // concept, inserted after the shared prefix G. (Curated only.)
+      {
+        const rec = changeHistory.startBatch(client, { communityId: v.communityId, userId: req.user.userId, source: 'user', action: 'move' });
+        const Lg = v.G.length;
+        const nameRows = await client.query('SELECT id, name FROM concepts WHERE id = ANY($1::int[])', [v.selectedChildIds]);
+        const nameById = new Map(nameRows.rows.map((r) => [r.id, r.name]));
+        const selSet = new Set(selectedEdgeIds);
+        // Fix #7: exclude already-soft-deleted descendants from affectedEdgeIds.
+        const descByTop = new Map();
+        for (const r of movedRows) {
+          const gp = r.graph_path || [];
+          if (gp.length > Lg && !r.deleted_at) {
+            const topChild = gp[Lg];
+            if (!descByTop.has(topChild)) descByTop.set(topChild, []);
+            descByTop.get(topChild).push(r.id);
+          }
+        }
+        for (const r of movedRows) {
+          if (!selSet.has(r.id)) continue;
+          const childId = r.child_id;
+          const oldFull = [...v.G, childId];
+          const newFull = [...v.G, N, childId];
+          rec.add({
+            kind: 'question_moved', conceptId: childId, edgeId: r.id, path: newFull,
+            questionText: nameById.get(childId) || null,
+            before: { path: oldFull, affectedEdgeIds: descByTop.get(childId) || [] },
+            after: { path: newFull },
+          });
+        }
+        await rec.flush();
+      }
+
       await client.query('COMMIT');
       return res.status(200).json({
         message: 'Moved into the target question',
@@ -2303,6 +2420,48 @@ const conceptsController = {
         await client.query('ROLLBACK');
         return res.json({ dryRun: true, movedCount, descendantCount, answersRemoved, feedbackArchived });
       }
+
+      // Phase 78a: one batch — removed (ungrouped) for Q, then a moved event for each
+      // former direct child (Rule 5: its subtree edge ids are affectedEdgeIds). Q is
+      // removed but its children moved out first, so Q's own affectedEdgeIds is []
+      // and affectedLinkCount is its own answers. (Curated only.)
+      {
+        const rec = changeHistory.startBatch(client, { communityId: community.id, userId: req.user.userId, source: 'user', action: 'ungroup' });
+        const qName = (await client.query('SELECT name FROM concepts WHERE id = $1', [Q])).rows[0]?.name || null;
+        rec.add({
+          kind: 'question_removed', conceptId: Q, edgeId: Qe.id, path: fullQ, questionText: qName,
+          before: { text: qName, path: fullQ, reason: 'ungrouped', affectedEdgeIds: [], affectedLinkCount: answersRemoved },
+          after: null,
+        });
+        const dcChildIds = directChildren.map((r) => r.child_id);
+        const dcNameRows = dcChildIds.length ? (await client.query('SELECT id, name FROM concepts WHERE id = ANY($1::int[])', [dcChildIds])).rows : [];
+        const dcNameById = new Map(dcNameRows.map((r) => [r.id, r.name]));
+        // Descendants (pre-rewrite) grouped by their direct-child concept, which sits
+        // at 0-indexed position LQ of the descendant's graph_path. Fix #7: leave out
+        // descendants already soft-deleted before the ungroup (still path-rewritten).
+        const descByDC = new Map();
+        for (const r of movedRows) {
+          const gp = r.graph_path || [];
+          if (gp.length > LQ && !r.deleted_at) {
+            const dc = gp[LQ];
+            if (!descByDC.has(dc)) descByDC.set(dc, []);
+            descByDC.get(dc).push(r.id);
+          }
+        }
+        for (const dc of directChildren) {
+          const childId = dc.child_id;
+          const oldFull = [...fullQ, childId];   // [...G, Q, childId]
+          const newFull = [...G, childId];       // Q dropped — moved up one level
+          rec.add({
+            kind: 'question_moved', conceptId: childId, edgeId: dc.id, path: newFull,
+            questionText: dcNameById.get(childId) || null,
+            before: { path: oldFull, affectedEdgeIds: descByDC.get(childId) || [] },
+            after: { path: newFull },
+          });
+        }
+        await rec.flush();
+      }
+
       await client.query('COMMIT');
       return res.status(200).json({
         message: 'Ungrouped',
@@ -2385,10 +2544,54 @@ const conceptsController = {
         }
       }
 
-      const updated = await pool.query(
-        'UPDATE concepts SET name = $1 WHERE id = $2 RETURNING id, name',
-        [trimmed, conceptId]
-      );
+      // Phase 78a (fix #8): read the authoritative "before" name under a row lock
+      // and recheck legal_hold INSIDE the transaction, so the write, the before-read
+      // and the recording cannot half-happen or race a concurrent edit. A true no-op
+      // (same exact text) writes nothing (Rule 4). A rename is one question_reworded
+      // event per VISIBLE placement of the concept, all in one batch (Rule 6).
+      // renameConcept is curated-only, so no mode check is needed. Responses and
+      // error codes are unchanged (the pre-transaction legal_hold / clash checks are
+      // kept as a fast path; this is the authoritative recheck).
+      const client = await pool.connect();
+      let updated;
+      try {
+        await client.query('BEGIN');
+        const curRow = await client.query('SELECT name, legal_hold FROM concepts WHERE id = $1 FOR UPDATE', [conceptId]);
+        if (curRow.rows.length === 0) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'Concept not found' });
+        }
+        const cur = curRow.rows[0];
+        if (cur.legal_hold) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'This question has been held for legal reasons and cannot be renamed.', code: 'legal_hold' });
+        }
+        const nameChanged = cur.name !== trimmed;
+        updated = await client.query(
+          'UPDATE concepts SET name = $1 WHERE id = $2 RETURNING id, name',
+          [trimmed, conceptId]
+        );
+        if (nameChanged) {
+          const placements = await client.query(
+            `SELECT id AS edge_id, graph_path, child_id FROM edges
+              WHERE child_id = $1 AND is_hidden = false AND deleted_at IS NULL`,
+            [conceptId]
+          );
+          const rec = changeHistory.startBatch(client, { communityId: concept.community_id, userId: req.user.userId, source: 'user', action: 'rename' });
+          for (const p of placements.rows) {
+            // change_events.path = graph_path || child_id (root-to-this inclusive).
+            const path = [...(p.graph_path || []), p.child_id];
+            rec.add({ kind: 'question_reworded', conceptId, edgeId: p.edge_id, path, questionText: trimmed, before: { text: cur.name }, after: { text: trimmed } });
+          }
+          await rec.flush();
+        }
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
+      }
 
       res.json({ message: 'Question renamed', concept: updated.rows[0] });
     } catch (error) {
@@ -2513,6 +2716,25 @@ const conceptsController = {
            RETURNING e.id, e.delete_batch_id`,
           [eid, N, fullPathLiteral, req.user.userId]
         );
+
+        // Phase 78a: one question_removed (reason 'deleted') for the whole action —
+        // its subtree's edge ids are affectedEdgeIds (Rule 5). change_events.path is
+        // the question's own full path (graph_path || child_id). Curated only.
+        {
+          const allDeletedIds = updateResult.rows.map((r) => r.id);
+          const affectedEdgeIds = allDeletedIds.filter((rid) => rid !== eid);
+          const affectedLinkCount = allDeletedIds.length
+            ? parseInt((await client.query('SELECT COUNT(*)::int AS c FROM concept_links WHERE edge_id = ANY($1::int[])', [allDeletedIds])).rows[0].c, 10)
+            : 0;
+          const qName = (await client.query('SELECT name FROM concepts WHERE id = $1', [edge.child_id])).rows[0]?.name || null;
+          const rec = changeHistory.startBatch(client, { communityId: community.id, userId: req.user.userId, source: 'user', action: 'delete' });
+          rec.add({
+            kind: 'question_removed', conceptId: edge.child_id, edgeId: eid, path: fullPath, questionText: qName,
+            before: { text: qName, path: fullPath, reason: 'deleted', affectedEdgeIds, affectedLinkCount },
+            after: null,
+          });
+          await rec.flush();
+        }
 
         await client.query('COMMIT');
 

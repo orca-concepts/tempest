@@ -6,6 +6,7 @@ const { orcidForDisplay } = require('../utils/orcidValidator');
 const communityAccess = require('../utils/communityAccess');
 const { loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
+const changeHistory = require('../utils/changeHistory');
 
 // Phase 72b: validate an answer's publication date. Accepts a strict YYYY-MM-DD
 // calendar date and rejects dates more than one year in the future. Returns
@@ -1629,23 +1630,54 @@ const votesController = {
       }
       const trimmedComment = comment ? comment.trim() : null;
 
-      const result = await pool.query(
-        `INSERT INTO concept_links (edge_id, url, title, added_by, comment, published_on, publisher)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, edge_id, url, title, added_by, created_at, comment, updated_at,
-                   to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
-        [edgeId, trimmedUrl, resolvedTitle, userId, trimmedComment, resolvedPublishedOn, resolvedPublisher]
-      );
-
-      // Auto-upvote the link by the person who added it â€” but NOT in curated
-      // communities, where links are answers and voting is disabled entirely.
-      if (!isCurated) {
-        await pool.query(
-          `INSERT INTO concept_link_votes (user_id, concept_link_id)
-           VALUES ($1, $2)
-           ON CONFLICT (user_id, concept_link_id) DO NOTHING`,
-          [userId, result.rows[0].id]
+      // Phase 78a: the INSERT, auto-upvote and (curated) change-history recording go
+      // in one transaction. Safe Browsing and the OG title fetch above are the slow
+      // network calls and stay outside it.
+      const client = await pool.connect();
+      let result;
+      try {
+        await client.query('BEGIN');
+        result = await client.query(
+          `INSERT INTO concept_links (edge_id, url, title, added_by, comment, published_on, publisher)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, edge_id, url, title, added_by, created_at, comment, updated_at,
+                     to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
+          [edgeId, trimmedUrl, resolvedTitle, userId, trimmedComment, resolvedPublishedOn, resolvedPublisher]
         );
+
+        // Auto-upvote the link by the person who added it â€” but NOT in curated
+        // communities, where links are answers and voting is disabled entirely.
+        if (!isCurated) {
+          await client.query(
+            `INSERT INTO concept_link_votes (user_id, concept_link_id)
+             VALUES ($1, $2)
+             ON CONFLICT (user_id, concept_link_id) DO NOTHING`,
+            [userId, result.rows[0].id]
+          );
+        }
+
+        // Phase 78a: answer_added (curated only). Rule 7 — a new answer carries its
+        // (empty) tags. change_events.path = graph_path || child_id.
+        if (isCurated) {
+          const eRow = (await client.query(
+            'SELECT e.graph_path, e.child_id, c.name FROM edges e JOIN concepts c ON c.id = e.child_id WHERE e.id = $1',
+            [edgeId]
+          )).rows[0];
+          const row = result.rows[0];
+          const rec = changeHistory.startBatch(client, { communityId: community.id, userId, source: 'user', action: 'add_answer' });
+          rec.add({
+            kind: 'answer_added', conceptId: eRow.child_id, edgeId, linkId: row.id,
+            path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
+            after: { url: row.url, title: row.title, comment: row.comment, publishedOn: row.published_on, publisher: row.publisher, tags: [] },
+          });
+          await rec.flush();
+        }
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
       }
 
       res.status(201).json({
@@ -1694,9 +1726,8 @@ const votesController = {
       // Phase 72a: curated communities are owner-write-only. Checked before the
       // author check below so a curated non-owner gets curated_owner_only (they
       // could never own a curated link to copy in the first place).
-      const writeCheck = await communityAccess.assertCanWriteStructure(
-        await communityAccess.getCommunityForLink(sourceLinkId), userId
-      );
+      const copyCommunity = await communityAccess.getCommunityForLink(sourceLinkId);
+      const writeCheck = await communityAccess.assertCanWriteStructure(copyCommunity, userId);
       if (!writeCheck.ok) {
         return res.status(writeCheck.status).json({ error: writeCheck.error, code: writeCheck.code });
       }
@@ -1740,21 +1771,47 @@ const votesController = {
       }
 
       // Insert the copy â€” Phase 72b: carry the source's publication date so a
-      // copied answer keeps its date (and its place in recency sorting).
-      const result = await pool.query(
-        `INSERT INTO concept_links (edge_id, url, title, comment, added_by, published_on, publisher)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, edge_id, url, title, comment, added_by, created_at, updated_at,
-                   to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
-        [destEdgeId, source.url, source.title, source.comment, userId, source.published_on, source.publisher]
-      );
+      // copied answer keeps its date (and its place in recency sorting). Phase 78a:
+      // the INSERT, auto-upvote and (curated) recording go in one transaction.
+      const isCuratedCopy = !!(copyCommunity && copyCommunity.mode === 'curated');
+      const client = await pool.connect();
+      let result;
+      try {
+        await client.query('BEGIN');
+        result = await client.query(
+          `INSERT INTO concept_links (edge_id, url, title, comment, added_by, published_on, publisher)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, edge_id, url, title, comment, added_by, created_at, updated_at,
+                     to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
+          [destEdgeId, source.url, source.title, source.comment, userId, source.published_on, source.publisher]
+        );
 
-      // Auto-upvote the copied link by the person who copied it.
-      await pool.query(
-        `INSERT INTO concept_link_votes (user_id, concept_link_id)
-         VALUES ($1, $2) ON CONFLICT (user_id, concept_link_id) DO NOTHING`,
-        [userId, result.rows[0].id]
-      );
+        // Auto-upvote the copied link by the person who copied it.
+        await client.query(
+          `INSERT INTO concept_link_votes (user_id, concept_link_id)
+           VALUES ($1, $2) ON CONFLICT (user_id, concept_link_id) DO NOTHING`,
+          [userId, result.rows[0].id]
+        );
+
+        // Phase 78a: answer_added (curated only), the copy being a new answer.
+        if (isCuratedCopy) {
+          const qName = (await client.query('SELECT name FROM concepts WHERE id = $1', [destEdge.child_id])).rows[0]?.name || null;
+          const row = result.rows[0];
+          const rec = changeHistory.startBatch(client, { communityId: copyCommunity.id, userId, source: 'user', action: 'add_answer' });
+          rec.add({
+            kind: 'answer_added', conceptId: destEdge.child_id, edgeId: destEdgeId, linkId: row.id,
+            path: [...(destEdge.graph_path || []), destEdge.child_id], questionText: qName,
+            after: { url: row.url, title: row.title, comment: row.comment, publishedOn: row.published_on, publisher: row.publisher, tags: [] },
+          });
+          await rec.flush();
+        }
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
+      }
 
       res.status(201).json({
         message: 'Link copied',
@@ -2392,7 +2449,8 @@ const votesController = {
         `DELETE FROM concept_links
          WHERE id = $1 AND legal_hold = false
            AND ($3::boolean = true OR added_by = $2)
-         RETURNING id, edge_id, url, added_by`,
+         RETURNING id, edge_id, url, title, comment, added_by,
+                   to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
         [linkId, userId, ownerOverride]
       );
 
@@ -2409,6 +2467,25 @@ const votesController = {
          VALUES ($1, $2, $3, $4)`,
         [deleted.id, userId, deleted.edge_id, urlHash]
       );
+
+      // Phase 78a: answer_removed (curated only), before = the removed answer's
+      // fields. change_events.path = graph_path || child_id.
+      if (community && community.mode === 'curated') {
+        const eRow = (await client.query(
+          'SELECT e.graph_path, e.child_id, c.name FROM edges e JOIN concepts c ON c.id = e.child_id WHERE e.id = $1',
+          [deleted.edge_id]
+        )).rows[0];
+        if (eRow) {
+          const rec = changeHistory.startBatch(client, { communityId: community.id, userId, source: 'user', action: 'remove_answer' });
+          rec.add({
+            kind: 'answer_removed', conceptId: eRow.child_id, edgeId: deleted.edge_id, linkId: deleted.id,
+            path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
+            before: { url: deleted.url, title: deleted.title, comment: deleted.comment, publishedOn: deleted.published_on, publisher: deleted.publisher },
+            after: null,
+          });
+          await rec.flush();
+        }
+      }
 
       await client.query('COMMIT');
 
@@ -2531,14 +2608,69 @@ const votesController = {
         newComment = comment != null && String(comment).trim() ? String(comment).trim() : null;
       }
 
-      const updated = await pool.query(
-        `UPDATE concept_links
-            SET url = $2, title = $3, comment = $4, published_on = $5, publisher = $6, updated_at = CURRENT_TIMESTAMP
-          WHERE id = $1
-          RETURNING id, edge_id, url, title, comment, updated_at,
-                    to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
-        [linkId, newUrl, newTitle, newComment, newPublishedOn, newPublisher]
-      );
+      // Phase 78a (fix #8): read the authoritative "before" row under a lock and
+      // recheck legal_hold INSIDE the transaction (Safe Browsing and the OG fetch
+      // above stayed outside). Fields the caller did NOT provide follow the locked
+      // row, so a concurrent edit of another field is preserved. before/after record
+      // the changed fields only; a no-op edit writes no event (Rule 4). Responses and
+      // error codes are unchanged.
+      const client = await pool.connect();
+      let updated;
+      try {
+        await client.query('BEGIN');
+        const curRes = await client.query(
+          `SELECT edge_id, url, title, comment, legal_hold,
+                  to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher
+             FROM concept_links WHERE id = $1 FOR UPDATE`,
+          [linkId]
+        );
+        if (curRes.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Answer not found' }); }
+        const cur = curRes.rows[0];
+        if (cur.legal_hold) { await client.query('ROLLBACK'); return res.status(403).json({ error: 'This answer is held for legal reasons and cannot be edited.', code: 'legal_hold' }); }
+
+        const finalUrl = urlProvided ? newUrl : cur.url;
+        const finalTitle = (title !== undefined) ? newTitle : cur.title;
+        const finalComment = (comment !== undefined) ? newComment : cur.comment;
+        const finalPublishedOn = (publishedOn !== undefined) ? newPublishedOn : cur.published_on;
+        const finalPublisher = (publisher !== undefined) ? newPublisher : cur.publisher;
+
+        const beforeFields = {};
+        const afterFields = {};
+        if (finalUrl !== cur.url) { beforeFields.url = cur.url; afterFields.url = finalUrl; }
+        if (finalTitle !== cur.title) { beforeFields.title = cur.title; afterFields.title = finalTitle; }
+        if ((finalComment || null) !== (cur.comment || null)) { beforeFields.comment = cur.comment; afterFields.comment = finalComment; }
+        if (finalPublishedOn !== cur.published_on) { beforeFields.publishedOn = cur.published_on; afterFields.publishedOn = finalPublishedOn; }
+        if ((finalPublisher || null) !== (cur.publisher || null)) { beforeFields.publisher = cur.publisher; afterFields.publisher = finalPublisher; }
+        const anyChange = Object.keys(afterFields).length > 0;
+
+        updated = await client.query(
+          `UPDATE concept_links
+              SET url = $2, title = $3, comment = $4, published_on = $5, publisher = $6, updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1
+            RETURNING id, edge_id, url, title, comment, updated_at,
+                      to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
+          [linkId, finalUrl, finalTitle, finalComment, finalPublishedOn, finalPublisher]
+        );
+        if (anyChange) {
+          const eRow = (await client.query(
+            'SELECT e.graph_path, e.child_id, c.name FROM edges e JOIN concepts c ON c.id = e.child_id WHERE e.id = $1',
+            [cur.edge_id]
+          )).rows[0];
+          const rec = changeHistory.startBatch(client, { communityId: community.id, userId, source: 'user', action: 'edit_answer' });
+          rec.add({
+            kind: 'answer_edited', conceptId: eRow.child_id, edgeId: cur.edge_id, linkId,
+            path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
+            before: beforeFields, after: afterFields,
+          });
+          await rec.flush();
+        }
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
+      }
 
       const row = updated.rows[0];
       res.json({

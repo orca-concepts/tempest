@@ -1070,4 +1070,110 @@ in-browser click-through (step 3) is unverified here.
 - [ ] `npm run build` passes; the community root page Share still copies `/c/:slug`
   (no concept context passed to `CommunityHeaderControls`)
 
+## Phase 78a — Change history (curated communities only)
+
+Scripted API coverage lives in `backend/phase78a-test.js` (57 checks, all passing),
+run against a backend on PORT 5078 and the shared dev database. It builds throwaway
+curated + open communities, exercises every row of the spec's "Where changes happen"
+table, verifies events in SQL, tests legal marking / restore / account-deletion and
+the same-transaction rollback guarantee directly through `utils/changeHistory.js`,
+replays a built community (and a copy of it) from its events alone, and runs several
+imports (first / re-import / removal / unchanged, plus the fix-pass cases below).
+Re-run: `PORT=5078 node src/server.js`, then `node phase78a-test.js`. No Safe Browsing
+key locally, so URL checks fail open. Import timing on the real 3,012-question /
+2,099-answer extractor file (measured once, before/after disabling the recorder):
+recording off 50351 ms, on 50592 ms — 0.5% overhead. The Phase 73 (49/49), 74c
+(39/39), 75a (8/8), 75b (22/22), 75c (30/30) and 77 (46/46) suites still pass after
+the changes; `npm run build` passes.
+
+### 78a-1 — Schema and baseline
+- [ ] `npm run migrate` runs twice cleanly; the second run adds no `change_batches`
+  / `change_events` rows (idempotent)
+- [ ] `\d change_batches` — `id` SERIAL PK, `community_id` (FK communities CASCADE,
+  NOT NULL), `user_id` (FK users SET NULL), `source` VARCHAR(20) CHECK
+  (`user`/`import`/`baseline`/`copy`), `action` VARCHAR(40) NOT NULL, `import_run_id`
+  (FK import_runs SET NULL), `created_at`; index `(community_id, created_at)`
+- [ ] `\d change_events` — `id` BIGSERIAL PK, `batch_id` (FK change_batches CASCADE),
+  `community_id` (FK communities CASCADE), `kind` VARCHAR(40) CHECK (the 12 kinds),
+  `concept_id`/`edge_id`/`link_id` (no FK), `path` INTEGER[], `question_text` TEXT,
+  `before`/`after` JSONB, `legal_removal_id` (FK legal_removals SET NULL),
+  `created_at`; indexes `(community_id, created_at)`, `(edge_id)`, `(link_id)`,
+  `(batch_id)`, GIN on `path`
+- [ ] Baseline: for each curated community with ≥1 visible edge and no prior batch,
+  one `baseline` batch (user NULL) with a `question_added` per visible edge, an
+  `answer_added` per non-legal-held answer, and one `tag_definitions_changed` per tag
+  group. The added events carry each item's **actual** tags and raised-by (and answer
+  tags), never empty placeholders, plus `after.addedAt`. Verified by comparing baseline
+  **contents** (not just counts) with live data for every curated community — question
+  text, path, tags and raised-by; answer url, title, date and tags — **0 mismatches**
+  (Review 72b 4q/1a, Soil Carbon 9/5, MechInterp 103/45, MechInterp Import Test
+  3012/2099; 3012 questions and 2099 answers carry ≥1 tag). `change_events.path` =
+  `graph_path || child_id` (root-to-this inclusive), differing from the house
+  `graph_path` convention — commented at every write site. The local dev DB's faulty
+  baseline was wiped (`DELETE FROM change_batches`) and rewritten by `npm run migrate`.
+
+### 78a-2 — Recording (same transaction as the change, curated only)
+- [ ] Create root / child → `question_added` (new items fold their tags and raised-by
+  in, rule 7); re-adding a soft-deleted question → `question_restored` whose `after`
+  carries the text, tags, raised-by and own answers (each with tags) it comes back with
+- [ ] `group-under-new-parent` → `question_added` (or restored, with payload) for the
+  new goal + one `question_moved` per selected question, one batch; a moved question
+  with a subtree gives ONE event whose `before.affectedEdgeIds` lists its descendant
+  edges, **excluding any already soft-deleted before the move** (the path rewrite still
+  moves them)
+- [ ] `move-into-sibling` → `question_moved` per selected; `ungroup` →
+  `question_removed` (reason `ungrouped`) + `question_moved` per former child;
+  `edges/:id/delete` → one `question_removed` (reason `deleted`) with the subtree's
+  descendant edge ids and `affectedLinkCount` (already-deleted descendants excluded)
+- [ ] Rename → one `question_reworded` per VISIBLE placement, all in one batch; the
+  authoritative "before" name is read `FOR UPDATE` inside the transaction and
+  `legal_hold` is rechecked there (fix #8)
+- [ ] `web-links/add` and `web-links/copy` → `answer_added` (tags folded in);
+  `web-links/:id/edit` → `answer_edited` with changed fields only — the before values
+  are read `FOR UPDATE` inside the transaction, `legal_hold` is rechecked there, and
+  fields the caller did not provide follow the locked row (fix #8); `web-links/remove`
+  → `answer_removed`
+- [ ] `tags/edges/:id/set` → `question_tags_changed`; `tags/links/:id/set` →
+  `answer_tags_changed`; `tags/groups` create/edit, `values/:id/delete`,
+  `groups/:id/delete` → `tag_definitions_changed` (community-level: concept/edge/path
+  null; delete-group `after` null). The event's `before`/`after` include `appliesTo`
+  and `multi`, so changing only those is recorded; `editGroup` reads the before
+  definition inside the transaction (fix #9)
+- [ ] `raised-by/edges/:id/set` → `raised_by_changed`
+- [ ] No-ops write nothing (unchanged name, answer, tag set, raised-by list); a
+  refused edit (reader/contributor 403, legal-held answer 403) writes nothing; a dry
+  run writes nothing; open communities write nothing; a contributor's edits are
+  recorded under the contributor's `user_id`
+- [ ] Import (`communities/:id/import`) records one batch, `source = 'import'`,
+  `import_run_id` set, covering added / restored (payload) / reworded (per placement,
+  fix #5) / moved / removed (`import_removed`) / answer added / edited / removed / tag
+  / raised-by changes; an unchanged re-import writes no batch (though the `import_runs`
+  row is still written); each real import batch is linked to its `import_run_id`
+- [ ] Import fix cases: a re-import that changes **only** an answer's tags →
+  `answer_tags_changed`, not `answer_edited` (fix #2); an import that creates a tag
+  group or adds a value → `tag_definitions_changed` per group created/extended (fix #3,
+  rule 9); an import under a **different** `source.key` that matches questions already
+  visible writes **no** `question_added`, recording any tag/raised-by change as its own
+  event (fix #4, rule 8); an import move of a question with one visible and one
+  already soft-deleted child lists only the visible child in `affectedEdgeIds` while
+  still path-rewriting both (fix #7)
+- [ ] `communityCopy.performCopy` seeds the copy with one `copy` baseline batch whose
+  added events carry the copied tags and raised-by (and a `tag_definitions_changed` per
+  group)
+- [ ] Forcing an error while recording (e.g. an invalid `kind`) rolls the edit back —
+  recording shares the change's transaction
+
+### 78a-3 — Legal removal, export, replay
+- [ ] `legalRemove` sets `legal_removal_id` on matching events (concept → its
+  `concept_id`; edge → its `edge_id` or a `path` starting with the edge's full path;
+  link → its `link_id`), only where currently NULL; `restoreRemoval` clears it and
+  re-applies any other still-active removal that still covers those events (overlaps
+  keep the surviving removal's mark)
+- [ ] Account deletion leaves the history in place with `change_batches.user_id` NULL
+- [ ] `GET /api/users/me/export` adds `contributions.change_batches` (community name,
+  action, source, date, event count) for the user's own batches
+- [ ] Replaying a community's events in order reproduces its live questions, places,
+  answers, **tags and raised-by** — verified for a built community (with a delete +
+  restore of a question with two tagged answers) and for a `copy` baseline
+
 **END OF TESTING CHECKLIST**

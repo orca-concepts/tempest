@@ -4,6 +4,11 @@
 const pool = require('../config/database');
 const communityAccess = require('../utils/communityAccess');
 const safeBrowsing = require('../utils/safeBrowsing');
+const changeHistory = require('../utils/changeHistory');
+
+// Compare two raised-by lists by url+title, order-independent (a reorder is not a
+// change, but a changed title for the same URL is).
+const rbKey = (list) => JSON.stringify([...list].map((x) => ({ url: x.url, title: x.title || null })).sort((a, b) => (a.url < b.url ? -1 : a.url > b.url ? 1 : 0)));
 
 const MAX_ITEMS = 20;
 const URL_MAX = 2048;
@@ -66,6 +71,9 @@ module.exports = {
       }
 
       await client.query('BEGIN'); began = true;
+      // Phase 78a: raised_by_changed (curated only). before/after = the list of
+      // { url, title }. A no-op (same set) writes nothing (Rule 4).
+      const beforeList = await changeHistory.raisedByForEdge(client, edgeId);
       await client.query('DELETE FROM edge_raised_by WHERE edge_id = $1', [edgeId]);
       for (const it of items) {
         await client.query(
@@ -73,6 +81,20 @@ module.exports = {
            ON CONFLICT (edge_id, url) DO NOTHING`,
           [edgeId, it.url, it.title, req.user.userId]
         );
+      }
+      const afterList = items.map((it) => ({ url: it.url, title: it.title }));
+      if (rbKey(beforeList) !== rbKey(afterList)) {
+        const eRow = (await client.query(
+          'SELECT e.graph_path, e.child_id, c.name FROM edges e JOIN concepts c ON c.id = e.child_id WHERE e.id = $1',
+          [edgeId]
+        )).rows[0];
+        const rec = changeHistory.startBatch(client, { communityId: community.id, userId: req.user.userId, source: 'user', action: 'set_raised_by' });
+        rec.add({
+          kind: 'raised_by_changed', conceptId: eRow.child_id, edgeId,
+          path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
+          before: { raisedBy: beforeList }, after: { raisedBy: afterList },
+        });
+        await rec.flush();
       }
       await client.query('COMMIT'); began = false;
       res.json({ ok: true, count: items.length });

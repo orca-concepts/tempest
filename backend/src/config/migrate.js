@@ -1,6 +1,7 @@
 const pool = require('./database');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+const { writeBaseline } = require('../utils/changeHistory');
 
 const createTables = async () => {
   const client = await pool.connect();
@@ -1095,6 +1096,61 @@ const createTables = async () => {
       CREATE INDEX IF NOT EXISTS idx_link_removal_log_url_hash ON link_removal_log(original_url_hash);
     `);
 
+    // ============================================================
+    // Phase 78a: change history (curated communities only).
+    // change_batches = one row per user action (one import = one batch);
+    // change_events = one row per change. Written in the same transaction as the
+    // change by utils/changeHistory.js. See PHASE_78_CHANGE_HISTORY.md.
+    // import_runs and legal_removals (FK targets) are created earlier in this
+    // transaction, so these must stay after them.
+    // ============================================================
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS change_batches (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        source VARCHAR(20) NOT NULL CHECK (source IN ('user', 'import', 'baseline', 'copy')),
+        action VARCHAR(40) NOT NULL,
+        import_run_id INTEGER REFERENCES import_runs(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_change_batches_community ON change_batches(community_id, created_at);
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS change_events (
+        id BIGSERIAL PRIMARY KEY,
+        batch_id INTEGER NOT NULL REFERENCES change_batches(id) ON DELETE CASCADE,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        kind VARCHAR(40) NOT NULL CHECK (kind IN (
+          'question_added', 'question_restored', 'question_reworded', 'question_moved',
+          'question_removed', 'answer_added', 'answer_edited', 'answer_removed',
+          'question_tags_changed', 'answer_tags_changed', 'raised_by_changed',
+          'tag_definitions_changed'
+        )),
+        -- concept_id/edge_id/link_id carry no FK: answers are hard-deleted, and the
+        -- history must survive the rows it describes.
+        concept_id INTEGER,
+        edge_id INTEGER,
+        link_id INTEGER,
+        -- NOTE: change_events.path differs from the house graph_path convention
+        -- (which ends at the parent). Here path is root-to-this-question INCLUSIVE
+        -- (graph_path || child_id), after the change.
+        path INTEGER[],
+        question_text TEXT,
+        before JSONB,
+        after JSONB,
+        legal_removal_id INTEGER REFERENCES legal_removals(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_community ON change_events(community_id, created_at);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_edge ON change_events(edge_id);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_link ON change_events(link_id);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_batch ON change_events(batch_id);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_path ON change_events USING GIN (path);`);
+
     await client.query('COMMIT');
 
     // ============================================================
@@ -1606,6 +1662,42 @@ const createTables = async () => {
     // Mentions was intentionally removed. No code reads or writes
     // comment_mentions; drop the orphaned table (idempotent).
     await client.query(`DROP TABLE IF EXISTS comment_mentions CASCADE`);
+
+    // ============================================================
+    // Phase 78a: change-history baseline. For every CURATED community that has at
+    // least one visible edge and NO change_batches yet, write one `baseline` batch
+    // (user NULL) whose events reproduce the current state: a question_added for
+    // each visible edge and an answer_added for each non-legal-held answer on one,
+    // each after.addedAt = the row's original created_at. With the baseline,
+    // replaying a community's events in order yields its current state. Set-based
+    // and idempotent: a community that already has any batch is skipped, so running
+    // the migration again adds nothing. Runs after every table it reads exists
+    // (all table creation is complete above).
+    // ============================================================
+    await client.query('BEGIN');
+    try {
+      const pending = await client.query(
+        `SELECT comm.id
+           FROM communities comm
+          WHERE comm.mode = 'curated'
+            AND NOT EXISTS (SELECT 1 FROM change_batches cb WHERE cb.community_id = comm.id)
+            AND EXISTS (
+              SELECT 1 FROM edges e JOIN concepts c ON c.id = e.child_id
+               WHERE c.community_id = comm.id
+                 AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+            )`
+      );
+      for (const row of pending.rows) {
+        await writeBaseline(client, { communityId: row.id, userId: null, source: 'baseline', action: 'baseline' });
+      }
+      await client.query('COMMIT');
+      if (pending.rows.length > 0) {
+        console.log(`Phase 78a: wrote change-history baseline for ${pending.rows.length} curated community(ies)`);
+      }
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    }
 
     console.log('Database tables created/migrated successfully!');
   } catch (error) {

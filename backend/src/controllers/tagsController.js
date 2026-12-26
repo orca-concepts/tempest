@@ -5,12 +5,24 @@
 // curated communities. No tags in open communities, graph view or search.
 const pool = require('../config/database');
 const communityAccess = require('../utils/communityAccess');
+const changeHistory = require('../utils/changeHistory');
 
 const MAX_GROUPS = 20;
 const MAX_VALUES = 30;
 const NAME_MAX = 60;
 
 const normLabel = (s) => (s == null ? '' : String(s).trim());
+
+// Phase 78a: a tag group's definition as { group, appliesTo, multi, values } (ordered
+// value labels), read on the given client so it sees the transaction's state. Used to
+// record the before/after of a tag_definitions_changed event — appliesTo and multi are
+// included so changing only those is recorded. Returns null if the group is gone.
+async function groupDef(client, groupId) {
+  const g = (await client.query('SELECT name, applies_to, multi FROM tag_groups WHERE id = $1', [groupId])).rows[0];
+  if (!g) return null;
+  const vs = (await client.query('SELECT label FROM tag_values WHERE group_id = $1 ORDER BY position, id', [groupId])).rows.map((r) => r.label);
+  return { group: g.name, appliesTo: g.applies_to, multi: g.multi, values: vs };
+}
 
 // Resolve community (id + mode) for a group id.
 async function getCommunityForGroup(groupId) {
@@ -137,6 +149,12 @@ module.exports = {
       for (let i = 0; i < labels.length; i++) {
         await client.query('INSERT INTO tag_values (group_id, label, position) VALUES ($1, $2, $3)', [groupId, labels[i], i]);
       }
+      // Phase 78a: community-level tag_definitions_changed (concept/edge/path null).
+      {
+        const rec = changeHistory.startBatch(client, { communityId: cid, userId: req.user.userId, source: 'user', action: 'add_tag_group' });
+        rec.add({ kind: 'tag_definitions_changed', before: null, after: { group: nm, appliesTo: at, multi: multi === true, values: labels } });
+        await rec.flush();
+      }
       await client.query('COMMIT');
       res.status(201).json({ id: groupId });
     } catch (error) {
@@ -225,6 +243,10 @@ module.exports = {
 
       await client.query('BEGIN'); began = true;
 
+      // Phase 78a (fix #9): capture the group's definition inside the transaction,
+      // before any mutation, for the tag_definitions_changed event.
+      const beforeDef = await groupDef(client, groupId);
+
       // Remove tags that the narrowing drops.
       if (dropsQuestion) {
         await client.query(`DELETE FROM edge_tags et USING tag_values v WHERE et.value_id = v.id AND v.group_id = $1`, [groupId]);
@@ -305,6 +327,15 @@ module.exports = {
         }
       }
 
+      // Phase 78a: tag_definitions_changed (community-level) when the definition
+      // actually changed (name or ordered value labels). A true no-op writes nothing.
+      const afterDef = await groupDef(client, groupId);
+      if (JSON.stringify(beforeDef) !== JSON.stringify(afterDef)) {
+        const rec = changeHistory.startBatch(client, { communityId: comm.id, userId: req.user.userId, source: 'user', action: 'edit_tag_group' });
+        rec.add({ kind: 'tag_definitions_changed', before: beforeDef, after: afterDef });
+        await rec.flush();
+      }
+
       await client.query('COMMIT'); began = false;
       res.json({ ok: true, questionsAffected, answersAffected });
     } catch (error) {
@@ -321,7 +352,7 @@ module.exports = {
     try {
       const valueId = parseInt(req.params.id, 10);
       const vRow = await pool.query(
-        `SELECT v.id, g.community_id FROM tag_values v JOIN tag_groups g ON g.id = v.group_id WHERE v.id = $1`,
+        `SELECT v.id, v.group_id, g.community_id FROM tag_values v JOIN tag_groups g ON g.id = v.group_id WHERE v.id = $1`,
         [valueId]
       );
       if (vRow.rows.length === 0) return res.status(404).json({ error: 'Tag value not found' });
@@ -335,7 +366,25 @@ module.exports = {
       if (req.body && req.body.dryRun === true) {
         return res.json({ questionsAffected, answersAffected });
       }
-      await pool.query('DELETE FROM tag_values WHERE id = $1', [valueId]); // CASCADE removes edge_tags/link_tags
+
+      // Phase 78a: delete + tag_definitions_changed in one transaction.
+      const groupId = vRow.rows[0].group_id;
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const beforeDef = await groupDef(client, groupId);
+        await client.query('DELETE FROM tag_values WHERE id = $1', [valueId]); // CASCADE removes edge_tags/link_tags
+        const afterDef = await groupDef(client, groupId);
+        const rec = changeHistory.startBatch(client, { communityId: vRow.rows[0].community_id, userId: req.user.userId, source: 'user', action: 'delete_tag_value' });
+        rec.add({ kind: 'tag_definitions_changed', before: beforeDef, after: afterDef });
+        await rec.flush();
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
+      }
       res.json({ questionsAffected, answersAffected });
     } catch (error) {
       console.error('Error deleting tag value:', error);
@@ -362,7 +411,23 @@ module.exports = {
       if (req.body && req.body.dryRun === true) {
         return res.json({ questionsAffected, answersAffected });
       }
-      await pool.query('DELETE FROM tag_groups WHERE id = $1', [groupId]); // CASCADE
+
+      // Phase 78a: delete + tag_definitions_changed (after = null) in one transaction.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const beforeDef = await groupDef(client, groupId);
+        await client.query('DELETE FROM tag_groups WHERE id = $1', [groupId]); // CASCADE
+        const rec = changeHistory.startBatch(client, { communityId: comm.id, userId: req.user.userId, source: 'user', action: 'delete_tag_group' });
+        rec.add({ kind: 'tag_definitions_changed', before: beforeDef, after: null });
+        await rec.flush();
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
+      }
       res.json({ questionsAffected, answersAffected });
     } catch (error) {
       console.error('Error deleting tag group:', error);
@@ -410,6 +475,9 @@ module.exports = {
       if (edgeRow.deleted_at) return res.status(409).json({ error: 'This question has been removed.', code: 'edge_deleted' });
 
       await client.query('BEGIN'); began = true;
+      // Phase 78a: full edge tag set (all groups) before and after, for
+      // question_tags_changed. A no-op set writes nothing (Rule 4).
+      const beforeTags = await changeHistory.tagLabelsForEdge(client, edgeId);
       await client.query(
         `DELETE FROM edge_tags WHERE edge_id = $1 AND value_id IN (SELECT id FROM tag_values WHERE group_id = $2)`,
         [edgeId, groupId]
@@ -420,6 +488,20 @@ module.exports = {
            ON CONFLICT (edge_id, value_id) DO NOTHING`,
           [edgeId, vid, req.user.userId]
         );
+      }
+      const afterTags = await changeHistory.tagLabelsForEdge(client, edgeId);
+      if (JSON.stringify(beforeTags) !== JSON.stringify(afterTags)) {
+        const eRow = (await client.query(
+          'SELECT e.graph_path, e.child_id, c.name FROM edges e JOIN concepts c ON c.id = e.child_id WHERE e.id = $1',
+          [edgeId]
+        )).rows[0];
+        const rec = changeHistory.startBatch(client, { communityId: community.id, userId: req.user.userId, source: 'user', action: 'set_question_tags' });
+        rec.add({
+          kind: 'question_tags_changed', conceptId: eRow.child_id, edgeId,
+          path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
+          before: { tags: beforeTags }, after: { tags: afterTags },
+        });
+        await rec.flush();
       }
       await client.query('COMMIT'); began = false;
       res.json({ ok: true });
@@ -473,6 +555,8 @@ module.exports = {
       if (linkRow.deleted_at) return res.status(409).json({ error: 'This question has been removed.', code: 'edge_deleted' });
 
       await client.query('BEGIN'); began = true;
+      // Phase 78a: full answer tag set before and after, for answer_tags_changed.
+      const beforeTags = await changeHistory.tagLabelsForLink(client, linkId);
       await client.query(
         `DELETE FROM link_tags WHERE link_id = $1 AND value_id IN (SELECT id FROM tag_values WHERE group_id = $2)`,
         [linkId, groupId]
@@ -483,6 +567,22 @@ module.exports = {
            ON CONFLICT (link_id, value_id) DO NOTHING`,
           [linkId, vid, req.user.userId]
         );
+      }
+      const afterTags = await changeHistory.tagLabelsForLink(client, linkId);
+      if (JSON.stringify(beforeTags) !== JSON.stringify(afterTags)) {
+        const eRow = (await client.query(
+          `SELECT e.id AS edge_id, e.graph_path, e.child_id, c.name
+             FROM concept_links cl JOIN edges e ON e.id = cl.edge_id JOIN concepts c ON c.id = e.child_id
+            WHERE cl.id = $1`,
+          [linkId]
+        )).rows[0];
+        const rec = changeHistory.startBatch(client, { communityId: community.id, userId: req.user.userId, source: 'user', action: 'set_answer_tags' });
+        rec.add({
+          kind: 'answer_tags_changed', conceptId: eRow.child_id, edgeId: eRow.edge_id, linkId,
+          path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
+          before: { tags: beforeTags }, after: { tags: afterTags },
+        });
+        await rec.flush();
       }
       await client.query('COMMIT'); began = false;
       res.json({ ok: true });

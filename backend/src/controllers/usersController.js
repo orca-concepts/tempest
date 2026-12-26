@@ -178,7 +178,7 @@ const usersController = {
         webLinkVotes, flagVotes, tunnelVotes, pageCommentVotes,
         comboSubs, graphTabs,
         feedbackItems, feedbackReplies, feedbackVotes, linkAddenda,
-        communitiesGoverned, conceptsCreated, edgesCreated,
+        communitiesGoverned, conceptsCreated, edgesCreated, changeBatches,
       ] = await Promise.all([
         // Web links added by user
         pool.query(
@@ -353,6 +353,19 @@ const usersController = {
            WHERE e.created_by = $1`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: edges_created failed:', e.message); return []; }),
+
+        // Phase 78a: change-history batches the user made (community name, action,
+        // source, date, event count). The events themselves are the community's
+        // record, not the user's personal data, so only the batch summary is exported.
+        pool.query(
+          `SELECT cb.id, comm.name AS community_name, cb.action, cb.source, cb.created_at,
+                  (SELECT COUNT(*)::int FROM change_events ce WHERE ce.batch_id = cb.id) AS event_count
+             FROM change_batches cb
+             LEFT JOIN communities comm ON comm.id = cb.community_id
+            WHERE cb.user_id = $1
+            ORDER BY cb.created_at DESC`,
+          [userId]
+        ).then(r => r.rows).catch(e => { console.error('export: change_batches failed:', e.message); return []; }),
       ]);
 
       // Record the export request (after successful data collection)
@@ -383,6 +396,14 @@ const usersController = {
           link_addenda: linkAddenda,
           concepts_created: conceptsCreated,
           edges_created: edgesCreated,
+          change_batches: changeBatches.map((b) => ({
+            id: b.id,
+            community_name: b.community_name,
+            action: b.action,
+            source: b.source,
+            created_at: b.created_at,
+            event_count: b.event_count,
+          })),
         },
         votes_and_subscriptions: {
           graph_votes: graphVotes,

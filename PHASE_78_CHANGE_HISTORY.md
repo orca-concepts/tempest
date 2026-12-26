@@ -66,7 +66,7 @@ Note `path` differs from the house `graph_path` convention (which ends at the pa
 | `kind` | `before` | `after` |
 |---|---|---|
 | `question_added` | null | `{ text, tags, raisedBy }` |
-| `question_restored` | null | `{ text }` |
+| `question_restored` | null | `{ text, tags, raisedBy, answers }` |
 | `question_reworded` | `{ text }` | `{ text }` |
 | `question_moved` | `{ path, affectedEdgeIds }` | `{ path }` |
 | `question_removed` | `{ text, path, reason, affectedEdgeIds, affectedLinkCount }` | null |
@@ -76,13 +76,14 @@ Note `path` differs from the house `graph_path` convention (which ends at the pa
 | `question_tags_changed` | `{ tags }` | `{ tags }` |
 | `answer_tags_changed` | `{ tags }` | `{ tags }` |
 | `raised_by_changed` | `{ raisedBy }` | `{ raisedBy }` |
-| `tag_definitions_changed` | `{ group, values }` or null | `{ group, values }` or null |
+| `tag_definitions_changed` | `{ group, appliesTo, multi, values }` or null | same shape, or null |
 
 - `tags` is an array of `{ group, value }` labels, not ids, so the record stays readable after a tag is deleted.
 - `raisedBy` is an array of `{ url, title }`.
 - `publishedOn` is `YYYY-MM-DD` or null. With the event's own date it lets a later digest tell "new in the field" from "added to the graph".
 - `reason` is `deleted`, `ungrouped` or `import_removed`.
-- `affectedEdgeIds` lists every path-scoped descendant edge that moved or was removed with the question (not the question's own edge).
+- `affectedEdgeIds` lists every path-scoped descendant edge that moved or was removed with the question (not the question's own edge, and not descendants that were already removed before this action).
+- `answers` on `question_restored`: bringing a removed question back also brings back its own answers, so list each non-legal-held one as `{ linkId, url, title, comment, publishedOn, publisher, tags }`. Record the tags and raised-by it comes back with.
 - `tag_definitions_changed` is community-level: `concept_id`, `edge_id` and `path` are null.
 
 ### Rules
@@ -94,6 +95,8 @@ Note `path` differs from the house `graph_path` convention (which ends at the pa
 5. **One event per thing the person acted on.** Moving or deleting a question with 200 beneath it is one event with 200 `affectedEdgeIds`, not 201 events.
 6. **A rename is one event per visible placement** of the concept in the community, all in one batch.
 7. **New items carry their tags and raised-by** in the `added` event; no separate tag events for them.
+8. **Only real additions are `added`.** When an import matches a question that is already visible in that place, nothing was added: write no `question_added`, and record any tag or raised-by change as its own event.
+9. **An import that creates tag groups or values** writes one `tag_definitions_changed` per group it created or extended.
 
 ### Helper
 
@@ -130,9 +133,9 @@ Before building, search for any other write to `edges`, `concepts`, `concept_lin
 
 ### Baseline
 
-In `migrate.js`: for every curated community that has at least one visible edge and **no** `change_batches` rows, write one `baseline` batch with a `question_added` for each visible edge and an `answer_added` for each answer on one, skipping legal-held items. `after` also gets `addedAt` (the item's original `created_at`). Use set-based `INSERT ... SELECT`; the largest community has about 3,000 questions and 2,100 answers. Running the migration again adds nothing.
+In `migrate.js`: for every curated community that has at least one visible edge and **no** `change_batches` rows, write one `baseline` batch with a `question_added` for each visible edge and an `answer_added` for each answer on one, skipping legal-held items, and one `tag_definitions_changed` per tag group. The added events carry each item's **actual** tags and raised-by, never empty placeholders. `after` also gets `addedAt` (the item's original `created_at`). Use set-based `INSERT ... SELECT`; the largest community has about 3,000 questions and 2,100 answers. Running the migration again adds nothing.
 
-With the baseline, replaying a community's events in order gives its current state. Later digests ignore `baseline` and `copy` batches.
+With the baseline, replaying a community's events in order gives its current state: questions, places, answers, tags and raised-by. Later digests ignore `baseline` and `copy` batches.
 
 ### Legal removal
 

@@ -1,4 +1,5 @@
 const pool = require('../config/database');
+const changeHistory = require('../utils/changeHistory');
 
 const VALID_TARGET_TYPES = ['concept', 'edge', 'web_link'];
 const VALID_REMOVAL_REASONS = ['dmca', 'illegal_content', 'court_order'];
@@ -101,6 +102,15 @@ const adminLegalController = {
             [affectedUserId, auditResult.rows[0].id]
           );
         }
+
+        // Phase 78a: the change history holds copies of text, so stamp this removal
+        // onto every change_event it covers (concept id / link id / edge subtree).
+        // No-op for open communities (they have no change_events).
+        await changeHistory.markEventsForRemoval(
+          client,
+          { target_type, target_id: parsedTargetId },
+          auditResult.rows[0].id
+        );
 
         await client.query('COMMIT');
 
@@ -230,6 +240,10 @@ const adminLegalController = {
            RETURNING *`,
           [removalId, req.user.userId]
         );
+
+        // Phase 78a: clear this removal's mark on change_events, then re-apply any
+        // other still-active removal that still covers those events (overlaps).
+        await changeHistory.clearEventsForRemoval(client, removalId);
 
         await client.query('COMMIT');
         res.json({ removal: updated.rows[0], effect });

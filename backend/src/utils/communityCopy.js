@@ -14,6 +14,7 @@
 // rule as Phase 75a search placements).
 
 const pool = require('../config/database');
+const { writeBaseline } = require('./changeHistory');
 
 // Mutable so tests can lower the cap without a real 20,000-edge community.
 const config = {
@@ -275,6 +276,12 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
       [userId]
     );
   }
+
+  // Phase 78a: seed the copy's change history with one `copy` baseline batch — a
+  // question_added for each visible edge and an answer_added for each answer, so a
+  // later digest/replay has the copy's starting state. Everything in the new
+  // community is visible and non-legal-held by construction. (Empty copy → no batch.)
+  await writeBaseline(client, { communityId: newCid, userId, source: 'copy', action: 'copy' });
 
   return { counts, community: { id: newCid, name: commIns.rows[0].name, slug: commIns.rows[0].slug } };
 }

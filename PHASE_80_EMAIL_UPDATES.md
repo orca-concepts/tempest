@@ -1,6 +1,6 @@
 # Phase 80 — Email updates
 
-**Status:** specified December 25, 2026, not yet built. Builds on the change history (`PHASE_78_CHANGE_HISTORY.md`) and the digest engine (`PHASE_79_WHAT_CHANGED.md`).
+**Status:** specified December 25, 2026. 80a built December 26, 2026; 80b not yet built. Builds on the change history (`PHASE_78_CHANGE_HISTORY.md`) and the digest engine (`PHASE_79_WHAT_CHANGED.md`).
 
 ## Why
 
@@ -130,7 +130,7 @@ A pure function that takes sections and links and returns `{ subject, html, text
 6. "See this week on Orca" (link)
 7. The end: why they got it ("You asked for weekly emails about [name]."), "Stop these emails", "Change how often" (the profile page), and "Orca, orcaconcepts.org". Leave one named constant, `POSTAL_ADDRESS`, empty for now; when it is set, it is shown here. The attorney has been asked whether it is needed.
 
-**Safety:** escape every piece of text from the graph. Link only `http:` and `https:` addresses; show anything else as plain text. All of it was written by other people.
+**Safety:** escape every piece of text from the graph, with `escapeHtml` from `utils/email.js`. Link only `http:` and `https:` addresses; show anything else as plain text. All of it was written by other people.
 
 **Size:** build group by group. When the next group would take the HTML past 85 KB (measured in bytes), stop and write "and N more changes under M goals", linking to the page. A single group that is too long is cut after a complete question in the same way. Several sections share the limit evenly.
 
@@ -151,7 +151,7 @@ A pure function that takes sections and links and returns `{ subject, html, text
 - Only to users with an email address and `email_verified_at` set.
 - New table `update_emails`: `id`, `user_id` (FK, CASCADE), `follow_ids` int[], `period_from`, `period_to`, `status` (`sent` / `failed`), `error`, `provider_id`, `created_at`. Rows older than 90 days are deleted by the same job. The Privacy Policy states 90 days.
 - For each person: build, send, then in one transaction write the row and move `sent_through` to `to` for every follow covered. Pass Resend an `idempotencyKey` made from the user id, follow ids and `to`, so a crash between sending and recording does not send twice (Resend remembers keys for 24 hours).
-- **`resend.emails.send` does not throw when it fails; it returns `{ data, error }`.** Check `error`. The three existing functions in `utils/email.js` do not, so they report success for failed emails; fix them here too.
+- **`resend.emails.send` does not throw when it fails; it returns `{ data, error }`.** Check `error`, as the three functions in `utils/email.js` now do.
 - After a failure leave `sent_through` alone, and try that person again after 1 hour. After 5 failures in a row for the same period, move on.
 - At most 5 sends per second.
 - **Daily limit:** `UPDATE_EMAILS_PER_DAY`, default 80, counted from `update_emails` for the current UTC day. Resend's free plan allows 100 emails a day for the whole account, and new members' verification and password emails need room. When the limit is reached, log it once and stop; follows stay due and go out the next day, longest waiting first.

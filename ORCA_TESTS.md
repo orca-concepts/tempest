@@ -1692,4 +1692,96 @@ the run continues with the next user.
   links highlights to each question's own `/concept/:id?path=` page and its button and
   "see them all" to `/c/<slug>/changes` reading "See what changed on Orca"
 
+## Phone layout (viewport ≤ 700px)
+
+Frontend only (no backend/API/database change). A `useIsPhone` hook
+(`frontend/src/utils/useIsPhone.js`) gates every phone style; it reads
+`window.matchMedia('(max-width: 700px)')` synchronously on first render (no flash of
+the desktop layout), updates on change, and cleans up its listener. Verified by
+`npm run build` (zero errors). Checked in a browser on December 26, 2026 at 375x812
+(logged in and as a guest), 900x800 and 1280x800 (logged in).
+
+### Hook
+- [ ] `useIsPhone` returns true at ≤ 700px and false above, updates when the viewport
+  crosses 700px, and the media-query listener is removed on unmount; the first render
+  already reflects the current width
+
+### AppShell — header, menu drawer, sidebar
+- [ ] At ≤ 700px the header shows only "orca" and a "Menu" button on one line; the nav
+  links, username and account dropdown are not in the header. A guest (not outreach
+  mode) also sees "Log in" beside Menu. In outreach mode Menu shows but Log in does not
+- [ ] The desktop sidebar and the collapsed-sidebar strip are not rendered at ≤ 700px;
+  the desktop `sidebarCollapsed` state is untouched (unchanged above 700px)
+- [ ] Menu opens a left-anchored, full-height drawer (width `min(320px, 86vw)`) that
+  scrolls as one column with `overscrollBehavior: contain` and a dimmed backdrop,
+  rendered outside `<header>` with a zIndex above the graph overlay (backdrop 10060,
+  panel 10061 > 10050)
+- [ ] Drawer contents in order: (a) on the graph layout only — Communities button, the
+  tabs and groups, and "+ New graph"; (b) the same page links as the desktop header,
+  with the active one marked; (c) account — username (opens the profile), Log out, Log
+  out everywhere, Delete account, or Log in / Sign up for guests
+- [ ] On info, legal, contact, question-extraction and "What changed" pages the drawer
+  shows only (b) and (c); in outreach mode only (b), without Legal (as on desktop)
+- [ ] The tab list in the drawer renders WITHOUT the drag-and-drop wrappers (so touch
+  scrolling works), reusing the existing item/group renderers; rows are ≥ 44px tall,
+  including the tab close buttons' tap area
+- [ ] The drawer closes after choosing a tab, the Communities button, + New graph, a
+  page link, or an account action, and on Escape, a backdrop tap, the Close button, a
+  route change, or the window growing past 700px; expanding a group, or closing a tab
+  with its ✕, keeps it open
+- [ ] Menu has `aria-expanded`; focus moves into the drawer on open and back to the
+  Menu button on close
+- [ ] Scrolling the drawer does not let tab rows paint over the sticky "Menu / Close"
+  bar (drawerHeader has `zIndex: 1`, above the `position: relative` rows)
+- [ ] Each drawer tab row's close (✕) button is a ≥ 44×44px centered tap target, and
+  the row height stays about the same (the row's vertical padding is trimmed on a
+  phone); the desktop sidebar close button is unchanged
+- [ ] All widths: choosing a graph tab or situation tab, or clicking "+ New graph"
+  (sidebar or drawer), closes any open Communities, Votes, Graph or feedback Inbox
+  overlay so the chosen tab shows; the Inbox closes via `handleCloseInbox` so its count
+  refreshes. The overlays are NOT closed when a tab is closed with its ✕, when a group
+  is expanded, or on app-driven tab changes (loading, deep links, back/forward); the
+  helper is not an effect on `activeTab`
+- [ ] Crossing 700px does not remount the content area (Root and Concept tabs keep
+  their state) — the content-area `<div>` stays at the same position among the
+  `mainLayout` children in both layouts
+
+### Breadcrumb
+- [ ] At ≤ 700px the current question is omitted (the title sits below). With two or
+  more ancestors it shows Root / … / immediate parent, where "…" is a `<button>`
+  (aria-label "Show full path") that expands to every ancestor; the expansion resets to
+  short when the path changes. With zero or one ancestor it shows what exists with no
+  trailing separator. Each crumb keeps its existing click target (the indexes passed to
+  `onBreadcrumbClick` are unchanged). Above 700px the breadcrumb is unchanged
+
+### Concept / Root / SearchField
+- [ ] Concept at ≤ 700px: title 24px (also the edit-mode input), headerBar padding
+  `10px 16px`, main padding `20px 16px 120px` (the larger bottom padding while the
+  restructure bar is open is kept). All widths: `breadcrumbWithBack` has flex-basis
+  320px (100% on a phone), so the header buttons wrap below the path instead of
+  squeezing it
+- [ ] Root at ≤ 700px: main padding `20px 16px 120px`, keeping any larger bottom
+  padding already applied
+- [ ] SearchField at ≤ 700px: bottom 16px, input padding `11px 16px`, font size 16px
+  (so iOS does not zoom in on focus), dropdown `maxHeight: 40vh`
+
+### GraphViewOverlay
+- [ ] At ≤ 700px the counts sit on their own line under the question, aligned with its
+  text, and wrap; the question uses the full remaining width. The per-level indent is
+  reduced from ~35px to ~14px (answers included) and the treeCard padding to 12px. The
+  Back bar stays visible while scrolling (sticky, top 0, solid background), in the
+  loading state too
+
+### CommunityHeaderControls / RaisedByLine (all widths)
+- [ ] `CommunityHeaderControls` button row wraps (`flexWrap: wrap`) at every width
+- [ ] `RaisedByLine` paper-title button is left-aligned (`textAlign: left`), so long
+  titles that wrap read from the left
+
+### Not in scope / unchanged
+- [ ] No phone layout added for VotesOverlay, RestructureBar, the nest bar, or the
+  import / tag / people / feedback panels; above 700px nothing changes except the two
+  all-widths tweaks (CommunityHeaderControls, RaisedByLine) and Concept's
+  `breadcrumbWithBack` flex-basis
+- [ ] `npm run build` passes with zero errors
+
 **END OF TESTING CHECKLIST**

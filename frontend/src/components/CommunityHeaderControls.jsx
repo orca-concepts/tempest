@@ -545,7 +545,7 @@ const CommunityHeaderControls = ({
 
 const FONT = '"EB Garamond", Georgia, serif';
 const styles = {
-  row: { display: 'flex', alignItems: 'center', gap: '8px' },
+  row: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
   button: {
     padding: '6px 14px',
     backgroundColor: 'transparent',

@@ -10,6 +10,7 @@ import NewQuestionCard from '../components/NewQuestionCard';
 import PageFeedbackLauncher from '../components/PageFeedbackLauncher';
 import RestructureBar from '../components/RestructureBar';
 import TagFilterBar, { applyTagFilterSort } from '../components/TagFilterBar';
+import useIsPhone from '../utils/useIsPhone';
 
 const ATTR_FILTER_KEY = 'orca_root_attribute_filter';
 const ATTR_DISPLAY_ORDER = ['value', 'action', 'tool', 'question'];
@@ -81,6 +82,7 @@ const Root = ({
   const [sortMode, setSortMode] = useState('saves'); // 'saves' | 'new'
 
   const { user } = useAuth();
+  const isPhone = useIsPhone();
 
   // Nest-under-sibling state
   const [nestMode, setNestMode] = useState(false);
@@ -422,7 +424,11 @@ const Root = ({
 
   return (
     <div style={styles.container}>
-      <main style={(restructuring && (restructureSel.size > 0 || ungroupConcept)) ? { ...styles.main, paddingBottom: '260px' } : styles.main}>
+      <main style={{
+        ...styles.main,
+        ...(isPhone ? { padding: '20px 16px 120px' } : {}),
+        ...((restructuring && (restructureSel.size > 0 || ungroupConcept)) ? { paddingBottom: '260px' } : {}),
+      }}>
         {communityName && (
           <div style={styles.communityTitleRow}>
             <div style={styles.communityTitle}>

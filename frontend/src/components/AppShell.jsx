@@ -27,6 +27,7 @@ import InfringementNoticePage from '../components/InfringementNoticePage';
 import CounterNoticePage from '../components/CounterNoticePage';
 import OutreachLanding from '../components/OutreachLanding';
 import CommunitiesBrowse from '../components/CommunitiesBrowse';
+import useIsPhone from '../utils/useIsPhone';
 
 const isOutreachMode = import.meta.env.VITE_OUTREACH_MODE === 'true';
 
@@ -34,6 +35,14 @@ const AppShell = () => {
   const { logout, logoutEverywhere, user, isGuest, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const isPhone = useIsPhone();
+
+  // Phone: a slide-in menu drawer replaces the sidebar and the header's nav /
+  // account controls. Focus moves into the drawer on open and back to Menu on close.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const menuButtonRef = useRef(null);
+  const drawerRef = useRef(null);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
   // Phase 65a-fix-2: suppress default tab activation when the URL is a deep-link.
   // Mount-only — intentionally not reactive (loadAllTabs runs once at mount).
@@ -613,6 +622,28 @@ const AppShell = () => {
     return () => window.document.removeEventListener('mousedown', handleClick);
   }, [showAccountMenu]);
 
+  // Phone menu drawer: close when the viewport grows past phone width, and on any
+  // route change (choosing a page link navigates). Escape closes it. Focus moves
+  // into the drawer on open and returns to the Menu button on close.
+  useEffect(() => { if (!isPhone) setDrawerOpen(false); }, [isPhone]);
+  useEffect(() => { setDrawerOpen(false); }, [location.pathname]);
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') closeDrawer(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawerOpen, closeDrawer]);
+  const drawerWasOpenRef = useRef(false);
+  useEffect(() => {
+    if (drawerOpen) {
+      drawerWasOpenRef.current = true;
+      drawerRef.current?.focus();
+    } else if (drawerWasOpenRef.current) {
+      drawerWasOpenRef.current = false;
+      if (isPhone) menuButtonRef.current?.focus();
+    }
+  }, [drawerOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const loadAllTabs = async () => {
     try {
       setLoading(true);
@@ -1081,6 +1112,18 @@ const AppShell = () => {
     setInboxRefreshKey((k) => k + 1); // re-read the header's Inbox count
   }, []);
 
+  // Close the content-area overlays (Communities, Votes, Graph, feedback Inbox) so a
+  // tab chosen behind an overlay actually shows. Called only on the user actions that
+  // switch to a tab — never on tab close, group expand, or app-driven tab changes
+  // (loading, deep links, back/forward). The Inbox closes through handleCloseInbox so
+  // its header count refreshes.
+  const closeContentOverlays = useCallback(() => {
+    setCommunitiesOpen(false);
+    setVotesOpen(false);
+    setGraphView(null);
+    if (feedbackInbox != null) handleCloseInbox();
+  }, [feedbackInbox, handleCloseInbox]);
+
   // Clicking a live inbox item: navigate to its page, then signal the target page
   // to open the relevant panel (a card's FeedbackPanel, or the page branch panel).
   const handleInboxNavigate = useCallback((nav) => {
@@ -1464,8 +1507,9 @@ const AppShell = () => {
     <div style={styles.dragOverlay}>{activeDragLabel}</div>
   ) : null;
 
-  // Render a sidebar item for a combo tab (Phase 39b)
-  const renderSidebarComboItem = (combo) => {
+  // Render a sidebar item for a combo tab (Phase 39b). `phone` applies the taller
+  // drawer row styling and closes the drawer after selecting the tab.
+  const renderSidebarComboItem = (combo, phone = false) => {
     const isActive = isActiveTab('combo', combo.id);
 
     return (
@@ -1474,10 +1518,13 @@ const AppShell = () => {
         style={{
           ...styles.sidebarItem,
           ...(isActive ? styles.sidebarItemActive : {}),
+          ...(phone ? styles.sidebarItemPhone : {}),
         }}
         onClick={() => {
+          closeContentOverlays();
           setActiveTab({ type: 'combo', id: combo.id });
           setComboView(null);
+          if (phone) closeDrawer();
         }}
         onContextMenu={(e) => handleTabContextMenu(e, 'combo', combo.id)}
         title={`${combo.name} — right-click for options`}
@@ -1485,7 +1532,7 @@ const AppShell = () => {
         <span style={styles.sidebarArrowPlaceholder} />
         <span style={styles.sidebarItemLabel}>{combo.name}</span>
         <button
-          style={styles.sidebarCloseButton}
+          style={phone ? { ...styles.sidebarCloseButton, ...styles.sidebarCloseButtonPhone } : styles.sidebarCloseButton}
           onClick={(e) => { e.stopPropagation(); handleCloseSituationTab(combo.id); }}
           title="Close situation"
         >{'✕'}</button>
@@ -1493,8 +1540,9 @@ const AppShell = () => {
     );
   };
 
-  // Render a sidebar item for a graph tab
-  const renderSidebarGraphItem = (tab, depth = 0) => {
+  // Render a sidebar item for a graph tab. `phone` applies the taller drawer row
+  // styling and closes the drawer after selecting the tab (not when closing it).
+  const renderSidebarGraphItem = (tab, depth = 0, phone = false) => {
     const isActive = isActiveTab('graph', tab.id);
 
     return (
@@ -1504,8 +1552,9 @@ const AppShell = () => {
           ...styles.sidebarItem,
           paddingLeft: `${12 + depth * 16}px`,
           ...(isActive ? styles.sidebarItemActive : {}),
+          ...(phone ? styles.sidebarItemPhone : {}),
         }}
-        onClick={() => { setActiveTab({ type: 'graph', id: tab.id }); setComboView(null); }}
+        onClick={() => { closeContentOverlays(); setActiveTab({ type: 'graph', id: tab.id }); setComboView(null); if (phone) closeDrawer(); }}
         onContextMenu={(e) => handleTabContextMenu(e, 'graph', tab.id)}
         title={`${tab.label} — right-click for options`}
       >
@@ -1513,7 +1562,7 @@ const AppShell = () => {
         <span style={styles.sidebarGraphIcon}>⬡</span>
         <span style={styles.sidebarItemLabel}>{tab.label}</span>
         <button
-          style={styles.sidebarCloseButton}
+          style={phone ? { ...styles.sidebarCloseButton, ...styles.sidebarCloseButtonPhone } : styles.sidebarCloseButton}
           onClick={(e) => { e.stopPropagation(); handleCloseGraphTab(tab.id); }}
           title="Close tab"
         >{'\u2715'}</button>
@@ -1522,7 +1571,8 @@ const AppShell = () => {
   };
 
   // Render a sidebar group. sidebarItemId is the sidebar_items.id for DnD.
-  const renderSidebarGroup = (group, sidebarItemId = null) => {
+  // `phone` (drawer) uses the non-DnD path with taller rows.
+  const renderSidebarGroup = (group, sidebarItemId = null, phone = false) => {
     const isExpanded = group.is_expanded;
     const memberGraph = graphTabs.filter(t => t.group_id === group.id && tabInActiveCommunity(t));
     const memberCombos = comboSubscriptions.filter(c => c.group_id === group.id);
@@ -1545,6 +1595,7 @@ const AppShell = () => {
           ...styles.sidebarGroupHeader,
           ...(hasActiveInside && !isExpanded ? styles.sidebarItemActive : {}),
           ...(isDropTarget ? styles.sidebarDropTarget : {}),
+          ...(phone ? styles.sidebarItemPhone : {}),
         }}
         onClick={() => handleToggleGroup(group.id)}
         onContextMenu={(e) => handleGroupContextMenu(e, group.id)}
@@ -1580,7 +1631,7 @@ const AppShell = () => {
         {/* Combo members in group (not DnD-sortable within group) */}
         {memberCombos.map(combo => (
           <div key={`combo-g-${combo.id}`} style={{ paddingLeft: '16px' }}>
-            {renderSidebarComboItem(combo)}
+            {renderSidebarComboItem(combo, phone)}
           </div>
         ))}
         {/* Graph tab members in group */}
@@ -1588,16 +1639,16 @@ const AppShell = () => {
           <GroupMemberContext ids={memberGraphSidebarIds}>
             {memberGraph.map(tab => {
               const si = sidebarItems.find(s => s.item_type === 'graph_tab' && s.item_id === tab.id);
-              if (!si) return renderSidebarGraphItem(tab, 1);
+              if (!si) return renderSidebarGraphItem(tab, 1, phone);
               return (
                 <SortableItem key={si.id} id={si.id}>
-                  {renderSidebarGraphItem(tab, 1)}
+                  {renderSidebarGraphItem(tab, 1, phone)}
                 </SortableItem>
               );
             })}
           </GroupMemberContext>
         ) : (
-          memberGraph.map(tab => renderSidebarGraphItem(tab, 1))
+          memberGraph.map(tab => renderSidebarGraphItem(tab, 1, phone))
         )}
       </>
     );
@@ -1622,69 +1673,211 @@ const AppShell = () => {
     );
   };
 
+  // ─── Phone menu drawer helpers ────────────────────────────
+  // The page-link rows (same set as the desktop header), the "static page" flag
+  // (info / legal / contact / question-extraction / What changed), and whether the
+  // drawer should show the graph-nav section (Communities + tabs + new graph).
+  const isStaticPage = !!infoSlug || isLegalPage || isContactPage || isQuestionExtractionPage || isChangesPage;
+  const showDrawerGraphNav = !isStaticPage && !isOutreachMode;
+  const drawerPageLinks = [
+    { label: 'Use Orca', path: '/', active: !infoSlug && !isLegalPage && !isContactPage && !isQuestionExtractionPage && !isChangesPage },
+    { label: 'Thoroughly Conscious Ignorance', path: '/thoroughly-conscious-ignorance', active: infoSlug === 'thoroughly-conscious-ignorance' },
+    { label: 'What is Orca?', path: '/using-orca', active: infoSlug === 'using-orca' },
+    { label: 'Question Extraction Tool', path: '/question-extraction', active: isQuestionExtractionPage },
+    ...(!isOutreachMode ? [{ label: 'Legal/Copyright Info', path: '/legal', active: isLegalPage }] : []),
+    { label: 'Contact Me', path: '/contact', active: isContactPage },
+  ];
+
+  // The tab list for the drawer, rendered WITHOUT the drag-and-drop wrappers (so
+  // touch scrolling works), reusing the same item/group renderers in `phone` mode.
+  const renderDrawerTabTree = () => {
+    if (isGuest) {
+      return ungroupedGraphTabs.map(tab => renderSidebarGraphItem(tab, 0, true));
+    }
+    if (sidebarItems.length > 0) {
+      return topLevelSidebarItems.map(item => {
+        if (item.item_type === 'group') {
+          const group = tabGroups.find(g => g.id === item.item_id);
+          if (!group) return null;
+          return renderSidebarGroup(group, null, true);
+        }
+        if (item.item_type === 'combo') {
+          const combo = comboSubscriptions.find(c => c.id === item.item_id);
+          if (!combo) return null;
+          return renderSidebarComboItem(combo, true);
+        }
+        if (item.item_type === 'graph_tab') {
+          const tab = graphTabs.find(t => t.id === item.item_id);
+          if (!tab || tab.group_id) return null;
+          return renderSidebarGraphItem(tab, 0, true);
+        }
+        return null;
+      });
+    }
+    // Fallback: sidebar order not loaded.
+    return [
+      ...comboSubscriptions.map(c => ({ item_type: 'combo', item_id: c.id, _key: `cb-${c.id}` })),
+      ...tabGroups.map(g => ({ item_type: 'group', item_id: g.id, _key: `g-${g.id}` })),
+      ...graphTabs.filter(t => !t.group_id && tabInActiveCommunity(t)).map(t => ({ item_type: 'graph_tab', item_id: t.id, _key: `gt-${t.id}` })),
+    ].map(item => {
+      if (item.item_type === 'combo') return renderSidebarComboItem(comboSubscriptions.find(c => c.id === item.item_id), true);
+      if (item.item_type === 'group') return renderSidebarGroup(tabGroups.find(g => g.id === item.item_id), null, true);
+      if (item.item_type === 'graph_tab') return renderSidebarGraphItem(graphTabs.find(t => t.id === item.item_id), 0, true);
+      return null;
+    });
+  };
+
   return (
     <div style={styles.container}>
       {/* Header */}
       <header style={styles.header}>
         <div style={styles.headerContent}>
-          <div style={styles.titleRow}>
-            <h1 style={styles.title} onClick={() => navigate('/')} role="button" tabIndex={0}>orca</h1>
-            <button style={{ ...styles.navLink, ...(!infoSlug && !isLegalPage && !isContactPage && !isQuestionExtractionPage && !isChangesPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/')}>Use Orca</button>
-            <button style={{ ...styles.navLink, ...(infoSlug === 'thoroughly-conscious-ignorance' ? styles.navLinkActive : {}) }} onClick={() => navigate('/thoroughly-conscious-ignorance')}>Thoroughly Conscious Ignorance</button>
-            <button style={{ ...styles.navLink, ...(infoSlug === 'using-orca' ? styles.navLinkActive : {}) }} onClick={() => navigate('/using-orca')}>What is Orca?</button>
-            <button style={{ ...styles.navLink, ...(isQuestionExtractionPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/question-extraction')}>Question Extraction Tool</button>
-            {!isOutreachMode && <button style={{ ...styles.navLink, ...(isLegalPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/legal')}>Legal/Copyright Info</button>}
-            <button style={{ ...styles.navLink, ...(isContactPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/contact')}>Contact Me</button>
-          </div>
-          {isOutreachMode ? null : isGuest ? (
-            <div style={styles.userSection}>
-              <button onClick={() => { setLoginModalTab('login'); setLoginModalNotice(''); setShowLoginModal(true); }} style={styles.loginButton}>Log in</button>
-              <button onClick={() => { setLoginModalTab('signup'); setLoginModalNotice(''); setShowLoginModal(true); }} style={styles.signupButton}>Sign up</button>
-            </div>
-          ) : (
-            <div style={styles.userSection}>
-              <span
-                style={styles.username}
-                onClick={() => navigate(`/profile/${user?.id}`)}
-                role="button"
-                tabIndex={0}
-                onMouseEnter={e => { e.currentTarget.style.textDecoration = 'underline'; }}
-                onMouseLeave={e => { e.currentTarget.style.textDecoration = 'none'; }}
-              >{user?.username}</span>
-              <div ref={accountMenuRef} style={{ position: 'relative' }}>
-                <button
-                  onClick={() => setShowAccountMenu(prev => !prev)}
-                  style={styles.logoutButton}
-                >
-                  Log out ▾
-                </button>
-                {showAccountMenu && (
-                  <div style={styles.accountDropdown}>
-                    <button
-                      style={styles.accountDropdownItem}
-                      onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f0ece4'; }}
-                      onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-                      onClick={() => { setShowAccountMenu(false); logout(); }}
-                    >Log out</button>
-                    <button
-                      style={styles.accountDropdownItem}
-                      onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f0ece4'; }}
-                      onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-                      onClick={() => { setShowAccountMenu(false); logoutEverywhere(); }}
-                    >Log out everywhere</button>
-                    <button
-                      style={styles.accountDropdownItem}
-                      onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f0ece4'; }}
-                      onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-                      onClick={() => { setShowAccountMenu(false); setShowDeleteFlow(true); }}
-                    >Delete account</button>
-                  </div>
+          {isPhone ? (
+            // Phone: just "orca" + a Menu button (guests also get Log in, except in
+            // outreach mode). The nav links and account controls move into the drawer.
+            <>
+              <h1 style={styles.title} onClick={() => navigate('/')} role="button" tabIndex={0}>orca</h1>
+              <div style={styles.userSection}>
+                {!isOutreachMode && isGuest && (
+                  <button onClick={() => { setLoginModalTab('login'); setLoginModalNotice(''); setShowLoginModal(true); }} style={styles.loginButton}>Log in</button>
                 )}
+                <button
+                  ref={menuButtonRef}
+                  onClick={() => setDrawerOpen(o => !o)}
+                  style={styles.menuButton}
+                  aria-expanded={drawerOpen}
+                  aria-label="Menu"
+                >Menu</button>
               </div>
-            </div>
+            </>
+          ) : (
+            <>
+              <div style={styles.titleRow}>
+                <h1 style={styles.title} onClick={() => navigate('/')} role="button" tabIndex={0}>orca</h1>
+                <button style={{ ...styles.navLink, ...(!infoSlug && !isLegalPage && !isContactPage && !isQuestionExtractionPage && !isChangesPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/')}>Use Orca</button>
+                <button style={{ ...styles.navLink, ...(infoSlug === 'thoroughly-conscious-ignorance' ? styles.navLinkActive : {}) }} onClick={() => navigate('/thoroughly-conscious-ignorance')}>Thoroughly Conscious Ignorance</button>
+                <button style={{ ...styles.navLink, ...(infoSlug === 'using-orca' ? styles.navLinkActive : {}) }} onClick={() => navigate('/using-orca')}>What is Orca?</button>
+                <button style={{ ...styles.navLink, ...(isQuestionExtractionPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/question-extraction')}>Question Extraction Tool</button>
+                {!isOutreachMode && <button style={{ ...styles.navLink, ...(isLegalPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/legal')}>Legal/Copyright Info</button>}
+                <button style={{ ...styles.navLink, ...(isContactPage ? styles.navLinkActive : {}) }} onClick={() => navigate('/contact')}>Contact Me</button>
+              </div>
+              {isOutreachMode ? null : isGuest ? (
+                <div style={styles.userSection}>
+                  <button onClick={() => { setLoginModalTab('login'); setLoginModalNotice(''); setShowLoginModal(true); }} style={styles.loginButton}>Log in</button>
+                  <button onClick={() => { setLoginModalTab('signup'); setLoginModalNotice(''); setShowLoginModal(true); }} style={styles.signupButton}>Sign up</button>
+                </div>
+              ) : (
+                <div style={styles.userSection}>
+                  <span
+                    style={styles.username}
+                    onClick={() => navigate(`/profile/${user?.id}`)}
+                    role="button"
+                    tabIndex={0}
+                    onMouseEnter={e => { e.currentTarget.style.textDecoration = 'underline'; }}
+                    onMouseLeave={e => { e.currentTarget.style.textDecoration = 'none'; }}
+                  >{user?.username}</span>
+                  <div ref={accountMenuRef} style={{ position: 'relative' }}>
+                    <button
+                      onClick={() => setShowAccountMenu(prev => !prev)}
+                      style={styles.logoutButton}
+                    >
+                      Log out ▾
+                    </button>
+                    {showAccountMenu && (
+                      <div style={styles.accountDropdown}>
+                        <button
+                          style={styles.accountDropdownItem}
+                          onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f0ece4'; }}
+                          onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                          onClick={() => { setShowAccountMenu(false); logout(); }}
+                        >Log out</button>
+                        <button
+                          style={styles.accountDropdownItem}
+                          onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f0ece4'; }}
+                          onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                          onClick={() => { setShowAccountMenu(false); logoutEverywhere(); }}
+                        >Log out everywhere</button>
+                        <button
+                          style={styles.accountDropdownItem}
+                          onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f0ece4'; }}
+                          onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                          onClick={() => { setShowAccountMenu(false); setShowDeleteFlow(true); }}
+                        >Delete account</button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </header>
+
+      {/* Phone menu drawer — rendered outside <header>, above the graph overlay. */}
+      {isPhone && drawerOpen && (
+        <>
+          <div style={styles.drawerBackdrop} onClick={closeDrawer} />
+          <div
+            ref={drawerRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-label="Menu"
+            style={styles.drawer}
+          >
+            <div style={styles.drawerHeader}>
+              <span style={styles.drawerTitle}>Menu</span>
+              <button style={styles.drawerCloseButton} onClick={closeDrawer}>Close</button>
+            </div>
+
+            {/* (a) Graph layout only: Communities, tabs and groups, + New graph. */}
+            {showDrawerGraphNav && (
+              <div style={styles.drawerSection}>
+                <button
+                  style={styles.drawerCommunitiesButton}
+                  onClick={() => { setCommunitiesOpen(true); closeDrawer(); }}
+                  title="Browse and switch research communities"
+                >{activeCommunityName ? `Community: ${activeCommunityName}` : 'Communities'}</button>
+                <div>{renderDrawerTabTree()}</div>
+                <button
+                  style={styles.drawerNewGraphButton}
+                  onClick={() => { closeContentOverlays(); handleCreateGraphTab(); closeDrawer(); }}
+                  title="Open a new graph tab"
+                >+ New graph</button>
+              </div>
+            )}
+
+            {/* (b) Page links (same as the desktop header). */}
+            <div style={styles.drawerSection}>
+              {drawerPageLinks.map(link => (
+                <button
+                  key={link.path}
+                  style={{ ...styles.drawerNavLink, ...(link.active ? styles.drawerNavLinkActive : {}) }}
+                  onClick={() => { navigate(link.path); closeDrawer(); }}
+                >{link.label}</button>
+              ))}
+            </div>
+
+            {/* (c) Account (everywhere except outreach mode). */}
+            {!isOutreachMode && (
+              <div style={styles.drawerSection}>
+                {isGuest ? (
+                  <>
+                    <button style={styles.drawerNavLink} onClick={() => { setLoginModalTab('login'); setLoginModalNotice(''); setShowLoginModal(true); closeDrawer(); }}>Log in</button>
+                    <button style={styles.drawerNavLink} onClick={() => { setLoginModalTab('signup'); setLoginModalNotice(''); setShowLoginModal(true); closeDrawer(); }}>Sign up</button>
+                  </>
+                ) : (
+                  <>
+                    <button style={styles.drawerNavLink} onClick={() => { navigate(`/profile/${user?.id}`); closeDrawer(); }}>{user?.username}</button>
+                    <button style={styles.drawerNavLink} onClick={() => { closeDrawer(); logout(); }}>Log out</button>
+                    <button style={styles.drawerNavLink} onClick={() => { closeDrawer(); logoutEverywhere(); }}>Log out everywhere</button>
+                    <button style={styles.drawerNavLink} onClick={() => { closeDrawer(); setShowDeleteFlow(true); }}>Delete account</button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Phase 65a: Unavailable link toast */}
       {unavailableLinkToast && (
@@ -1720,8 +1913,8 @@ const AppShell = () => {
       ) : (
       /* Main layout: Sidebar + Content */
       <div style={styles.mainLayout}>
-        {/* ─── Sidebar ─── */}
-        {!sidebarCollapsed && (
+        {/* ─── Sidebar ─── (hidden on phones; the menu drawer replaces it) */}
+        {!isPhone && !sidebarCollapsed && (
           <nav style={styles.sidebar}>
             {/* Action buttons at top */}
             <div style={styles.sidebarActions}>
@@ -1792,7 +1985,7 @@ const AppShell = () => {
               {/* New graph tab button */}
               <button
                 style={styles.sidebarNewTabButton}
-                onClick={handleCreateGraphTab}
+                onClick={() => { closeContentOverlays(); handleCreateGraphTab(); }}
                 title="Open a new graph tab"
               >+ New graph</button>
             </div>
@@ -1809,7 +2002,7 @@ const AppShell = () => {
         )}
 
         {/* Collapsed sidebar toggle */}
-        {sidebarCollapsed && (
+        {!isPhone && sidebarCollapsed && (
           <div style={styles.sidebarCollapsedBar}>
             <button
               onClick={() => setSidebarCollapsed(false)}
@@ -2469,6 +2662,147 @@ const styles = {
     fontFamily: '"EB Garamond", Georgia, serif',
     color: '#555',
     textAlign: 'center',
+  },
+
+  // ─── Phone header + menu drawer ────────────────
+  menuButton: {
+    padding: '8px 14px',
+    minHeight: '40px',
+    backgroundColor: 'transparent',
+    color: '#333',
+    border: '1px solid #333',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    fontSize: '14px',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    fontWeight: '500',
+  },
+  // Drawer rows: ≥44px tall overall, with a 44×44 close-button tap target. The row's
+  // vertical padding is trimmed so the taller close button doesn't balloon the row.
+  sidebarItemPhone: {
+    minHeight: '44px',
+    paddingTop: '2px',
+    paddingBottom: '2px',
+    fontSize: '15px',
+    boxSizing: 'border-box',
+  },
+  sidebarCloseButtonPhone: {
+    minWidth: '44px',
+    minHeight: '44px',
+    padding: 0,
+    fontSize: '14px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    opacity: 1,
+  },
+  drawerBackdrop: {
+    position: 'fixed',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.35)',
+    zIndex: 10060,
+  },
+  drawer: {
+    position: 'fixed',
+    top: 0,
+    left: 0,
+    bottom: 0,
+    width: 'min(320px, 86vw)',
+    backgroundColor: 'white',
+    borderRight: '1px solid #e8e6e2',
+    boxShadow: '2px 0 12px rgba(0,0,0,0.15)',
+    zIndex: 10061,
+    display: 'flex',
+    flexDirection: 'column',
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+    WebkitOverflowScrolling: 'touch',
+    outline: 'none',
+  },
+  drawerHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '12px 16px',
+    borderBottom: '1px solid #eee',
+    position: 'sticky',
+    top: 0,
+    backgroundColor: 'white',
+    // Above the drawer rows (sidebarItem is position: relative), so scrolled rows
+    // don't paint over the sticky Menu / Close bar.
+    zIndex: 1,
+  },
+  drawerTitle: {
+    fontSize: '16px',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    fontWeight: '600',
+    color: '#333',
+  },
+  drawerCloseButton: {
+    padding: '8px 14px',
+    minHeight: '40px',
+    backgroundColor: 'transparent',
+    color: '#333',
+    border: '1px solid #ccc',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    fontSize: '14px',
+    fontFamily: '"EB Garamond", Georgia, serif',
+  },
+  drawerSection: {
+    padding: '8px 0',
+    borderBottom: '1px solid #eee',
+  },
+  drawerCommunitiesButton: {
+    display: 'block',
+    width: 'calc(100% - 20px)',
+    margin: '4px 10px',
+    padding: '10px 12px',
+    minHeight: '44px',
+    boxSizing: 'border-box',
+    backgroundColor: 'transparent',
+    color: '#333',
+    border: '1px solid #ddd',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    fontSize: '14px',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    textAlign: 'left',
+  },
+  drawerNewGraphButton: {
+    display: 'block',
+    width: '100%',
+    padding: '12px 16px',
+    minHeight: '44px',
+    boxSizing: 'border-box',
+    border: 'none',
+    background: 'none',
+    cursor: 'pointer',
+    fontSize: '14px',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    color: '#777',
+    textAlign: 'left',
+  },
+  drawerNavLink: {
+    display: 'block',
+    width: '100%',
+    padding: '12px 16px',
+    minHeight: '44px',
+    boxSizing: 'border-box',
+    border: 'none',
+    background: 'none',
+    cursor: 'pointer',
+    fontSize: '15px',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    color: '#666',
+    textAlign: 'left',
+  },
+  drawerNavLinkActive: {
+    color: '#333',
+    fontWeight: '600',
   },
 };
 

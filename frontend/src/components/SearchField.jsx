@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import ReactDOM from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { conceptsAPI } from '../services/api';
+import useIsPhone from '../utils/useIsPhone';
 
 const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, graphTabId, onNavigate, isGuest = false, communityId, canCreate, curated = false }) => {
   // Phase 72a: whether add/create affordances show. Defaults to the pre-72a
@@ -28,6 +29,13 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
 
   // Tooltip state for corpus badges
   const [tooltip, setTooltip] = useState(null); // { text, x, y }
+
+  const isPhone = useIsPhone();
+  // Phone: smaller bottom offset, a 16px font (anything smaller makes iOS zoom in
+  // on focus), and a shorter dropdown so it never fills the screen.
+  const wrapperStyle = isPhone ? { ...styles.wrapper, bottom: '16px' } : styles.wrapper;
+  const inputStyle = isPhone ? { ...styles.input, padding: '11px 16px', fontSize: '16px' } : styles.input;
+  const dropdownStyle = isPhone ? { ...styles.dropdown, maxHeight: '40vh' } : styles.dropdown;
 
   const navigate = useNavigate();
   const inputRef = useRef(null);
@@ -242,10 +250,10 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
   const showAddOption = showAddChildOption || showCreateRootOption;
 
   return (
-    <div style={styles.wrapper}>
+    <div style={wrapperStyle}>
       {/* Dropdown appears above the input */}
       {showDropdown && (results.length > 0 || showAddOption) && (
-        <div ref={dropdownRef} style={styles.dropdown}>
+        <div ref={dropdownRef} style={dropdownStyle}>
           
           {/* Attribute picker - shown when user has clicked add/create */}
           {showAttributePicker && pendingAction && (
@@ -388,7 +396,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
 
       {/* Loading indicator in dropdown position */}
       {showDropdown && loading && results.length === 0 && (
-        <div ref={dropdownRef} style={styles.dropdown}>
+        <div ref={dropdownRef} style={dropdownStyle}>
           <div style={styles.loadingItem}>Searching...</div>
         </div>
       )}
@@ -403,7 +411,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
         onKeyDown={handleKeyDown}
         placeholder={allowCreate ? 'Add / Search...' : 'Search...'}
         maxLength={255}
-        style={styles.input}
+        style={inputStyle}
       />
 
       {/* Corpus badge tooltip — rendered via portal to avoid affecting dropdown layout */}

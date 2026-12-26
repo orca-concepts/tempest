@@ -1,9 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { conceptsAPI } from '../services/api';
+import useIsPhone from '../utils/useIsPhone';
 
 const Breadcrumb = ({ path, currentConcept, currentAttribute, onBreadcrumbClick }) => {
   const [conceptNames, setConceptNames] = useState({});
-  
+  const isPhone = useIsPhone();
+  // Phone: collapse a long path to Root / … / immediate parent until expanded.
+  const [expanded, setExpanded] = useState(false);
+  const pathKey = (path || []).join(',');
+  useEffect(() => { setExpanded(false); }, [pathKey]);
+
   useEffect(() => {
     // Fetch names for all concepts in path (except the current one)
     const fetchNames = async () => {
@@ -33,34 +39,77 @@ const Breadcrumb = ({ path, currentConcept, currentAttribute, onBreadcrumbClick 
     if (name.length <= maxLength) return name;
     return name.substring(0, maxLength) + '...';
   };
-  
-  return (
-    <div style={styles.breadcrumb}>
-      <span 
+
+  const rootCrumb = (
+    <span style={styles.crumb} onClick={() => onBreadcrumbClick(0)}>
+      Root
+    </span>
+  );
+
+  // An ancestor crumb. `sliceIndex` is its position in path.slice(0, -1); the
+  // click target is sliceIndex + 1 (index 0 is Root), matching handleBreadcrumbClick.
+  const ancestorCrumb = (conceptId, sliceIndex) => {
+    const fullName = conceptNames[conceptId] || `Question ${conceptId}`;
+    return (
+      <span
         style={styles.crumb}
-        onClick={() => onBreadcrumbClick(0)}
+        onClick={() => onBreadcrumbClick(sliceIndex + 1)}
+        title={fullName}
       >
-        Root
+        {truncateName(fullName)}
       </span>
-      
-      {path.slice(0, -1).map((conceptId, index) => {
-        const fullName = conceptNames[conceptId] || `Question ${conceptId}`;
-        const displayName = truncateName(fullName);
-        
-        return (
+    );
+  };
+
+  const ancestors = path.slice(0, -1); // root-to-parent concept ids (current omitted)
+
+  // Phone: omit the current question (the title sits directly below). With two or
+  // more ancestors, collapse the middle to a "…" button until expanded; with zero
+  // or one ancestor, show what exists with no trailing separator.
+  if (isPhone) {
+    if (ancestors.length >= 2 && !expanded) {
+      const lastIndex = ancestors.length - 1;
+      return (
+        <div style={styles.breadcrumb}>
+          {rootCrumb}
+          <span style={styles.separator}>/</span>
+          <button
+            type="button"
+            style={styles.ellipsisBtn}
+            aria-label="Show full path"
+            onClick={() => setExpanded(true)}
+          >
+            …
+          </button>
+          <span style={styles.separator}>/</span>
+          {ancestorCrumb(ancestors[lastIndex], lastIndex)}
+        </div>
+      );
+    }
+    return (
+      <div style={styles.breadcrumb}>
+        {rootCrumb}
+        {ancestors.map((conceptId, index) => (
           <React.Fragment key={conceptId}>
             <span style={styles.separator}>/</span>
-            <span 
-              style={styles.crumb}
-              onClick={() => onBreadcrumbClick(index + 1)}
-              title={fullName}
-            >
-              {displayName}
-            </span>
+            {ancestorCrumb(conceptId, index)}
           </React.Fragment>
-        );
-      })}
-      
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div style={styles.breadcrumb}>
+      {rootCrumb}
+
+      {ancestors.map((conceptId, index) => (
+        <React.Fragment key={conceptId}>
+          <span style={styles.separator}>/</span>
+          {ancestorCrumb(conceptId, index)}
+        </React.Fragment>
+      ))}
+
       {currentConcept && (
         <>
           <span style={styles.separator}>/</span>
@@ -106,6 +155,17 @@ const styles = {
   },
   separator: {
     color: '#999',
+  },
+  ellipsisBtn: {
+    background: 'none',
+    border: 'none',
+    cursor: 'pointer',
+    color: '#333',
+    textDecoration: 'underline',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    fontSize: '14px',
+    padding: 0,
+    lineHeight: 1,
   },
   attributeTag: {
     color: '#888',

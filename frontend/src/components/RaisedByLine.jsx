@@ -54,7 +54,7 @@ const styles = {
   wrap: { fontSize: '12px', color: '#888', fontFamily: FONT, marginTop: '4px', lineHeight: 1.4, overflowWrap: 'anywhere', wordBreak: 'break-word' },
   label: { color: '#999' },
   sep: { color: '#aaa' },
-  inLink: { fontSize: '12px', color: '#555', fontFamily: FONT, textDecoration: 'underline', border: 'none', background: 'none', padding: 0, cursor: 'pointer' },
+  inLink: { fontSize: '12px', color: '#555', fontFamily: FONT, textDecoration: 'underline', border: 'none', background: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' },
   extLink: { fontSize: '12px', color: '#555', fontFamily: FONT, textDecoration: 'underline' },
 };
 

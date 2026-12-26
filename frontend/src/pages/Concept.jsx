@@ -21,6 +21,7 @@ import TagChips from '../components/TagChips';
 import FollowButton from '../components/FollowButton';
 import TagPicker from '../components/TagPicker';
 import TagFilterBar, { applyTagFilterSort } from '../components/TagFilterBar';
+import useIsPhone from '../utils/useIsPhone';
 
 import TunnelView from '../components/TunnelView';
 
@@ -61,6 +62,7 @@ const Concept = ({
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const isPhone = useIsPhone();
 
   // The concept ID to load — from props (tab mode) or URL (standalone)
   const conceptId = isTabMode ? initialConceptId : urlParams.id;
@@ -867,9 +869,9 @@ const Concept = ({
   return (
     <div style={styles.container} ref={containerRef}>
       {/* Breadcrumb / header area (no app-level header — that's in AppShell) */}
-      <div style={styles.headerBar}>
+      <div style={isPhone ? { ...styles.headerBar, padding: '10px 16px' } : styles.headerBar}>
         <div style={styles.headerContent}>
-          <div style={styles.breadcrumbWithBack}>
+          <div style={{ ...styles.breadcrumbWithBack, flex: isPhone ? '1 1 100%' : '1 1 320px' }}>
             <Breadcrumb
               path={path}
               currentConcept={concept}
@@ -961,17 +963,21 @@ const Concept = ({
         </div>
       </div>
 
-      <main style={(restructuring && (restructureSel.size > 0 || ungroupConcept)) ? { ...styles.main, paddingBottom: '260px' } : styles.main}>
+      <main style={{
+        ...styles.main,
+        ...(isPhone ? { padding: '20px 16px 120px' } : {}),
+        ...((restructuring && (restructureSel.size > 0 || ungroupConcept)) ? { paddingBottom: '260px' } : {}),
+      }}>
         <div style={effectiveConceptId ? { width: '100%' } : undefined}>
             {effectiveViewMode === 'children' ? (
               <>
                 <div style={styles.conceptHeader}>
-                  <h2 style={styles.conceptName} title={concept.name}>
+                  <h2 style={isPhone ? { ...styles.conceptName, fontSize: '24px' } : styles.conceptName} title={concept.name}>
                     {editing && canEditCurrentOwn ? (
                       <EditableField
                         value={concept.name}
                         onSave={(newName) => handleRename(concept.id, newName)}
-                        inputStyle={{ fontSize: '32px', width: '100%', fontFamily: '"EB Garamond", Georgia, serif' }}
+                        inputStyle={{ fontSize: isPhone ? '24px' : '32px', width: '100%', fontFamily: '"EB Garamond", Georgia, serif' }}
                         displayStyle={{ color: '#333' }}
                       />
                     ) : (

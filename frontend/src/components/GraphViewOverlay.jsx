@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { conceptsAPI } from '../services/api';
 import ClampedText from './ClampedText';
+import useIsPhone from '../utils/useIsPhone';
 
 /**
  * GraphViewOverlay — Phase 72d: the whole graph as a collapsible tree.
@@ -38,6 +39,11 @@ const GraphViewOverlay = ({
   const [collapsedNodes, setCollapsedNodes] = useState(new Set());
   const genRef = useRef(0); // Stale-state guard
   const currentRowRef = useRef(null);
+  const isPhone = useIsPhone();
+  // Phone: a sticky Back bar (solid background), so it stays reachable while scrolling.
+  const headerBarStyle = isPhone
+    ? { ...styles.headerBar, position: 'sticky', top: 0, zIndex: 2, backgroundColor: '#faf9f7', padding: '12px 16px', borderBottom: '1px solid #eee' }
+    : styles.headerBar;
 
   // ─── Fetch (stale-state guarded) ───────────────────────────
   useEffect(() => {
@@ -189,12 +195,15 @@ const GraphViewOverlay = ({
     const isCurrent = node.edgeId === currentEdgeId;
     const isRoot = depth === 0;
 
+    // Phone: shrink the per-level indent (~34px → ~14px) so deep trees stay readable.
+    const levelIndent = isRoot ? 0 : (isPhone ? 10 : 24);
     return (
-      <div key={node.edgeId} style={{ marginLeft: isRoot ? 0 : 24 }}>
+      <div key={node.edgeId} style={{ marginLeft: levelIndent }}>
         <div
           ref={isCurrent ? currentRowRef : null}
           style={{
             ...styles.nodeRow,
+            ...(isPhone ? { flexWrap: 'wrap' } : {}),
             ...(isRoot ? styles.rootNodeRow : {}),
             ...(isCurrent ? styles.currentRow : {}),
           }}
@@ -237,17 +246,22 @@ const GraphViewOverlay = ({
               ? `most recent paper ${node.sortDate}` : null;
             const parts = [subText, countText, dateText].filter(Boolean);
             if (parts.length === 0) return null;
+            // Phone: counts drop to their own line under the question text, aligned
+            // with it (past the toggle button), and the question takes the full line.
+            const countStyle = isPhone
+              ? { ...styles.linkCount, flexBasis: '100%', width: '100%', paddingLeft: '28px', marginLeft: 0 }
+              : styles.linkCount;
             return (
-              <span style={styles.linkCount}>{parts.join(' · ')}</span>
+              <span style={countStyle}>{parts.join(' · ')}</span>
             );
           })()}
         </div>
 
         {hasBranch && !isCollapsed && (
-          <div style={styles.childrenContainer}>
+          <div style={isPhone ? { ...styles.childrenContainer, marginLeft: '4px' } : styles.childrenContainer}>
             {/* Curated: answers nested under their question. */}
             {answers.length > 0 && (
-              <div style={{ marginLeft: 24 }}>
+              <div style={{ marginLeft: isPhone ? 8 : 24 }}>
                 {answers.map((ans) => (
                   <div key={ans.id} style={styles.answerRow}>
                     <span style={styles.answerIcon}>{'↗'}</span>
@@ -286,7 +300,7 @@ const GraphViewOverlay = ({
   if (loading) {
     return (
       <div style={styles.container}>
-        <div style={styles.headerBar}>
+        <div style={headerBarStyle}>
           <button onClick={onBack} style={styles.backButton}>{'←'} Back</button>
           <h2 style={styles.heading}>Graph</h2>
         </div>
@@ -299,7 +313,7 @@ const GraphViewOverlay = ({
 
   return (
     <div style={styles.container}>
-      <div style={styles.headerBar}>
+      <div style={headerBarStyle}>
         <button onClick={onBack} style={styles.backButton}>{'←'} Back</button>
         <h2 style={styles.heading}>Graph</h2>
       </div>
@@ -328,7 +342,7 @@ const GraphViewOverlay = ({
           )}
           <div style={styles.treesContainer}>
             {roots.map((tree) => (
-              <div key={tree.edgeId} style={styles.treeCard}>
+              <div key={tree.edgeId} style={isPhone ? { ...styles.treeCard, padding: '12px' } : styles.treeCard}>
                 {renderNode(tree)}
               </div>
             ))}

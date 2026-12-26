@@ -194,7 +194,8 @@ const usersController = {
            FROM concept_links cl
            LEFT JOIN edges e ON e.id = cl.edge_id
            LEFT JOIN concepts c ON c.id = e.child_id
-           WHERE cl.added_by = $1`,
+           -- Security sweep: a legally-removed link is not re-served, even to its author.
+           WHERE cl.added_by = $1 AND cl.legal_hold = false`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: web_links failed:', e.message); return []; }),
 
@@ -345,7 +346,8 @@ const usersController = {
                   comm.name AS community_name, comm.slug AS community_slug
            FROM concepts c
            LEFT JOIN communities comm ON comm.id = c.community_id
-           WHERE c.created_by = $1`,
+           -- Security sweep: omit legally-held questions from the export.
+           WHERE c.created_by = $1 AND c.legal_hold = false`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: concepts_created failed:', e.message); return []; }),
 
@@ -357,7 +359,9 @@ const usersController = {
            FROM edges e
            LEFT JOIN concepts c ON c.id = e.child_id
            LEFT JOIN communities comm ON comm.id = c.community_id
-           WHERE e.created_by = $1`,
+           -- Security sweep: keep soft-deleted edges (owner delete) but omit legally
+           -- held ones (edge- or concept-level) — removed content is not re-served.
+           WHERE e.created_by = $1 AND e.legal_hold = false AND (c.legal_hold = false OR c.legal_hold IS NULL)`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: edges_created failed:', e.message); return []; }),
       ]);

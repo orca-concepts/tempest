@@ -1950,8 +1950,13 @@ const votesController = {
         LEFT JOIN users u ON u.id = cl.added_by
         -- Each instance row is a link at its home edge; show its vote count.
         LEFT JOIN concept_link_votes clv ON clv.concept_link_id = cl.id
+        -- Security sweep: never surface a legally-removed link, nor any link whose
+        -- home edge is hidden, soft-deleted or legally held.
         WHERE cl.url = $1
+          AND cl.legal_hold = false
           AND e.is_hidden = false
+          AND e.deleted_at IS NULL
+          AND e.legal_hold = false
         GROUP BY cl.id, cl.edge_id, e.child_id, child_c.name,
                  e.parent_id, parent_c.name, e.graph_path, a.name,
                  cl.title, cl.comment, cl.added_by, u.username, cl.created_at
@@ -2003,8 +2008,13 @@ const votesController = {
         JOIN attributes a ON a.id = e.attribute_id
         LEFT JOIN users u ON u.id = cl.added_by
         LEFT JOIN concept_link_votes clv_all ON clv_all.concept_link_id = cl.id
+        -- Security sweep: drop legally-removed links and links on hidden,
+        -- soft-deleted or legally-held edges.
         WHERE clv_user.user_id = $1
+          AND cl.legal_hold = false
           AND e.is_hidden = false
+          AND e.deleted_at IS NULL
+          AND e.legal_hold = false
         GROUP BY cl.id, cl.edge_id, cl.url, cl.title, cl.comment,
                  cl.added_by, u.username, cl.created_at,
                  e.child_id, child_c.name, e.parent_id, parent_c.name,
@@ -2198,7 +2208,12 @@ const votesController = {
         JOIN attributes a ON a.id = e.attribute_id
         LEFT JOIN users u ON u.id = cl.added_by
         LEFT JOIN concept_link_votes clv_all ON clv_all.concept_link_id = cl.id
+        -- Security sweep: drop legally-removed links and links on hidden,
+        -- soft-deleted or legally-held edges.
         WHERE clv_user.user_id = $1 AND e.is_hidden = false
+          AND cl.legal_hold = false
+          AND e.deleted_at IS NULL
+          AND e.legal_hold = false
           AND ($2::int IS NULL OR child_c.community_id = $2)
         GROUP BY cl.id, cl.edge_id, cl.url, cl.title, cl.comment,
                  cl.added_by, u.username, cl.created_at,

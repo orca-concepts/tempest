@@ -55,6 +55,7 @@ function validatePublishedOn(raw) {
 async function loadEdge(edgeId) {
   const r = await pool.query(
     `SELECT e.id, e.parent_id, e.graph_path, e.child_id, e.deleted_at, e.is_hidden,
+            e.legal_hold, c.legal_hold AS concept_legal_hold,
             c.community_id, c.name AS concept_name, comm.mode
        FROM edges e
        JOIN concepts c ON c.id = e.child_id
@@ -339,6 +340,12 @@ const feedbackController = {
 
       const edge = await loadEdge(eid);
       if (!edge) return res.status(404).json({ error: 'Question not found' });
+      // Security sweep: feedback carries the live question text, so a legally-held
+      // question (its edge or concept held) must 404 here. Owner-soft-deleted
+      // questions stay readable (archived, read-only) as before.
+      if (edge.legal_hold || edge.concept_legal_hold) {
+        return res.status(404).json({ error: 'Question not found' });
+      }
 
       const userId = req.user ? req.user.userId : -1;
       const canModerate = req.user

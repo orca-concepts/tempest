@@ -3,6 +3,24 @@ const pool = require('../config/database');
 const VALID_TARGET_TYPES = ['concept', 'edge', 'web_link'];
 const VALID_REMOVAL_REASONS = ['dmca', 'illegal_content', 'court_order'];
 
+// Security sweep: is there ANOTHER active (not-yet-restored) legal removal, besides
+// `excludeId`, that still covers this edge? An edge is covered by an 'edge' removal
+// on itself or a 'concept' removal on its child concept. Used on restore so a
+// restore never unhides content another live takedown still protects.
+async function otherActiveRemovalCoversEdge(client, edgeId, childConceptId, excludeId) {
+  const r = await client.query(
+    `SELECT 1 FROM legal_removals
+      WHERE id <> $1 AND restored_at IS NULL
+        AND (
+          (target_type = 'edge' AND target_id = $2)
+          OR (target_type = 'concept' AND target_id = $3)
+        )
+      LIMIT 1`,
+    [excludeId, edgeId, childConceptId]
+  );
+  return r.rows.length > 0;
+}
+
 const adminLegalController = {
   legalRemove: async (req, res) => {
     const { target_type, target_id, removal_reason, notice_reference, internal_notes } = req.body;
@@ -51,6 +69,12 @@ const adminLegalController = {
           affectedUserEmail = conceptResult.rows[0].email;
           affectedUsername = conceptResult.rows[0].username;
           await client.query('UPDATE concepts SET legal_hold = true WHERE id = $1', [parsedTargetId]);
+          // Security sweep: a concept hold alone left the question fully visible (no
+          // public read filters on concept.legal_hold). Hide and hold every edge where
+          // this concept is the child — its placements — exactly like an edge removal,
+          // so all ordinary is_hidden/legal_hold filters drop it from every read
+          // surface at once. Descendants are not cascaded (edge-removal semantics).
+          await client.query('UPDATE edges SET is_hidden = true, legal_hold = true WHERE child_id = $1', [parsedTargetId]);
 
         } else if (target_type === 'edge') {
           const edgeResult = await client.query(
@@ -167,9 +191,41 @@ const adminLegalController = {
             'UPDATE concepts SET legal_hold = false WHERE id = $1 RETURNING id',
             [removal.target_id]
           );
-          effect = r.rows.length === 0
-            ? 'Target concept no longer exists; recorded the restore anyway.'
-            : 'Cleared legal_hold on the concept.';
+          if (r.rows.length === 0) {
+            effect = 'Target concept no longer exists; recorded the restore anyway.';
+          } else {
+            // Mirror the edge-restore rules for every placement of this concept (the
+            // edges the removal hid). Clear the hold and unhide, but leave an edge
+            // hidden when it is soft-deleted or at the community flag threshold, and
+            // leave it held entirely when another active removal still covers it.
+            const edges = await client.query(
+              'SELECT id, deleted_at FROM edges WHERE child_id = $1',
+              [removal.target_id]
+            );
+            let cleared = 0, keptHidden = 0, keptHeld = 0;
+            for (const edge of edges.rows) {
+              if (await otherActiveRemovalCoversEdge(client, edge.id, removal.target_id, removal.id)) {
+                keptHeld++;
+                continue; // leave is_hidden + legal_hold in place
+              }
+              const flagRes = await client.query(
+                'SELECT COUNT(*)::int AS count FROM concept_flags WHERE edge_id = $1',
+                [edge.id]
+              );
+              const softDeleted = edge.deleted_at !== null;
+              const atThreshold = flagRes.rows[0].count >= FLAG_HIDE_THRESHOLD;
+              if (softDeleted || atThreshold) {
+                await client.query('UPDATE edges SET legal_hold = false WHERE id = $1', [edge.id]);
+                keptHidden++;
+              } else {
+                await client.query('UPDATE edges SET legal_hold = false, is_hidden = false WHERE id = $1', [edge.id]);
+                cleared++;
+              }
+            }
+            effect = `Cleared legal_hold on the concept; unhid ${cleared} placement(s)` +
+              (keptHidden ? `, left ${keptHidden} hidden (soft-deleted or flagged)` : '') +
+              (keptHeld ? `, left ${keptHeld} held by another active removal` : '') + '.';
+          }
 
         } else if (removal.target_type === 'web_link') {
           const r = await client.query(
@@ -182,7 +238,7 @@ const adminLegalController = {
 
         } else if (removal.target_type === 'edge') {
           const edgeRes = await client.query(
-            'SELECT id, deleted_at FROM edges WHERE id = $1',
+            'SELECT id, child_id, deleted_at FROM edges WHERE id = $1',
             [removal.target_id]
           );
           if (edgeRes.rows.length === 0) {
@@ -191,6 +247,10 @@ const adminLegalController = {
               [removal.target_id]
             );
             effect = 'Target edge no longer exists; recorded the restore anyway.';
+          } else if (await otherActiveRemovalCoversEdge(client, removal.target_id, edgeRes.rows[0].child_id, removal.id)) {
+            // Security sweep: another active removal (e.g. a concept hold on this
+            // edge's child) still covers it — leave is_hidden and legal_hold in place.
+            effect = 'Recorded the restore, but left the edge held because another active legal removal still covers it.';
           } else {
             const edge = edgeRes.rows[0];
             const flagRes = await client.query(

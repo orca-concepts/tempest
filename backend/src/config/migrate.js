@@ -1036,6 +1036,24 @@ const createTables = async () => {
     `);
 
     // ============================================================
+    // Security sweep (Dec 2026): make existing concept-level legal holds take effect.
+    // A concept hold used to set only concepts.legal_hold, which no public read
+    // filtered, so the question stayed visible everywhere. Admin removals now also
+    // hide/hold the concept's edges; this backfill does the same for holds placed
+    // before that fix. Idempotent — once the edges are hidden+held it changes nothing
+    // on re-run, which matters because migrate runs on every deploy.
+    // ============================================================
+    const legalBackfill = await client.query(`
+      UPDATE edges
+         SET is_hidden = true, legal_hold = true
+       WHERE child_id IN (SELECT id FROM concepts WHERE legal_hold = true)
+         AND (is_hidden = false OR legal_hold = false)
+    `);
+    if (legalBackfill.rowCount > 0) {
+      console.log(`Security sweep: hid/held ${legalBackfill.rowCount} edge(s) of legally-held concepts`);
+    }
+
+    // ============================================================
     // DMCA strikes table (Phase 53c)
     // ============================================================
     await client.query(`

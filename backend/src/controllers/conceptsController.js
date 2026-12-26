@@ -4,6 +4,7 @@ const { orcidForDisplay } = require('../utils/orcidValidator');
 const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
 const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
+const { findLegallySuppressedConceptIds, isConceptLegallySuppressed } = require('../utils/legalVisibility');
 
 // Phase 74b: attach tagValueIds (edges) and per-answer tagValueIds (links) to a
 // set of curated card rows that already carry answers[]. One edge query + one
@@ -493,6 +494,14 @@ const conceptsController = {
         return res.status(404).json({ error: 'Concept not found' });
       }
 
+      // Security sweep: a legally-removed question must not be fetchable by id. 404
+      // when the concept is itself held, or when all its placements are held with
+      // none left visible. An owner-soft-deleted question is NOT suppressed, so the
+      // "removed" notice and restore flows keep working.
+      if (await isConceptLegallySuppressed(id)) {
+        return res.status(404).json({ error: 'Concept not found' });
+      }
+
       const concept = conceptResult.rows[0];
       const graphPath = path ? path.split(',').map(Number) : [];
       graphPath.push(parseInt(id));
@@ -843,6 +852,12 @@ const conceptsController = {
         return res.status(404).json({ error: 'Concept not found' });
       }
 
+      // Security sweep: this returns the concept row (its name) and its parents'
+      // names, so a legally-removed question must 404 here too.
+      if (await isConceptLegallySuppressed(id)) {
+        return res.status(404).json({ error: 'Concept not found' });
+      }
+
       const concept = conceptResult.rows[0];
 
       let originEdgeId = null;
@@ -887,7 +902,7 @@ const conceptsController = {
           JOIN attributes a ON e.attribute_id = a.id
           LEFT JOIN votes v ON e.id = v.edge_id
           LEFT JOIN similarity_votes sv ON sv.origin_edge_id = $3 AND sv.similar_edge_id = e.id
-          WHERE e.child_id = $1 AND e.is_hidden = false
+          WHERE e.child_id = $1 AND e.is_hidden = false AND e.legal_hold = false
           GROUP BY c.id, c.name, e.id, e.graph_path, a.id, a.name
           ORDER BY link_count DESC, vote_count DESC, c.name;
         `;
@@ -909,7 +924,7 @@ const conceptsController = {
           JOIN concepts c ON e.parent_id = c.id
           JOIN attributes a ON e.attribute_id = a.id
           LEFT JOIN votes v ON e.id = v.edge_id
-          WHERE e.child_id = $1 AND e.is_hidden = false
+          WHERE e.child_id = $1 AND e.is_hidden = false AND e.legal_hold = false
           GROUP BY c.id, c.name, e.id, e.graph_path, a.id, a.name
           ORDER BY vote_count DESC, c.name;
         `;
@@ -917,6 +932,13 @@ const conceptsController = {
       }
 
       const parentsResult = await pool.query(parentsQuery, parentsParams);
+
+      // Security sweep: a legally-removed question can still be the PARENT of a
+      // visible child, so drop any parent whose concept name is suppressed (its
+      // placements hidden by item 2 don't cover the edge where it is the parent).
+      const parentConceptIds = parentsResult.rows.map((r) => r.id);
+      const suppressedParents = await findLegallySuppressedConceptIds(parentConceptIds);
+      parentsResult.rows = parentsResult.rows.filter((r) => !suppressedParents.has(r.id));
 
       let parentsWithSimilarity = parentsResult.rows;
 
@@ -1289,6 +1311,14 @@ const conceptsController = {
         let conceptId;
         if (conceptResult.rows.length > 0) {
           conceptId = conceptResult.rows[0].id;
+          // Security sweep (item 6): never create a new placement of a legally-held
+          // question by reusing its concept row.
+          if (conceptResult.rows[0].legal_hold) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+              error: 'A question with that name is held for legal reasons.', code: 'legal_hold'
+            });
+          }
           if (graphPath.includes(conceptId)) {
             await client.query('ROLLBACK');
             return res.status(400).json({
@@ -1394,9 +1424,15 @@ const conceptsController = {
         conceptMap[row.id] = row.name;
       });
 
+      // Security sweep: never return the real text of a legally-removed question.
+      // Substitute "Removed question" for a concept that is itself held, or whose
+      // placements are all held with none left visible. Owner-soft-deleted questions
+      // keep their name (breadcrumbs and restore screens depend on it).
+      const suppressed = await findLegallySuppressedConceptIds(idArray);
+
       const orderedConcepts = idArray.map(id => ({
         id,
-        name: conceptMap[id] || `Concept ${id}`
+        name: suppressed.has(id) ? 'Removed question' : (conceptMap[id] || `Concept ${id}`)
       }));
 
       res.json({ concepts: orderedConcepts });
@@ -1446,7 +1482,7 @@ const conceptsController = {
         await client.query('BEGIN');
 
         const existingConcept = await client.query(
-          'SELECT id, name FROM concepts WHERE LOWER(name) = LOWER($1) AND community_id = $2',
+          'SELECT id, name, legal_hold FROM concepts WHERE LOWER(name) = LOWER($1) AND community_id = $2',
           [name, cid]
         );
 
@@ -1456,6 +1492,15 @@ const conceptsController = {
         if (existingConcept.rows.length > 0) {
           conceptId = existingConcept.rows[0].id;
           conceptRow = existingConcept.rows[0];
+
+          // Security sweep (item 6): never create a new placement of a legally-held
+          // question by reusing its concept row.
+          if (existingConcept.rows[0].legal_hold) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+              error: 'A question with that name is held for legal reasons.', code: 'legal_hold'
+            });
+          }
 
           const existingRootEdge = await client.query(
             'SELECT id, deleted_at FROM edges WHERE parent_id IS NULL AND child_id = $1 AND attribute_id = $2',
@@ -1655,6 +1700,7 @@ const conceptsController = {
            WHERE e.parent_id = $1
              AND e.graph_path = $2
              AND e.is_hidden = false
+             AND e.legal_hold = false
            GROUP BY e.id, e.child_id, c.name, a.name
            ORDER BY save_count DESC, c.name`,
           [conceptId, `{${graphPath.join(',')}}`]
@@ -1670,7 +1716,8 @@ const conceptsController = {
              JOIN attributes a ON e.attribute_id = a.id
              WHERE e.parent_id = $1
                AND e.graph_path = $2
-               AND e.is_hidden = false`,
+               AND e.is_hidden = false
+               AND e.legal_hold = false`,
             [child.child_id, `{${grandchildPath.join(',')}}`]
           );
 
@@ -1722,6 +1769,7 @@ const conceptsController = {
           WHERE e.parent_id = $1
             AND e.graph_path = $3::integer[]
             AND e.is_hidden = false
+            AND e.legal_hold = false
           UNION ALL
           SELECT e.id, e.child_id, e.parent_id, e.graph_path, e.attribute_id,
                  c.name, a.name, st.depth + 1
@@ -1731,6 +1779,7 @@ const conceptsController = {
           JOIN subtree st ON e.parent_id = st.child_id
             AND e.graph_path = st.graph_path || st.child_id
           WHERE e.is_hidden = false
+            AND e.legal_hold = false
             AND st.depth < 50
         )
         SELECT edge_id, child_id, parent_id, concept_name, graph_path, attribute_name, depth
@@ -2778,6 +2827,15 @@ const conceptsController = {
          FROM concepts c
          JOIN communities comm ON comm.id = c.community_id
          WHERE c.normalized_name = $1 AND c.community_id <> $2
+           -- Security sweep: only bridge to a question that actually has a visible
+           -- placement in the other community, and never to a legally-held one, so the
+           -- badge can't confirm that removed/hidden text exists elsewhere.
+           AND c.legal_hold = false
+           AND EXISTS (
+             SELECT 1 FROM edges e
+             WHERE e.child_id = c.id
+               AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+           )
          ORDER BY comm.name`,
         [normalized_name, community_id]
       );

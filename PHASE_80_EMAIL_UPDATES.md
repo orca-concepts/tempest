@@ -1,6 +1,6 @@
 # Phase 80 — Email updates
 
-**Status:** specified December 25, 2026. 80a built December 26, 2026; 80b not yet built. Builds on the change history (`PHASE_78_CHANGE_HISTORY.md`) and the digest engine (`PHASE_79_WHAT_CHANGED.md`).
+**Status:** specified December 25, 2026. 80a and 80b built December 26, 2026, tested locally and not deployed; no real email sent yet. Builds on the change history (`PHASE_78_CHANGE_HISTORY.md`) and the digest engine (`PHASE_79_WHAT_CHANGED.md`).
 
 ## Why
 
@@ -111,7 +111,7 @@ If there was no batch in the period, or the digest has nothing to send, move `se
 Gather all of a person's due follows into one email, with a section for each community. Within a community:
 - If the whole community is due, it covers any of its questions that are also due.
 - If only questions are due, one that sits beneath another is covered by the higher one. The rest get a section each, headed by the question.
-- A section that covers several follows uses their earliest `sent_through`.
+- A section that covers several follows uses their earliest `sent_through`, both for the dates shown and for the changes listed.
 
 Different frequencies stay separate: a person who follows a community weekly and one of its questions for every change gets both, because they asked for both.
 
@@ -121,18 +121,18 @@ A pure function that takes sections and links and returns `{ subject, html, text
 
 **Subject:** one section: "[Community or question]: 8 new papers, 28 new questions". Leave out a part that is zero; with neither, "[…]: 3 edits". Several sections: "Updates in 3 communities" (or "Updates to 4 questions" when they are in one community). Shorten a name over 60 characters at a word. Remove line breaks.
 
-**Body,** one column, 600px, Georgia, black on `#faf9f7` with a white panel, underlined links, plain grey labels, tables for layout, styles inline, no images:
+**Body,** laid out as in `docs/mockups/update-email.html`: one column, full width up to 600px so it fits a phone, Georgia, black on `#faf9f7` with a white panel, underlined links, plain grey labels, tables for layout, styles inline, no images:
 1. "orca", then the name and the period: "December 14–20, 2026", or one date
 2. The counts sentence. Use one shared function for the wording. The page's copy lives in `CommunityChanges.jsx`; keep the two identical and test the backend one against the examples in the Phase 79 spec.
-3. **At a glance**, each linking to `/c/:slug/changes/<Monday of the week the period ends in>#q-<edgeId>` (or `#goal-<edgeId>`)
+3. **At a glance**, each linking to `/c/:slug/changes/<Monday of the week the period ends in>#q-<edgeId>` (or `#goal-<edgeId>`). When the period starts before that week, link to the question's own page instead, and point the button at `/c/:slug/changes`.
 4. **All changes,** grouped by goal as on the page: the question (link to it in Orca), each answer's comment, the paper (link), "Published in" and date, and the labels
-5. **Edits to the graph,** as on the page
+5. **Edits to the graph,** as on the page, at most 10 of each kind and then a count of the rest
 6. "See this week on Orca" (link)
 7. The end: why they got it ("You asked for weekly emails about [name]."), "Stop these emails", "Change how often" (the profile page), and "Orca, orcaconcepts.org". Leave one named constant, `POSTAL_ADDRESS`, empty for now; when it is set, it is shown here. The attorney has been asked whether it is needed.
 
 **Safety:** escape every piece of text from the graph, with `escapeHtml` from `utils/email.js`. Link only `http:` and `https:` addresses; show anything else as plain text. All of it was written by other people.
 
-**Size:** build group by group. When the next group would take the HTML past 85 KB (measured in bytes), stop and write "and N more changes under M goals", linking to the page. A single group that is too long is cut after a complete question in the same way. Several sections share the limit evenly.
+**Size:** build group by group. When the next group would take the HTML past 85 KB (measured in bytes), stop and write "and N more changes under M goals", linking to the page. A single group that is too long is cut after a complete question in the same way. The limit covers the whole email. With many sections, the first ones are shown in full and later ones shrink to a title, summary and link; when even those do not fit, the email ends with "and N more followed questions".
 
 **Plain text version:** the same content with bare links.
 
@@ -152,7 +152,7 @@ A pure function that takes sections and links and returns `{ subject, html, text
 - New table `update_emails`: `id`, `user_id` (FK, CASCADE), `follow_ids` int[], `period_from`, `period_to`, `status` (`sent` / `failed`), `error`, `provider_id`, `created_at`. Rows older than 90 days are deleted by the same job. The Privacy Policy states 90 days.
 - For each person: build, send, then in one transaction write the row and move `sent_through` to `to` for every follow covered. Pass Resend an `idempotencyKey` made from the user id, follow ids and `to`, so a crash between sending and recording does not send twice (Resend remembers keys for 24 hours).
 - **`resend.emails.send` does not throw when it fails; it returns `{ data, error }`.** Check `error`, as the three functions in `utils/email.js` now do.
-- After a failure leave `sent_through` alone, and try that person again after 1 hour. After 5 failures in a row for the same period, move on.
+- After a failure leave `sent_through` alone, and try that person again after 1 hour. After 5 failures in a row for the same period, move on. An error while building the email counts as a failure too, and never stops the run for other people.
 - At most 5 sends per second.
 - **Daily limit:** `UPDATE_EMAILS_PER_DAY`, default 80, counted from `update_emails` for the current UTC day. Resend's free plan allows 100 emails a day for the whole account, and new members' verification and password emails need room. When the limit is reached, log it once and stop; follows stay due and go out the next day, longest waiting first.
 - **Trying it without sending:** when `UPDATE_EMAIL_PREVIEW_DIR` is set, write each email to that folder as `.html` and `.txt` and never call Resend. Add `backend/email-preview/` to `.gitignore`.

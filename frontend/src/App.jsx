@@ -6,6 +6,7 @@ import ProfilePage from './components/ProfilePage';
 import OrcidCallback from './components/OrcidCallback';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import VerifyEmailPage from './pages/VerifyEmailPage';
+import EmailUpdatesStopPage from './pages/EmailUpdatesStopPage';
 function App() {
   return (
     <Router>
@@ -23,6 +24,9 @@ function App() {
           {/* Phase 61c: Email verification and password reset standalone pages */}
           <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/email-verification" element={<VerifyEmailPage />} />
+
+          {/* Phase 80b: logged-out one-click unsubscribe page */}
+          <Route path="/email-updates/stop" element={<EmailUpdatesStopPage />} />
 
           {/* AppShell handles both authenticated and guest users */}
           <Route

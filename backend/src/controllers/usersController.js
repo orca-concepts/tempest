@@ -265,6 +265,7 @@ const usersController = {
         comboSubs, graphTabs,
         feedbackItems, feedbackReplies, feedbackVotes, linkAddenda,
         communitiesGoverned, conceptsCreated, edgesCreated, changeBatches, emailFollows,
+        emailsSent,
       ] = await Promise.all([
         // Web links added by user
         pool.query(
@@ -477,6 +478,16 @@ const usersController = {
             ORDER BY (f.edge_id IS NULL) DESC, f.id`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: email_updates failed:', e.message); return []; }),
+
+        // Phase 80b: the log of update emails sent to (or attempted for) this user.
+        // No message bodies are stored — only the period, status and provider id.
+        pool.query(
+          `SELECT id, period_from, period_to, status, provider_id, created_at
+             FROM update_emails
+            WHERE user_id = $1
+            ORDER BY created_at DESC`,
+          [userId]
+        ).then(r => r.rows).catch(e => { console.error('export: update_emails failed:', e.message); return []; }),
       ]);
 
       // Record the export request (after successful data collection)
@@ -560,6 +571,14 @@ const usersController = {
           added_at: c.owner_added_at,
         })),
         email_updates: emailUpdates,
+        email_updates_sent: emailsSent.map((m) => ({
+          id: m.id,
+          period_from: m.period_from,
+          period_to: m.period_to,
+          status: m.status,
+          provider_id: m.provider_id,
+          created_at: m.created_at,
+        })),
       };
 
       const isoDate = new Date().toISOString().split('T')[0];

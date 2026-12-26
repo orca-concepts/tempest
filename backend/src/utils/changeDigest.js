@@ -270,7 +270,30 @@ function sameRaisedBy(a, b) {
 // ── The digest ────────────────────────────────────────────────────────────────
 const cache = new Map();
 
-async function buildDigest(client, { communityId, from, to }) {
+// The shape of a digest with nothing in it — used for a community with no changes in
+// the period and for a scope that is not visible now. Kept in one place so every
+// caller sees the same keys.
+function emptyResult() {
+  return {
+    counts: { papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 0, newAnsweredQuestions: 0, newOpenQuestions: 0, newAnswersOnExisting: 0 },
+    highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 },
+    groups: [],
+    edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 },
+    sinceRemoved: 0,
+  };
+}
+
+// buildDigest(client, { communityId, from, to, scopeEdgeId? }).
+//
+// Phase 80b: the optional `scopeEdgeId` restricts the digest to one question and
+// everything beneath it (for a per-question follow email). "Beneath" is judged on the
+// live path for additions, rewordings and edited answers; a move counts when its old
+// OR new place is at/beneath the scope; removals are counted when they were at/beneath
+// the scope in the state at the start. "New to the community" for papers stays a
+// community-wide test. A scope that is not visible now gives an empty digest.
+// WITHOUT scopeEdgeId the result is byte-for-byte what Phase 79a produced (inScope is
+// then a constant true and the "most new work" walk still starts at the root []).
+async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }) {
   // Cheap key inputs first, so a cache hit does not load every event.
   const head = await client.query(
     `SELECT COALESCE(MAX(id), 0) AS maxid,
@@ -280,7 +303,7 @@ async function buildDigest(client, { communityId, from, to }) {
   );
   const maxEventId = parseInt(head.rows[0].maxid, 10);
   const legalCount = parseInt(head.rows[0].legalcnt, 10);
-  const cacheKey = `${communityId}|${from.toISOString()}|${to.toISOString()}|${maxEventId}|${legalCount}|${Math.floor(Date.now() / 60000)}`;
+  const cacheKey = `${communityId}|${from.toISOString()}|${to.toISOString()}|${scopeEdgeId == null ? '' : scopeEdgeId}|${maxEventId}|${legalCount}|${Math.floor(Date.now() / 60000)}`;
   if (cache.has(cacheKey)) {
     const v = cache.get(cacheKey);
     cache.delete(cacheKey); cache.set(cacheKey, v); // LRU bump
@@ -290,6 +313,18 @@ async function buildDigest(client, { communityId, from, to }) {
   const events = await loadEvents(client, communityId);
   const live = await loadLive(client, communityId);
   const { visibleEdgeIds, edgeInfo, fullPathToEdge, liveLink, linkTags } = live;
+
+  // Scope setup. `scope` is the scope question's live full path (concept ids,
+  // root-to-this inclusive); inScope(p) tests whether a full path is at or beneath it.
+  // With no scope, inScope is always true, so every filter below is a no-op.
+  if (scopeEdgeId != null && !visibleEdgeIds.has(scopeEdgeId)) {
+    const empty = emptyResult();
+    cache.set(cacheKey, empty);
+    if (cache.size > CACHE_MAX) { const oldest = cache.keys().next().value; cache.delete(oldest); }
+    return empty;
+  }
+  const scope = scopeEdgeId != null ? edgeInfo.get(scopeEdgeId).path : null;
+  const inScope = (p) => scope == null || startsWith(p, scope);
 
   const stateFrom = replay(events, { until: from });
   const stateTo = replay(events, { until: to });
@@ -323,17 +358,18 @@ async function buildDigest(client, { communityId, from, to }) {
   let questionsRemoved = 0;
   let sinceRemovedQuestions = 0;
 
-  for (const [eid] of stateTo) {
+  for (const [eid, node] of stateTo) {
     if (stateFrom.has(eid)) continue; // present in both → not an addition
-    if (!visibleEdgeIds.has(eid)) { sinceRemovedQuestions++; continue; }
+    if (!visibleEdgeIds.has(eid)) { if (inScope(node.path)) sinceRemovedQuestions++; continue; }
+    if (!inScope(edgeInfo.get(eid).path)) continue;
     const per = inPeriod(eid);
     const hadRestore = per.some((e) => e.kind === 'question_restored');
     const hadAdd = per.some((e) => e.kind === 'question_added');
     if (hadRestore && !hadAdd && existedBefore(eid)) questionsBroughtBack++;
     else addedQuestions.push(eid);
   }
-  for (const [eid] of stateFrom) {
-    if (!stateTo.has(eid)) questionsRemoved++;
+  for (const [eid, node] of stateFrom) {
+    if (!stateTo.has(eid) && inScope(node.path)) questionsRemoved++;
   }
   const addedQuestionSet = new Set(addedQuestions);
 
@@ -346,11 +382,15 @@ async function buildDigest(client, { communityId, from, to }) {
     const fromNode = stateFrom.get(eid);
     if (!fromNode) continue; // the whole question is new; its answers belong to it
     if (!visibleEdgeIds.has(eid)) continue;
+    // Additions and edits are judged on the live place; a removal on the start place.
+    const liveIn = inScope(edgeInfo.get(eid).path);
+    const fromIn = inScope(fromNode.path);
     for (const [lid, ans] of toNode.answers) {
       if (!fromNode.answers.has(lid)) {
+        if (!liveIn) continue;
         if (!liveLink.has(lid)) { sinceRemovedAnswers++; continue; }
         newAnswersOnExisting.push({ edgeId: eid, linkId: lid });
-      } else if (liveLink.has(lid)) {
+      } else if (liveLink.has(lid) && liveIn) {
         // present in both → edited? compare stored fields.
         const a0 = answerFields(fromNode.answers.get(lid));
         const a1 = answerFields(ans);
@@ -358,8 +398,10 @@ async function buildDigest(client, { communityId, from, to }) {
         if (fields.length) editedAnswers.push({ edgeId: eid, linkId: lid, fields: fields.map((k) => FIELD_LABEL[k]) });
       }
     }
-    for (const [lid] of fromNode.answers) {
-      if (!toNode.answers.has(lid)) answersRemoved++;
+    if (fromIn) {
+      for (const [lid] of fromNode.answers) {
+        if (!toNode.answers.has(lid)) answersRemoved++;
+      }
     }
   }
 
@@ -371,10 +413,12 @@ async function buildDigest(client, { communityId, from, to }) {
     const fromNode = stateFrom.get(eid);
     if (!fromNode || !visibleEdgeIds.has(eid)) continue;
     const info = edgeInfo.get(eid);
+    const liveIn = inScope(info.path);
     // A move = the question's PARENT edge changed between the two states.
     const parentFrom = fromNode.path.length > 1 ? (fromEdgeByPath.get(key(fromNode.path.slice(0, -1))) ?? null) : null;
     const parentTo = toNode.path.length > 1 ? (toEdgeByPath.get(key(toNode.path.slice(0, -1))) ?? null) : null;
-    if (parentFrom !== parentTo) {
+    // A move is in scope when its old OR its new place is at/beneath the scope.
+    if (parentFrom !== parentTo && (inScope(fromNode.path) || inScope(toNode.path))) {
       // Resolve the old/new goal names and the old goal's current visibility from the
       // PARENT EDGE ID, not the old path — so a goal that was itself moved later keeps
       // its name (not "a goal since removed").
@@ -387,14 +431,16 @@ async function buildDigest(client, { communityId, from, to }) {
         toGoal,
       });
     }
-    if (fromNode.text !== toNode.text) {
+    if (liveIn && fromNode.text !== toNode.text) {
       reworded.push({ edgeId: eid, ...questionLink(info.path), from: fromNode.text, to: toNode.text });
     }
-    if (sortedTags(fromNode.tags) !== sortedTags(toNode.tags) || !sameRaisedBy(fromNode.raisedBy, toNode.raisedBy)) tagsOrRaisedByChanged++;
+    if (liveIn && (sortedTags(fromNode.tags) !== sortedTags(toNode.tags) || !sameRaisedBy(fromNode.raisedBy, toNode.raisedBy))) tagsOrRaisedByChanged++;
     // answer tag changes
-    for (const [lid, ans] of toNode.answers) {
-      const prev = fromNode.answers.get(lid);
-      if (prev && liveLink.has(lid) && sortedTags(prev.tags) !== sortedTags(ans.tags)) tagsOrRaisedByChanged++;
+    if (liveIn) {
+      for (const [lid, ans] of toNode.answers) {
+        const prev = fromNode.answers.get(lid);
+        if (prev && liveLink.has(lid) && sortedTags(prev.tags) !== sortedTags(ans.tags)) tagsOrRaisedByChanged++;
+      }
     }
   }
 
@@ -501,7 +547,9 @@ async function buildDigest(client, { communityId, from, to }) {
   };
   let mostNewWork = [];
   {
-    let curFP = [];
+    // With a scope, "most new work" starts stepping down from the scope question;
+    // otherwise from the (invisible) root [].
+    let curFP = scope ? scope.slice() : [];
     // step down while one child holds >= 60% of the additions under the current node
     // (several roots are treated as children of one invisible root: curFP = []).
     // eslint-disable-next-line no-constant-condition
@@ -537,6 +585,7 @@ async function buildDigest(client, { communityId, from, to }) {
   let firstAnswerCandidates = [];
   for (const [eid, n] of effFrom) {
     if (!stateFrom.has(eid)) continue;
+    if (!inScope(n.path)) continue;
     if (answeredFrom.has(eid)) continue; // was already answered
     if (!effTo.has(eid) || !answeredTo.has(eid)) continue; // not answered now
     firstAnswerCandidates.push({ eid, path: n.path });

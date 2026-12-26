@@ -1238,6 +1238,31 @@ const createTables = async () => {
       CREATE INDEX IF NOT EXISTS idx_update_follows_community_id ON update_follows (community_id);
     `);
 
+    // Phase 80b: the send log for email updates. One row per email attempt; used for
+    // the daily cap (today's 'sent' rows), for retry backoff ('failed' rows keyed by
+    // period), and exported to the user. Rows older than 90 days are deleted by the
+    // sender job (utils/updateSender.js), not here — the Privacy Policy states 90 days.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS update_emails (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        follow_ids INTEGER[] NOT NULL DEFAULT '{}',
+        period_from TIMESTAMPTZ,
+        period_to TIMESTAMPTZ,
+        status VARCHAR(10) NOT NULL CHECK (status IN ('sent', 'failed')),
+        error TEXT,
+        provider_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_update_emails_user ON update_emails (user_id, created_at);
+    `);
+    // The daily-cap count ("sent today") and the retry lookup ("failed for this period").
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_update_emails_status_created ON update_emails (status, created_at);
+    `);
+
     await client.query('COMMIT');
 
     // ============================================================

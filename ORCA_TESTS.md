@@ -1550,4 +1550,146 @@ throwaway users/communities and cleans them up. Re-run: `node phase-security-tes
   are visible with every ancestor visible, so a removed question — or a visible
   sub-question under a removed goal — never surfaces its text there
 
+## Phase 80b — Email updates (digests, the email, the sender, unsubscribe)
+
+Scripted coverage lives in `backend/phase80b-test.js` (111 checks, all passing). It
+NEVER sends a real email: every send goes through an injected stub (with Resend-style
+idempotency dedup) or preview mode. It builds throwaway users/communities on the dev
+database, hand-authors change history where a precise move is needed, drives the real
+sender with an injected clock, and verifies via SQL and against `buildUpdateEmail`
+directly, then cleans up. It spawns its own server on PORT 5085 for the HTTP checks
+(the stop routes + a login-rejection check). Re-run: `node phase80b-test.js`. The
+phase 80a (48), 77 (46), 78a (57), 78b (47), 79a (42), sign-up (10) and security (71)
+suites and `npm run build` in `frontend/` still pass.
+
+A local demo, `backend/phase80b-demo.js` (refuses to run unless DB_HOST is local),
+uses the "Changes Demo" community to write four example emails to
+`backend/email-preview/` as `.html`/`.txt` (a weekly community email covering one
+normal week, a single-question email, one with two communities, and one cut off for
+length that shows some complete goals before the "N more changes" line) and restores
+bob's follows exactly. No browser driver is available locally, so
+`EmailUpdatesStopPage.jsx` and the no-sideways-scroll-at-375px layout were verified by
+`npm run build`, by reading the rendered HTML, and by exercising the stop routes —
+not by driving a browser.
+
+Fix pass (after the first build): (1) the "All changes"/text lists are assembled by
+concatenation, never `String.replace(ph, userText)`, so `$&`/`$$`/`$'`/`` $` ``/`$L_0$`
+in titles survive; (2) the HTML follows `docs/mockups/update-email.html` (fluid
+width:100% max-width:600px table, viewport meta, wrapping long text, comment on its own
+line with the paper/publisher/date below, "N new items", footer below the panel,
+per-section titles); (3) a merged section builds ONE digest over the earliest `from` to
+the latest `to` of its covered follows (no changes lost between two start dates); (4)
+the 85 KB cap holds for the WHOLE email — Edits show at most 10 of each kind then "and
+N more …", later sections shrink to a title+summary+link, then "and N more followed
+questions"; (5) a digest/email build error records a `failed` row (same one-hour wait
+and 5-try give-up as a failed send), checked before any digest is built; (6) a section
+spanning more than one week links highlights to each question's own page and its button
+to `/c/<slug>/changes` ("See what changed on Orca"); (7) the stop page says "You have
+already stopped these emails." with no button when nothing remains; (8) a stale comment
+naming the wrong folder for `CommunityChanges.jsx` was corrected.
+
+Second fix pass: (a) many-section emails now work — `buildUpdateEmail` first computes
+`showCount` (the most leading sections whose minimal forms fit with the chrome, the
+inter-panel gaps and the tail line), then shows those in full/minimal and ends with "and
+N more followed questions" for the rest; the "All changes" budget reserves
+AC_MIN_RESERVE for its own "more" line so a section cannot overshoot and push out later
+ones. Verified at 30/50/80/200 sections (all under 85 KB; shown + tail = total; all 30
+shown; >50 shown at 80 and 200). (b) With more than 5 sections the footer collapses to
+one "You asked for email updates about N questions and communities on Orca." line.
+(c) ~16px of page background separates the panels and precedes the tail line.
+(d) In the sender, each user's whole turn is wrapped so an error in `isEdgeVisible`, the
+retry-row query or `advanceFollows` is logged, recorded as that user's `failed` row, and
+the run continues with the next user.
+
+### 80b-1 — Schema and settings
+- [ ] `npm run migrate` runs twice cleanly; `\d update_emails` shows `id`, `user_id`
+  (FK users CASCADE), `follow_ids INTEGER[]`, `period_from`/`period_to` TIMESTAMPTZ,
+  `status` CHECK (`sent`/`failed`), `error`, `provider_id`, `created_at`; indexes on
+  `(user_id, created_at)` and `(status, created_at)`
+- [ ] `.env.example` documents `UPDATE_EMAILS_ENABLED=false`, `UPDATE_EMAILS_PER_DAY=80`
+  and `UPDATE_EMAIL_PREVIEW_DIR=`; `.gitignore` excludes `backend/email-preview/`
+- [ ] `server.js` starts the sender ONLY when `UPDATE_EMAILS_ENABLED` is exactly
+  `"true"`, and stops its timer on shutdown
+
+### 80b-2 — Scoped digest (`changeDigest.buildDigest` gains `scopeEdgeId`)
+- [ ] With no `scopeEdgeId` the result is identical to before (a `scopeEdgeId: null`
+  call equals the no-arg call; the Phase 79a suite passes unedited)
+- [ ] Scoped to a question: additions/rewordings/edited answers beneath it (live path)
+  are kept; a move counts when its OLD or its NEW place is at/beneath the scope; a move
+  entirely outside the scope is excluded; removals counted when at/beneath the scope at
+  the start; "most new work" starts at the scope; "new to the community" for papers
+  stays community-wide; a scope not visible now → empty digest
+
+### 80b-3 — The email (`utils/updateEmail.js`, pure)
+- [ ] `countsSentence` is worded exactly as `CommunityChanges.jsx` (verified against the
+  Phase 79 examples: "8 papers added (6 recent, 2 older), bringing 28 new questions.",
+  "No new papers, 5 new questions.", "2 recent papers added.")
+- [ ] Every piece of graph text is escaped (`<script>` → `&lt;script&gt;`, `&` →
+  `&amp;`, quotes); a `javascript:` URL is shown as text, not a link; an `https:` URL is
+  a link; the subject has line breaks removed
+- [ ] Replacement specials survive: `$&`, `$$`, `$'`, `` $` `` and `$L_0$` in a title,
+  question, comment and paper title appear verbatim in both the HTML and the plain text
+  (assembled by concatenation, never `String.replace` with user text); no `@@`
+  placeholder is ever left behind
+- [ ] Subject forms: one section "[name]: N new papers, M new questions" (zero parts
+  dropped; "[name]: K edits" with neither); several "Updates in N communities" or
+  "Updates to N questions"; names over 60 chars shortened at a word
+- [ ] Size: the WHOLE HTML stays under 85 KB (bytes). "All changes" stops after a
+  complete question with "N more changes under M goals" (N exact); "Edits to the graph"
+  shows at most 10 of each kind then "and N more moved/reworded questions / edited
+  answers"; with many sections the later ones shrink to a title+summary+link, and if
+  even those do not fit, "and N more followed questions" (counts exact)
+
+### 80b-4 — Due rules and the sender (`utils/updateSender.js`; time is an argument)
+- [ ] Weekly/daily: not due 1 min before the 13:00-UTC trigger, due 1 min after, `to`
+  is the period Monday/day; not due again once `sent_through` has passed it
+- [ ] Every change: due when the newest batch is > 30 min old or the oldest > 3 h; `to`
+  is 1 ms after the newest batch older than 10 min — never "now", so an import that
+  commits late is not skipped
+- [ ] A whole-community follow covers its due questions (one email, one section, both
+  advance); nested question follows merge into the ancestor's section
+- [ ] A merge keeps the earliest start: a question followed earlier and its community
+  (or a nesting ancestor) followed later produce ONE weekly email whose digest and dates
+  begin at the earliest `from`, so a change made between the two starts is included
+- [ ] Tag-only changes send nothing, but `sent_through` still moves on
+- [ ] The daily limit stops the run and leaves the rest due, longest-waiting first
+- [ ] A failed send records a `failed` row and does not advance; it does not retry
+  within the hour, retries after it, and gives up (advancing) after 5 failures for the
+  same period. A digest/email BUILD error does the same — recorded as a `failed` row
+  (the retry gate is keyed on the user's earliest `from`/latest `to` and checked before
+  any digest is built), and one user's failure never stops the others
+- [ ] A crash after sending does not send twice (same idempotency key on the rebuild)
+- [ ] Two concurrent runs send once (Postgres advisory lock)
+- [ ] Unverified and deleted users get nothing; deletion CASCADEs follows and the send
+  log; a legally removed question never appears in a digest
+
+### 80b-5 — Unsubscribe (token + routes + page)
+- [ ] The token is `v1.<ids>.<HMAC>` signed with a key derived from `JWT_SECRET` (label
+  `orca-email-stop-v1`), not a JWT: an altered signature or body is refused, a login JWT
+  is not a valid stop token, and the stop token is rejected as a login (401/403)
+- [ ] `GET /api/follows/stop` redirects to the page and `GET /api/follows/stop-info`
+  lists what would stop — both change nothing; `POST /api/follows/stop` works logged out
+  and a second time (200, removed 0); a bad token → 400 `invalid_token`; the three
+  routes are registered before `/:id/remove` and need no login
+- [ ] Every email carries `List-Unsubscribe` and `List-Unsubscribe-Post` headers
+- [ ] `/email-updates/stop` is a standalone logged-out page; opening it changes nothing
+  until its button is clicked; a valid link whose follows are already gone shows "You
+  have already stopped these emails." with no button
+
+### 80b-6 — Privacy
+- [ ] The data export adds `email_updates_sent` (period, status, provider id, date; no
+  message bodies); account deletion removes `update_emails` (CASCADE)
+
+### 80b-7 — Layout and period-spanning links (`updateEmail.js`, `EmailUpdatesStopPage.jsx`)
+- [ ] The email matches `docs/mockups/update-email.html`: a fluid `width:100%`
+  `max-width:600px` table with the viewport meta tag (no sideways scroll at 375px),
+  long unbroken text wraps, an answer's comment is on its own line with the paper title,
+  publisher and date on the line below, "Most new work" reads "N new items" (singular
+  "1 new item"), the footer (why you get this, stop, change how often) sits below the
+  white panel, and each section starts with its own title, dates and summary
+- [ ] A single-week section links highlights to `/c/<slug>/changes/<Monday>#q-/#goal-`
+  and its button reads "See this week on Orca"; a section spanning more than one week
+  links highlights to each question's own `/concept/:id?path=` page and its button and
+  "see them all" to `/c/<slug>/changes` reading "See what changed on Orca"
+
 **END OF TESTING CHECKLIST**

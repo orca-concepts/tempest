@@ -34,6 +34,9 @@ CLAUDE.md
 # Testing
 coverage/
 
+# Phase 80b: local email-update previews (UPDATE_EMAIL_PREVIEW_DIR)
+backend/email-preview/
+
 # Misc
 .cache/
 orca-legal-bullet-points_1.md

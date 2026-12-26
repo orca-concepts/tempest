@@ -19,6 +19,7 @@ const feedbackRoutes = require('./routes/feedback');
 const tagRoutes = require('./routes/tags');
 const raisedByRoutes = require('./routes/raisedBy');
 const followRoutes = require('./routes/follows');
+const updateSender = require('./utils/updateSender');
 
 const pool = require('./config/database');
 
@@ -255,6 +256,18 @@ let server;
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
   });
 
+  // Phase 80b: the email-update sender. Started ONLY when explicitly enabled, so a
+  // developer's or a test server never emails anyone. Errors inside it are logged and
+  // never crash the server. Stopped on shutdown.
+  if (process.env.UPDATE_EMAILS_ENABLED === 'true') {
+    try {
+      updateSender.start();
+      console.log('[updateSender] email-update sender started (UPDATE_EMAILS_ENABLED=true).');
+    } catch (err) {
+      console.error('[updateSender] failed to start:', err.message);
+    }
+  }
+
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
       console.log(`Port ${PORT} in use, attempting to free it...`);
@@ -295,6 +308,7 @@ let server;
 // Graceful shutdown — release the port so nodemon restarts cleanly
 function shutdown(signal) {
   console.log(`\n${signal} received, shutting down gracefully...`);
+  try { updateSender.stop(); } catch (_) {}
   if (server) {
     server.close(() => {
       console.log('Server closed.');

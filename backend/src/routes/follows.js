@@ -6,6 +6,12 @@ const followsController = require('../controllers/followsController');
 const authenticateToken = require('../middleware/auth');
 const { followWriteLimiter } = require('../utils/userRateLimiter');
 
+// Phase 80b: one-click unsubscribe. NO login (mail apps and an old email must work),
+// and registered before /:id/remove so "stop" is not read as an id.
+router.get('/stop', followsController.stopRedirect);
+router.get('/stop-info', followsController.stopInfo);
+router.post('/stop', followsController.stopPost);
+
 router.get('/', authenticateToken, followsController.getFollows);
 router.get('/status', authenticateToken, followsController.getStatus);
 router.post('/', authenticateToken, followWriteLimiter, followsController.saveFollow);

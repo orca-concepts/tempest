@@ -4,9 +4,11 @@
 // definition of "visible in the graph today".
 const pool = require('../config/database');
 const changeDigest = require('../utils/changeDigest');
+const emailStopToken = require('../utils/emailStopToken');
 
 const FREQUENCIES = ['every', 'daily', 'weekly'];
 const MAX_FOLLOWS = 200;
+const FRONTEND_BASE_URL = process.env.FRONTEND_BASE_URL || 'http://localhost:5173';
 
 const toInt = (v) => {
   const n = parseInt(v, 10);
@@ -197,6 +199,64 @@ const followsController = {
       res.json({ removed: id });
     } catch (error) {
       console.error('Error removing follow:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // ── One-click unsubscribe (Phase 80b), NO login. The token names the follow ids it
+  // can stop; it is HMAC-signed with a key derived from JWT_SECRET (not a JWT) and
+  // does not expire, so an old email still works. These three routes are registered
+  // before /:id/remove. Opening the page or the GET address changes NOTHING (mail
+  // scanners follow links); only the POST removes anything.
+
+  // GET /stop?token= — redirect to the small logged-out confirm page.
+  stopRedirect: (req, res) => {
+    const token = req.query.token || '';
+    res.redirect(`${FRONTEND_BASE_URL}/email-updates/stop?token=${encodeURIComponent(token)}`);
+  },
+
+  // GET /stop-info?token= — the names of what would stop (so the page can say so).
+  // Changes nothing.
+  stopInfo: async (req, res) => {
+    try {
+      const ids = emailStopToken.verify(req.query.token);
+      if (ids == null) return res.status(400).json({ error: 'This link is not valid.', code: 'invalid_token' });
+      if (ids.length === 0) return res.json({ follows: [] });
+      const rows = (await pool.query(
+        `SELECT f.id, f.edge_id, comm.name AS community_name, c.name AS question_text,
+                c.legal_hold AS concept_legal
+           FROM update_follows f
+           JOIN communities comm ON comm.id = f.community_id
+           LEFT JOIN edges e ON e.id = f.edge_id
+           LEFT JOIN concepts c ON c.id = e.child_id
+          WHERE f.id = ANY($1::int[])`,
+        [ids]
+      )).rows;
+      const follows = rows.map((r) => ({
+        id: r.id,
+        communityName: r.community_name,
+        // Never leak a legally-held question's text.
+        questionText: r.edge_id == null ? null : (r.concept_legal ? 'Removed question' : (r.question_text || null)),
+      }));
+      res.json({ follows });
+    } catch (error) {
+      console.error('Error reading stop token:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // POST /stop?token= — remove the follows in the token. 200 even when already gone, so
+  // clicking twice is fine. A bad token → 400 invalid_token.
+  stopPost: async (req, res) => {
+    try {
+      const token = (req.body && req.body.token) || req.query.token;
+      const ids = emailStopToken.verify(token);
+      if (ids == null) return res.status(400).json({ error: 'This link is not valid.', code: 'invalid_token' });
+      if (ids.length === 0) return res.json({ removed: 0 });
+      const del = await pool.query('DELETE FROM update_follows WHERE id = ANY($1::int[]) RETURNING id', [ids]);
+      res.json({ removed: del.rows.length });
+    } catch (error) {
+      console.error('Error stopping follows:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

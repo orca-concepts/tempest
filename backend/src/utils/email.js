@@ -171,4 +171,32 @@ async function sendPasswordResetEmail(email, username, token) {
   }
 }
 
-module.exports = { sendVerificationEmail, sendWelcomeEmail, sendPasswordResetEmail, renderTemplate, escapeHtml };
+/**
+ * Phase 80b: send an already-built email (subject/html/text) via Resend, reusing the
+ * shared client, from-address and the same { data, error } contract as the functions
+ * above. `headers` carries List-Unsubscribe; `idempotencyKey` lets Resend drop a
+ * duplicate if we crash between sending and recording (it remembers keys for 24h).
+ * Never throws: returns { success, id?, error? }. With no API key it is a no-op
+ * failure so a dev/test server never emails anyone.
+ * @returns {{ success: boolean, id?: string, error?: string }}
+ */
+async function sendRawEmail({ to, subject, html, text, headers, idempotencyKey }) {
+  if (!resend) {
+    return { success: false, error: 'RESEND_API_KEY not configured' };
+  }
+  try {
+    const payload = { from: fromAddress, to, subject, html };
+    if (text) payload.text = text;
+    if (headers) payload.headers = headers;
+    const options = idempotencyKey ? { idempotencyKey } : undefined;
+    const { data, error } = await resend.emails.send(payload, options);
+    if (error) {
+      return { success: false, error: error.message || String(error) };
+    }
+    return { success: true, id: data && data.id };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+}
+
+module.exports = { sendVerificationEmail, sendWelcomeEmail, sendPasswordResetEmail, sendRawEmail, renderTemplate, escapeHtml };

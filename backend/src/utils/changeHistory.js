@@ -29,6 +29,12 @@
 // ends at the parent). Here path is root-to-this-question INCLUSIVE
 // (graph_path || child_id), after the change. Every caller follows this.
 
+const crypto = require('crypto');
+// Phase 81a uses isEdgeVisible to tell a live answer on a visible question from one
+// whose question was removed. changeDigest does not require changeHistory, so there is
+// no cycle.
+const changeDigest = require('./changeDigest');
+
 const EVENT_INSERT_CHUNK = 500;
 
 // startBatch collects events in memory; flush() writes the batch and its events.
@@ -306,6 +312,481 @@ async function clearEventsForRemoval(client, removalId) {
   }
 }
 
+// ── Phase 81a: erasing TEXT from the change history ───────────────────────────
+// An admin can erase the text a user wrote (a removed answer, or earlier wording)
+// from change_events, keeping the event rows so replay and counts still work. All
+// of this runs inside the admin controller's transaction; the covering events are
+// locked FOR UPDATE. The controller decides dry-run by rolling the transaction back,
+// and never passes the erased text to a log or to history_erasures.
+// See PHASE_81_LEGAL_LAUNCH.md.
+
+const ANSWER_FIELDS = ['url', 'title', 'comment', 'publishedOn', 'publisher'];
+
+// Return a shallow copy of an answer-shaped JSON object with its stored text fields
+// nulled. `liveValues` null => null every present (non-null) field (a fully removed
+// answer); otherwise null only the present fields that DIFFER from the live value
+// (earlier wording). A changed object gets `erased: true`. Keys not present are left
+// alone; non-text keys (linkId, tags) are untouched.
+function nullAnswerFields(obj, liveValues) {
+  if (!obj || typeof obj !== 'object') return { changed: false, obj };
+  const out = { ...obj };
+  let changed = false;
+  for (const f of ANSWER_FIELDS) {
+    if (!(f in out)) continue;              // only change a key that is present
+    if (out[f] === null || out[f] === undefined) continue; // already gone
+    if (liveValues === null) { out[f] = null; changed = true; }
+    else {
+      const liveVal = liveValues[f] === undefined ? null : liveValues[f];
+      if (out[f] !== liveVal) { out[f] = null; changed = true; } // differs from live → earlier wording
+    }
+  }
+  if (changed) out.erased = true;
+  return { changed, obj: out };
+}
+
+// Load every change_event that stores an answer's text: direct events (link_id =
+// linkId: answer_added / answer_edited / answer_removed) and nested ones
+// (question_restored whose after.answers[] has an entry with this linkId). forUpdate
+// locks them for the erase.
+async function loadAnswerEvents(client, linkId, forUpdate = false) {
+  const lock = forUpdate ? ' FOR UPDATE' : '';
+  const direct = (await client.query(
+    `SELECT id, kind, question_text, before, after, legal_removal_id, community_id, created_at
+       FROM change_events WHERE link_id = $1 ORDER BY id${lock}`,
+    [linkId]
+  )).rows;
+  const nested = (await client.query(
+    `SELECT id, kind, before, after, legal_removal_id, community_id, created_at
+       FROM change_events
+      WHERE kind = 'question_restored' AND after @> $1::jsonb ORDER BY id${lock}`,
+    [JSON.stringify({ answers: [{ linkId }] })]
+  )).rows;
+  return { direct, nested };
+}
+
+// Erase an answer's stored text from history (inside the caller's transaction).
+// Returns { ok:false, status, code } on a refusal, else { ok:true, communityId,
+// eventsChanged, storedAnswerDeleted, origUrl, origComment }.
+async function eraseAnswer(client, { linkId, removedByUserId = null }) {
+  const { direct, nested } = await loadAnswerEvents(client, linkId, true);
+  if (direct.length === 0 && nested.length === 0) return { ok: false, status: 404, code: 'not_found' };
+
+  let communityId = null;
+  for (const r of [...direct, ...nested]) if (r.community_id != null) { communityId = r.community_id; break; }
+
+  const liveRes = await client.query(
+    `SELECT cl.id, cl.edge_id, cl.url, cl.title, cl.comment,
+            to_char(cl.published_on,'YYYY-MM-DD') AS published_on, cl.publisher,
+            cl.legal_hold AS link_legal, e.legal_hold AS edge_legal,
+            c.legal_hold AS concept_legal, c.community_id
+       FROM concept_links cl
+       JOIN edges e ON e.id = cl.edge_id
+       JOIN concepts c ON c.id = e.child_id
+      WHERE cl.id = $1 FOR UPDATE OF cl`,
+    [linkId]
+  );
+  const live = liveRes.rows[0] || null;
+  if (live && live.community_id != null) communityId = live.community_id;
+
+  // The whole chain of the answer's edge (itself + every ancestor edge/concept), so a
+  // legal removal ON A QUESTION ABOVE the answer is caught — a 'concept' removal stamps
+  // only that concept's events, so neither the event check nor the link/edge flags see
+  // it, and the answer must never be deleted for good in that case.
+  const anyLegalEvent = [...direct, ...nested].some((r) => r.legal_removal_id != null);
+  const linkLegal = !!(live && live.link_legal);
+  const chain = live ? await changeDigest.edgeChainFlags(client, live.edge_id) : null;
+
+  // Refusal: a covering event is stamped, the link is held, or any edge/concept in the
+  // chain above it is held. Text under a legal removal may be needed for a counter-notice.
+  if (anyLegalEvent || linkLegal || (chain && chain.anyLegalHold)) {
+    return { ok: false, status: 409, code: 'legal_hold' };
+  }
+
+  // Mode:
+  //   no live row               → null everything (nothing to delete)
+  //   visible question          → earlier wording only
+  //   a chain edge soft-deleted  → null everything AND delete the row (a restore must
+  //                                not revive it)
+  //   hidden for another reason  → the question is not removed; change nothing
+  let liveValues = null, deleteRow = false;
+  if (live) {
+    if (chain && chain.visible) {
+      liveValues = { url: live.url, title: live.title, comment: live.comment, publishedOn: live.published_on, publisher: live.publisher };
+    } else if (chain && chain.anyDeleted) {
+      deleteRow = true; // mode 'all' (liveValues stays null)
+    } else {
+      return { ok: false, status: 409, code: 'hidden_not_removed' };
+    }
+  }
+
+  // Original url/comment (for copiesElsewhere), read before nulling.
+  let origUrl = live ? live.url : null;
+  let origComment = live ? live.comment : null;
+  if (!origUrl) {
+    for (const r of direct) {
+      const src = (r.after && r.after.url) ? r.after : (r.before && r.before.url ? r.before : null);
+      if (src) { origUrl = origUrl || src.url; if (origComment == null) origComment = src.comment ?? null; break; }
+    }
+  }
+
+  // Plan + apply the per-event changes.
+  const updates = [];
+  for (const row of direct) {
+    const nb = nullAnswerFields(row.before, liveValues);
+    const na = nullAnswerFields(row.after, liveValues);
+    if (nb.changed || na.changed) {
+      updates.push({ id: row.id, before: nb.changed ? nb.obj : row.before, after: na.changed ? na.obj : row.after });
+    }
+  }
+  for (const row of nested) {
+    const after = row.after || {};
+    const answers = Array.isArray(after.answers) ? after.answers : [];
+    let changed = false;
+    const newAnswers = answers.map((an) => {
+      if (an && an.linkId === linkId) {
+        const m = nullAnswerFields(an, liveValues);
+        if (m.changed) { changed = true; return m.obj; }
+      }
+      return an;
+    });
+    if (changed) updates.push({ id: row.id, before: row.before, after: { ...after, answers: newAnswers } });
+  }
+
+  if (updates.length === 0 && !deleteRow) return { ok: false, status: 409, code: 'nothing_to_erase' };
+
+  for (const u of updates) {
+    await client.query(
+      'UPDATE change_events SET before = $2::jsonb, after = $3::jsonb WHERE id = $1',
+      [u.id, u.before == null ? null : JSON.stringify(u.before), u.after == null ? null : JSON.stringify(u.after)]
+    );
+  }
+
+  // Row still stored under a removed question: delete it so a restore cannot bring it
+  // back, logging the removal exactly like removeWebLink (hash only, no plaintext).
+  if (deleteRow && live) {
+    const del = await client.query(
+      'DELETE FROM concept_links WHERE id = $1 RETURNING id, edge_id, url',
+      [linkId]
+    );
+    if (del.rows.length) {
+      const d = del.rows[0];
+      const urlHash = crypto.createHash('sha256').update((d.url || '').toLowerCase()).digest('hex');
+      await client.query(
+        `INSERT INTO link_removal_log (removed_link_id, removed_by_user_id, original_edge_id, original_url_hash)
+         VALUES ($1, $2, $3, $4)`,
+        [d.id, removedByUserId, d.edge_id, urlHash]
+      );
+    }
+  }
+
+  return { ok: true, communityId, eventsChanged: updates.length, storedAnswerDeleted: deleteRow && !!live, origUrl, origComment };
+}
+
+// Erase a specific earlier wording of a question from history.
+async function eraseQuestionWording(client, { conceptId, wording }) {
+  const cres = await client.query(
+    'SELECT id, name, community_id, legal_hold FROM concepts WHERE id = $1 FOR UPDATE',
+    [conceptId]
+  );
+  if (cres.rows.length === 0) return { ok: false, status: 404, code: 'not_found' };
+  const concept = cres.rows[0];
+  if (concept.name === wording) return { ok: false, status: 409, code: 'current_wording' };
+
+  const evs = (await client.query(
+    `SELECT id, kind, question_text, before, after, legal_removal_id
+       FROM change_events WHERE concept_id = $1 ORDER BY id FOR UPDATE`,
+    [conceptId]
+  )).rows;
+  const matches = (r) =>
+    r.question_text === wording ||
+    (r.before && r.before.text === wording) ||
+    (r.after && r.after.text === wording);
+  const covering = evs.filter(matches);
+  if (covering.length === 0) return { ok: false, status: 409, code: 'nothing_to_erase' };
+  if (concept.legal_hold || covering.some((r) => r.legal_removal_id != null)) {
+    return { ok: false, status: 409, code: 'legal_hold' };
+  }
+
+  const updates = [];
+  for (const row of covering) {
+    let qt = row.question_text, before = row.before, after = row.after, changed = false;
+    if (row.question_text === wording) { qt = null; changed = true; }
+    if (row.before && row.before.text === wording) { before = { ...row.before, text: null, erased: true }; changed = true; }
+    if (row.after && row.after.text === wording) { after = { ...row.after, text: null, erased: true }; changed = true; }
+    if (changed) updates.push({ id: row.id, questionText: qt, before, after });
+  }
+  if (updates.length === 0) return { ok: false, status: 409, code: 'nothing_to_erase' };
+
+  for (const u of updates) {
+    await client.query(
+      'UPDATE change_events SET question_text = $2, before = $3::jsonb, after = $4::jsonb WHERE id = $1',
+      [u.id, u.questionText, u.before == null ? null : JSON.stringify(u.before), u.after == null ? null : JSON.stringify(u.after)]
+    );
+  }
+  return { ok: true, communityId: concept.community_id, eventsChanged: updates.length, storedAnswerDeleted: false };
+}
+
+// Count the OTHER communities (not answers) that hold a visible answer with the same
+// trimmed URL and the same comment — information for the admin ("N other communities
+// have a copy"); those copies are never touched.
+async function countCopiesElsewhere(client, { communityId, url, comment }) {
+  if (!url) return 0;
+  const r = await client.query(
+    `SELECT cl.edge_id, c.community_id
+       FROM concept_links cl
+       JOIN edges e ON e.id = cl.edge_id
+       JOIN concepts c ON c.id = e.child_id
+      WHERE c.community_id IS DISTINCT FROM $1
+        AND trim(cl.url) = trim($2)
+        AND cl.comment IS NOT DISTINCT FROM $3
+        AND cl.legal_hold = false`,
+    [communityId, url, comment]
+  );
+  const communities = new Set();
+  for (const row of r.rows) {
+    const v = await changeDigest.isEdgeVisible(client, row.edge_id);
+    if (v && v.visible) communities.add(row.community_id);
+  }
+  return communities.size;
+}
+
+// Search the history for text a user wrote that an admin could erase (removed
+// answers, answers under a removed question, live answers with earlier values, and
+// earlier question wordings). q (>= 3 chars; a whole number also matches an id) and
+// username are both optional but the controller requires at least one. Returns at
+// most 50 items, newest first, plus `more`.
+async function searchHistory(client, { q = null, username = null }) {
+  const qTrim = (q || '').trim();
+  const qOk = qTrim.length >= 3;
+  const qLower = qTrim.toLowerCase();
+  const qNum = /^\d+$/.test(qTrim) ? parseInt(qTrim, 10) : null;
+
+  let userId = null;
+  if (username && username.trim()) {
+    const u = await client.query('SELECT id FROM users WHERE LOWER(username) = LOWER($1)', [username.trim()]);
+    if (u.rows.length === 0) return { items: [], more: false };
+    userId = u.rows[0].id;
+  }
+
+  // Community names (few rows; one map covers removed answers with no live row).
+  const commMap = new Map();
+  for (const c of (await client.query('SELECT id, name FROM communities')).rows) commMap.set(c.id, c.name);
+
+  const items = [];
+
+  // ---- Answers ----
+  const answerEvents = (await client.query(
+    `SELECT ce.id, ce.link_id, ce.kind, ce.question_text, ce.before, ce.after,
+            ce.community_id, ce.legal_removal_id, ce.created_at,
+            cb.user_id AS batch_user_id, ubu.username AS batch_username
+       FROM change_events ce
+       JOIN change_batches cb ON cb.id = ce.batch_id
+       LEFT JOIN users ubu ON ubu.id = cb.user_id
+      WHERE ce.link_id IS NOT NULL
+      ORDER BY ce.id`
+  )).rows;
+  const byLink = new Map();
+  for (const ev of answerEvents) {
+    if (!byLink.has(ev.link_id)) byLink.set(ev.link_id, []);
+    byLink.get(ev.link_id).push(ev);
+  }
+  const linkIds = [...byLink.keys()];
+  const liveMap = new Map();
+  if (linkIds.length) {
+    const lr = (await client.query(
+      `SELECT cl.id, cl.edge_id, cl.url, cl.title, cl.comment,
+              to_char(cl.published_on,'YYYY-MM-DD') AS published_on, cl.publisher,
+              cl.added_by, au.username AS added_by_username,
+              cl.legal_hold AS link_legal, e.legal_hold AS edge_legal,
+              c.legal_hold AS concept_legal, c.name AS question_text, c.community_id
+         FROM concept_links cl
+         JOIN edges e ON e.id = cl.edge_id
+         JOIN concepts c ON c.id = e.child_id
+         LEFT JOIN users au ON au.id = cl.added_by
+        WHERE cl.id = ANY($1::int[])`,
+      [linkIds]
+    )).rows;
+    for (const row of lr) liveMap.set(row.id, row);
+  }
+
+  // The answer copies carried inside question_restored payloads, indexed by linkId, so
+  // earlierValues and the erase preview see the text stored there too.
+  const nestedByLink = new Map();
+  for (const r of (await client.query("SELECT after FROM change_events WHERE kind = 'question_restored'")).rows) {
+    const answers = r.after && Array.isArray(r.after.answers) ? r.after.answers : [];
+    for (const a of answers) {
+      if (!a || a.linkId == null) continue;
+      if (!nestedByLink.has(a.linkId)) nestedByLink.set(a.linkId, []);
+      nestedByLink.get(a.linkId).push(a);
+    }
+  }
+
+  for (const linkId of linkIds) {
+    const evs = byLink.get(linkId);
+    const live = liveMap.get(linkId) || null;
+    const addedEv = evs.find((e) => e.kind === 'answer_added');
+    const removedEv = evs.find((e) => e.kind === 'answer_removed');
+    const communityId = live ? live.community_id : evs.find((e) => e.community_id != null)?.community_id ?? null;
+
+    const liveVals = live ? { url: live.url, title: live.title, comment: live.comment, publishedOn: live.published_on, publisher: live.publisher } : null;
+    const nested = nestedByLink.get(linkId) || [];
+    const hasAnyText = [...evs.flatMap((ev) => [ev.before, ev.after]), ...nested].some((o) => o && ANSWER_FIELDS.some((f) => o[f] != null));
+
+    // q / username filter (cheap, before any visibility query). q is matched against
+    // every stored url/title/comment (earlier wording and nested payloads included)
+    // AND the live values.
+    if (qOk) {
+      const hayParts = [live && live.url, live && live.title, live && live.comment];
+      for (const o of [...evs.flatMap((ev) => [ev.before, ev.after]), ...nested]) if (o) for (const f of ['url', 'title', 'comment']) if (o[f]) hayParts.push(o[f]);
+      const hay = hayParts.filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(qLower) && !(qNum != null && linkId === qNum)) continue;
+    }
+    if (userId != null) {
+      const personIds = new Set(evs.map((e) => e.batch_user_id).filter((x) => x != null));
+      if (live && live.added_by != null) personIds.add(live.added_by);
+      if (!personIds.has(userId)) continue;
+    }
+
+    // Status + erasability. For a live row, the whole chain decides: visible → earlier
+    // wording; held by a legal removal (link, or an edge/concept above it) → listed but
+    // not erasable; a chain edge soft-deleted → under a removed question; hidden for
+    // any other reason → left out (not erasable, the question is not removed).
+    let status, chain = null;
+    if (!live) {
+      if (!hasAnyText) continue;            // already fully erased
+      status = 'removed';
+    } else {
+      chain = await changeDigest.edgeChainFlags(client, live.edge_id);
+      const legalInChain = !!(chain && chain.anyLegalHold) || !!live.link_legal || evs.some((e) => e.legal_removal_id != null);
+      if (chain && chain.visible) {
+        status = 'earlier_wording';
+      } else if (legalInChain) {
+        status = 'under_removed_question'; // onLegalHold true below → shown, no Erase button
+      } else if (chain && chain.anyDeleted) {
+        status = 'under_removed_question';
+      } else {
+        continue; // hidden for another reason — leave out
+      }
+    }
+    const onLegalHold = evs.some((e) => e.legal_removal_id != null) || !!(live && live.link_legal) || !!(chain && chain.anyLegalHold);
+
+    // Exactly what would be erased, so nothing goes unseen. earlier_wording: every
+    // distinct stored value that differs from the live one; removed / under a removed
+    // question: every distinct stored value (all of it is nulled).
+    const distinct = { url: new Map(), title: new Map(), comment: new Map(), publishedOn: new Map(), publisher: new Map() };
+    const consider = (o) => { if (o) for (const f of ANSWER_FIELDS) if (f in o && o[f] != null) distinct[f].set(o[f], true); };
+    for (const ev of evs) { consider(ev.before); consider(ev.after); }
+    for (const a of nested) consider(a);
+    const earlierValues = [];
+    for (const f of ANSWER_FIELDS) {
+      for (const v of distinct[f].keys()) {
+        if (status === 'earlier_wording') { if (v !== (liveVals ? (liveVals[f] ?? null) : null)) earlierValues.push({ field: f, value: v }); }
+        else earlierValues.push({ field: f, value: v });
+      }
+    }
+    if (status === 'earlier_wording' && earlierValues.length === 0) continue; // nothing to erase
+
+    items.push({
+      targetType: 'answer',
+      linkId,
+      conceptId: null,
+      wording: null,
+      communityName: commMap.get(communityId) || null,
+      questionText: live ? live.question_text : (addedEv?.question_text ?? removedEv?.question_text ?? null),
+      status,
+      onLegalHold,
+      earlierValues,
+      wordingText: null,
+      addedBy: (live && live.added_by_username) || addedEv?.batch_username || null,
+      removedBy: removedEv?.batch_username || null,
+      addedAt: addedEv?.created_at || evs[0].created_at || null,
+      removedAt: removedEv?.created_at || null,
+      sortAt: removedEv?.created_at || addedEv?.created_at || evs[evs.length - 1].created_at,
+    });
+  }
+
+  // ---- Earlier question wordings ----
+  const wordingEvents = (await client.query(
+    `SELECT ce.id, ce.concept_id, ce.kind, ce.question_text, ce.before, ce.after,
+            ce.legal_removal_id, ce.created_at,
+            cb.user_id AS batch_user_id, ubu.username AS batch_username
+       FROM change_events ce
+       JOIN change_batches cb ON cb.id = ce.batch_id
+       LEFT JOIN users ubu ON ubu.id = cb.user_id
+      WHERE ce.concept_id IS NOT NULL
+      ORDER BY ce.id`
+  )).rows;
+  const byConcept = new Map();
+  for (const ev of wordingEvents) {
+    if (!byConcept.has(ev.concept_id)) byConcept.set(ev.concept_id, []);
+    byConcept.get(ev.concept_id).push(ev);
+  }
+  const conceptIds = [...byConcept.keys()];
+  const conceptMap = new Map();
+  if (conceptIds.length) {
+    const cr = (await client.query(
+      `SELECT c.id, c.name, c.legal_hold, c.community_id, c.created_by, cu.username AS created_by_username
+         FROM concepts c LEFT JOIN users cu ON cu.id = c.created_by
+        WHERE c.id = ANY($1::int[])`,
+      [conceptIds]
+    )).rows;
+    for (const row of cr) conceptMap.set(row.id, row);
+  }
+
+  for (const conceptId of conceptIds) {
+    const concept = conceptMap.get(conceptId);
+    if (!concept) continue; // concept gone entirely
+    const evs = byConcept.get(conceptId);
+    // Distinct earlier wordings (non-null, not the current name), with their events.
+    const wordingInfo = new Map(); // wording -> { events:Set, texts }
+    for (const ev of evs) {
+      const texts = new Set();
+      if (ev.question_text != null) texts.add(ev.question_text);
+      if (ev.before && ev.before.text != null) texts.add(ev.before.text);
+      if (ev.after && ev.after.text != null) texts.add(ev.after.text);
+      for (const t of texts) {
+        if (t === concept.name) continue;
+        if (!wordingInfo.has(t)) wordingInfo.set(t, []);
+        wordingInfo.get(t).push(ev);
+      }
+    }
+    for (const [wording, wevs] of wordingInfo) {
+      if (qOk) {
+        if (!wording.toLowerCase().includes(qLower) && !(qNum != null && conceptId === qNum)) continue;
+      }
+      if (userId != null) {
+        const personIds = new Set(wevs.map((e) => e.batch_user_id).filter((x) => x != null));
+        if (concept.created_by != null) personIds.add(concept.created_by);
+        if (!personIds.has(userId)) continue;
+      }
+      const introduced = wevs.find((e) => e.after && e.after.text === wording);
+      const replaced = wevs.find((e) => e.kind === 'question_reworded' && e.before && e.before.text === wording);
+      const onLegalHold = concept.legal_hold || wevs.some((e) => e.legal_removal_id != null);
+      items.push({
+        targetType: 'question_wording',
+        linkId: null,
+        conceptId,
+        wording,
+        communityName: commMap.get(concept.community_id) || null,
+        questionText: concept.name,
+        status: 'earlier_wording',
+        onLegalHold,
+        earlierValues: null,
+        wordingText: wording,
+        addedBy: introduced?.batch_username || concept.created_by_username || null,
+        removedBy: replaced?.batch_username || null,
+        addedAt: introduced?.created_at || wevs[0].created_at || null,
+        removedAt: replaced?.created_at || null,
+        sortAt: replaced?.created_at || introduced?.created_at || wevs[wevs.length - 1].created_at,
+      });
+    }
+  }
+
+  items.sort((a, b) => new Date(b.sortAt) - new Date(a.sortAt));
+  const more = items.length > 50;
+  return { items: items.slice(0, 50).map(({ sortAt, ...rest }) => rest), more };
+}
+
 module.exports = {
   startBatch,
   tagLabelsForEdge,
@@ -315,4 +796,9 @@ module.exports = {
   writeBaseline,
   markEventsForRemoval,
   clearEventsForRemoval,
+  // Phase 81a
+  eraseAnswer,
+  eraseQuestionWording,
+  countCopiesElsewhere,
+  searchHistory,
 };

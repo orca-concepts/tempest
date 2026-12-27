@@ -260,11 +260,20 @@ let server;
   // developer's or a test server never emails anyone. Errors inside it are logged and
   // never crash the server. Stopped on shutdown.
   if (process.env.UPDATE_EMAILS_ENABLED === 'true') {
-    try {
-      updateSender.start();
-      console.log('[updateSender] email-update sender started (UPDATE_EMAILS_ENABLED=true).');
-    } catch (err) {
-      console.error('[updateSender] failed to start:', err.message);
+    // Phase 81b: the Privacy Policy promises a postal address in every update email.
+    // If sending is on but the address is unset (and we are not just writing previews),
+    // do NOT start the sender — the rest of the server still starts normally.
+    const postalAddress = (process.env.UPDATE_EMAILS_POSTAL_ADDRESS || '').trim();
+    const previewOnly = !!(process.env.UPDATE_EMAIL_PREVIEW_DIR || '').trim();
+    if (!postalAddress && !previewOnly) {
+      console.error('[updateSender] NOT started: UPDATE_EMAILS_ENABLED=true but UPDATE_EMAILS_POSTAL_ADDRESS is missing (required in every email). Set it to start sending.');
+    } else {
+      try {
+        updateSender.start();
+        console.log('[updateSender] email-update sender started (UPDATE_EMAILS_ENABLED=true).');
+      } catch (err) {
+        console.error('[updateSender] failed to start:', err.message);
+      }
     }
   }
 

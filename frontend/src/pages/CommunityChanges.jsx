@@ -345,8 +345,10 @@ function Edits({ digest, open, setOpen }) {
           ))}
           {e.reworded.map((r) => (
             <div key={`r-${r.edgeId}`} style={styles.editRow}>
-              <QLink conceptId={r.conceptId} path={r.path}>{r.to}</QLink>
-              <div style={styles.muted}>was: {r.from}</div>
+              {/* Phase 81a: erased wording shows "earlier wording removed"; when the
+                  newer wording (to) was erased, link the question's current name. */}
+              <QLink conceptId={r.conceptId} path={r.path}>{r.to == null ? r.questionText : r.to}</QLink>
+              <div style={styles.muted}>was: {r.from == null ? 'earlier wording removed' : r.from}</div>
             </div>
           ))}
           {e.editedAnswers.map((a) => (

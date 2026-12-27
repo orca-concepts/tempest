@@ -77,7 +77,9 @@ function replay(events, { until = null } = {}) {
         break;
       case 'answer_edited': {
         const n = st.get(e.edge_id);
-        if (n && n.answers.has(e.link_id)) { const an = n.answers.get(e.link_id); for (const k of Object.keys(a)) an[k] = a[k]; }
+        // Phase 81a: an erase marks the payload with "erased": true — a bookkeeping
+        // flag, not an answer field. Skip it so it never lands in the answer object.
+        if (n && n.answers.has(e.link_id)) { const an = n.answers.get(e.link_id); for (const k of Object.keys(a)) { if (k === 'erased') continue; an[k] = a[k]; } }
         break;
       }
       case 'answer_removed': {
@@ -222,6 +224,37 @@ async function isEdgeVisible(client, edgeId) {
   );
   const visible = chain.rows.length === pairs.length && chain.rows.every(selfVisible);
   return { visible, communityId, conceptId, name, graphPath };
+}
+
+// Phase 81a: the legal/visibility flags of an edge's whole chain (the edge itself and
+// every ancestor edge on its path, with their concepts). isEdgeVisible returns only a
+// boolean; erasing needs to tell apart three invisible cases — held by a legal removal
+// above it, soft-deleted, or hidden for another reason. Same chain query as
+// isEdgeVisible. Returns null if the edge does not exist.
+async function edgeChainFlags(client, edgeId) {
+  const base = await client.query('SELECT child_id, graph_path FROM edges WHERE id = $1', [edgeId]);
+  if (base.rows.length === 0) return null;
+  const graphPath = base.rows[0].graph_path || [];
+  const fullPath = [...graphPath, base.rows[0].child_id];
+  const pairs = [];
+  for (let j = 1; j <= fullPath.length; j++) pairs.push({ child: fullPath[j - 1], gp: fullPath.slice(0, j - 1) });
+  const valuesSql = pairs.map((_, i) => `($${2 * i + 1}::int, $${2 * i + 2}::int[])`).join(', ');
+  const params = pairs.flatMap((p) => [p.child, '{' + p.gp.join(',') + '}']);
+  const chain = await client.query(
+    `SELECT e.is_hidden, e.deleted_at, e.legal_hold, c.legal_hold AS concept_legal
+       FROM (VALUES ${valuesSql}) AS w(child, gp)
+       JOIN edges e ON e.child_id = w.child AND e.graph_path = w.gp
+       JOIN concepts c ON c.id = e.child_id`,
+    params
+  );
+  const exists = chain.rows.length === pairs.length;
+  return {
+    exists,
+    visible: exists && chain.rows.every(selfVisible),
+    anyLegalHold: chain.rows.some((r) => r.legal_hold || r.concept_legal),
+    anyDeleted: chain.rows.some((r) => r.deleted_at != null),
+    anyHidden: chain.rows.some((r) => r.is_hidden),
+  };
 }
 
 const linkHasDispute = (linkTags, linkId) =>
@@ -432,7 +465,9 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
       });
     }
     if (liveIn && fromNode.text !== toNode.text) {
-      reworded.push({ edgeId: eid, ...questionLink(info.path), from: fromNode.text, to: toNode.text });
+      // Phase 81a: carry the live current name so a reader can show it when `to` was
+      // erased to null ("earlier wording removed" handling in the page and email).
+      reworded.push({ edgeId: eid, ...questionLink(info.path), from: fromNode.text, to: toNode.text, questionText: info.name });
     }
     if (liveIn && (sortedTags(fromNode.tags) !== sortedTags(toNode.tags) || !sameRaisedBy(fromNode.raisedBy, toNode.raisedBy))) tagsOrRaisedByChanged++;
     // answer tag changes
@@ -645,4 +680,4 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
 
 function _clearCache() { cache.clear(); }
 
-module.exports = { replay, loadEvents, buildDigest, isEdgeVisible, RECENT_DAYS, DISPUTE_LABEL, _clearCache };
+module.exports = { replay, loadEvents, buildDigest, isEdgeVisible, edgeChainFlags, RECENT_DAYS, DISPUTE_LABEL, _clearCache };

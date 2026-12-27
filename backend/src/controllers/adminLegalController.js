@@ -1,5 +1,11 @@
 const pool = require('../config/database');
 const changeHistory = require('../utils/changeHistory');
+const changeDigest = require('../utils/changeDigest');
+
+const isAdmin = (req) => {
+  const adminUserId = parseInt(process.env.ADMIN_USER_ID);
+  return !!adminUserId && req.user.userId === adminUserId;
+};
 
 const VALID_TARGET_TYPES = ['concept', 'edge', 'web_link'];
 const VALID_REMOVAL_REASONS = ['dmca', 'illegal_content', 'court_order'];
@@ -315,6 +321,104 @@ const adminLegalController = {
       }
     } catch (error) {
       console.error('Error restoring legal removal:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 81a: POST /api/admin/legal/history/search, body { q, username } — find text
+  // a user wrote that an admin could erase (a removed answer, an answer under a removed
+  // question, a live answer with earlier values, or an earlier question wording). POST,
+  // not GET, so the text being searched for never lands in a hosting access log.
+  searchHistory: async (req, res) => {
+    try {
+      if (!isAdmin(req)) {
+        return res.status(403).json({ error: 'Only administrators can search the change history' });
+      }
+      const q = typeof req.body?.q === 'string' ? req.body.q : '';
+      const username = typeof req.body?.username === 'string' ? req.body.username : '';
+      const qOk = q.trim().length >= 3;
+      const userOk = username.trim().length > 0;
+      if (!qOk && !userOk) {
+        return res.status(400).json({ error: 'Provide a search text of at least 3 characters or a username.' });
+      }
+      const { items, more } = await changeHistory.searchHistory(pool, {
+        q: qOk ? q : null,
+        username: userOk ? username : null,
+      });
+      res.json({ items, more });
+    } catch (error) {
+      console.error('Error searching change history:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 81a: POST /api/admin/legal/history/erase — erase the text from history.
+  // Body { targetType, linkId | conceptId, wording, reason, notes, dryRun }.
+  eraseHistory: async (req, res) => {
+    try {
+      if (!isAdmin(req)) {
+        return res.status(403).json({ error: 'Only administrators can erase change history' });
+      }
+      const { targetType, linkId, conceptId, wording, reason, notes, dryRun } = req.body || {};
+      if (!['answer', 'question_wording'].includes(targetType)) {
+        return res.status(400).json({ error: 'targetType must be "answer" or "question_wording"' });
+      }
+      if (!['user_request', 'legal'].includes(reason)) {
+        return res.status(400).json({ error: 'reason must be "user_request" or "legal"' });
+      }
+      let parsedLinkId = null, parsedConceptId = null;
+      if (targetType === 'answer') {
+        parsedLinkId = parseInt(linkId, 10);
+        if (isNaN(parsedLinkId)) return res.status(400).json({ error: 'linkId must be an integer' });
+      } else {
+        parsedConceptId = parseInt(conceptId, 10);
+        if (isNaN(parsedConceptId)) return res.status(400).json({ error: 'conceptId must be an integer' });
+        if (typeof wording !== 'string' || !wording.length) {
+          return res.status(400).json({ error: 'wording is required' });
+        }
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        let result;
+        if (targetType === 'answer') {
+          result = await changeHistory.eraseAnswer(client, { linkId: parsedLinkId, removedByUserId: req.user.userId });
+        } else {
+          result = await changeHistory.eraseQuestionWording(client, { conceptId: parsedConceptId, wording });
+        }
+        if (!result.ok) {
+          await client.query('ROLLBACK');
+          return res.status(result.status).json({ error: result.code, code: result.code });
+        }
+
+        const copiesElsewhere = targetType === 'answer'
+          ? await changeHistory.countCopiesElsewhere(client, { communityId: result.communityId, url: result.origUrl, comment: result.origComment })
+          : 0;
+
+        if (dryRun) {
+          await client.query('ROLLBACK');
+          return res.json({ eventsChanged: result.eventsChanged, storedAnswerDeleted: result.storedAnswerDeleted, copiesElsewhere });
+        }
+
+        await client.query(
+          `INSERT INTO history_erasures
+             (community_id, target_type, link_id, concept_id, events_changed, stored_answer_deleted, reason, notes, erased_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [result.communityId, targetType, parsedLinkId, parsedConceptId, result.eventsChanged,
+           result.storedAnswerDeleted, reason, (notes && String(notes).slice(0, 2000)) || null, req.user.userId]
+        );
+        await client.query('COMMIT');
+        changeDigest._clearCache();
+        res.json({ eventsChanged: result.eventsChanged, storedAnswerDeleted: result.storedAnswerDeleted, copiesElsewhere });
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    } catch (error) {
+      console.error('Error erasing change history:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

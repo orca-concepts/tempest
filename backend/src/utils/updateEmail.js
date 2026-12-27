@@ -28,9 +28,9 @@ const { escapeHtml } = require('./email');
 // and the trailing "more" lines still fit.
 const SIZE_LIMIT = 85 * 1024;
 
-// A postal address is shown in the footer when set. Left empty for now; the attorney
-// was asked whether it is needed. When set, it appears above "Orca, orcaconcepts.org".
-const POSTAL_ADDRESS = '';
+// The postal address shown in the footer comes from the sender
+// (UPDATE_EMAILS_POSTAL_ADDRESS), passed in as `postalAddress`. When empty, no address
+// line is shown; when set, it appears above "Orca, orcaconcepts.org".
 
 const EDIT_CAP = 10;         // at most this many of each edit kind
 const AC_MIN_RESERVE = 640;  // bytes kept for a section's "All changes" heading + more-line
@@ -325,10 +325,17 @@ function renderEdits(section, baseUrl) {
     };
   }, 'moved questions');
 
-  capped(ed.reworded, (r) => ({
-    html: row(ST.editRow, `${muted('Reworded:')} ${e(r.from)} &rarr; <a href="${e(conceptUrl(baseUrl, r.conceptId, r.path))}" style="${ST.link}">${e(r.to)}</a>`),
-    text: `  Reworded: "${r.from}" → "${r.to}"\n    ${conceptUrl(baseUrl, r.conceptId, r.path)}\n`,
-  }), 'reworded questions');
+  capped(ed.reworded, (r) => {
+    // Phase 81a: an erased wording reads "earlier wording removed" (identical to the
+    // "What changed" page); when the newer wording was erased, link the current name.
+    const fromTxt = r.from == null ? 'earlier wording removed' : r.from;
+    const toTxt = r.to == null ? (r.questionText || '') : r.to;
+    const fromHtml = r.from == null ? muted(e(fromTxt)) : e(fromTxt);
+    return {
+      html: row(ST.editRow, `${muted('Reworded:')} ${fromHtml} &rarr; <a href="${e(conceptUrl(baseUrl, r.conceptId, r.path))}" style="${ST.link}">${e(toTxt)}</a>`),
+      text: `  Reworded: "${fromTxt}" → "${toTxt}"\n    ${conceptUrl(baseUrl, r.conceptId, r.path)}\n`,
+    };
+  }, 'reworded questions');
 
   capped(ed.editedAnswers, (a) => ({
     html: row(ST.editRow, `Edited an answer on ${qlink(a)} ${muted('(' + e(a.fields.join(', ')) + ')')}`),
@@ -397,8 +404,11 @@ function buildSubject(sections) {
 }
 
 // ── Top-level builder ────────────────────────────────────────────────────────
-function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddress = POSTAL_ADDRESS, sizeLimit = SIZE_LIMIT }) {
+function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddress = '', sizeLimit = SIZE_LIMIT }) {
   baseUrl = (baseUrl || '').replace(/\/+$/, '');
+  // Phase 81b: the postal address comes from the sender (UPDATE_EMAILS_POSTAL_ADDRESS);
+  // it is one line. Trim it; empty means no address row.
+  postalAddress = String(postalAddress == null ? '' : postalAddress).replace(/\s+/g, ' ').trim();
   const subject = buildSubject(sections);
 
   // Document chrome (fluid table: width 100%, max-width 600px; viewport meta so phones
@@ -513,4 +523,4 @@ function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddres
   return { subject, html, text };
 }
 
-module.exports = { buildUpdateEmail, countsSentence, digestWorthSending, shortenName, formatPeriod, SIZE_LIMIT, POSTAL_ADDRESS };
+module.exports = { buildUpdateEmail, countsSentence, digestWorthSending, shortenName, formatPeriod, SIZE_LIMIT };

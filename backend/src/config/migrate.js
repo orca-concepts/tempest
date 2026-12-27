@@ -1209,6 +1209,30 @@ const createTables = async () => {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_path ON change_events USING GIN (path);`);
 
     // ============================================================
+    // Phase 81a: audit log of change-history erasures. An admin can erase the TEXT a
+    // user wrote from change_events (a removed answer, or earlier wording) at the
+    // user's request or on legal grounds, while keeping the event rows. This table
+    // records that an erasure happened; it NEVER stores the erased text. See
+    // PHASE_81_LEGAL_LAUNCH.md. link_id/concept_id carry no FK (like change_events).
+    // ============================================================
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS history_erasures (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER REFERENCES communities(id) ON DELETE CASCADE,
+        target_type VARCHAR(20) NOT NULL CHECK (target_type IN ('answer', 'question_wording')),
+        link_id INTEGER,
+        concept_id INTEGER,
+        events_changed INTEGER NOT NULL,
+        stored_answer_deleted BOOLEAN NOT NULL DEFAULT false,
+        reason VARCHAR(20) NOT NULL CHECK (reason IN ('user_request', 'legal')),
+        notes TEXT,
+        erased_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        erased_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_history_erasures_community ON history_erasures(community_id, erased_at);`);
+
+    // ============================================================
     // Phase 80a: following a curated community or a question for email updates.
     // Keyed by edge id (not concept or path) so a follow survives a move and a
     // question in two places can be followed in either. "subscription" is deliberately

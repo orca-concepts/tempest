@@ -592,6 +592,10 @@ export const adminAPI = {
     api.get('/admin/legal/repeat-infringers'),
   clearStrike: (strikeId, reason) =>
     api.post(`/admin/legal/strikes/${strikeId}/clear`, { reason }),
+  searchHistory: (data) =>
+    api.post('/admin/legal/history/search', data),
+  eraseHistory: (data) =>
+    api.post('/admin/legal/history/erase', data),
 };
 
 export default api;

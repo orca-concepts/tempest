@@ -128,7 +128,7 @@ A pure function that takes sections and links and returns `{ subject, html, text
 4. **All changes,** grouped by goal as on the page: the question (link to it in Orca), each answer's comment, the paper (link), "Published in" and date, and the labels
 5. **Edits to the graph,** as on the page, at most 10 of each kind and then a count of the rest
 6. "See this week on Orca" (link)
-7. The end: why they got it ("You asked for weekly emails about [name]."), "Stop these emails", "Change how often" (the profile page), and "Orca, orcaconcepts.org". Leave one named constant, `POSTAL_ADDRESS`, empty for now; when it is set, it is shown here. The attorney has been asked whether it is needed.
+7. The end: why they got it ("You asked for weekly emails about [name]."), "Stop these emails", "Change how often" (the profile page), and "Orca, orcaconcepts.org". The postal address comes from `UPDATE_EMAILS_POSTAL_ADDRESS` (Phase 81b), passed in by the sender; when set, it is shown here, above "Orca, orcaconcepts.org".
 
 **Safety:** escape every piece of text from the graph, with `escapeHtml` from `utils/email.js`. Link only `http:` and `https:` addresses; show anything else as plain text. All of it was written by other people.
 
@@ -163,8 +163,9 @@ New settings in `.env.example`: `UPDATE_EMAILS_ENABLED=false`, `UPDATE_EMAILS_PE
 1. The Terms and Privacy Policy that cover email updates are published.
 2. In Railway, the service's "Serverless" setting (sleep when idle) is off. A sleeping server sends nothing.
 3. In Resend, open and click tracking are off for the domain.
-4. Set `UPDATE_EMAILS_ENABLED=true` in Railway.
-5. Watch the count. At about 80 emails a day it is time for Resend's paid plan.
+4. Set `UPDATE_EMAILS_POSTAL_ADDRESS` in Railway (a PO box).
+5. Set `UPDATE_EMAILS_ENABLED=true` in Railway.
+6. Watch the count. At about 80 emails a day it is time for Resend's paid plan.
 
 ---
 

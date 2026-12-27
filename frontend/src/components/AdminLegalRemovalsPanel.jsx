@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { adminAPI } from '../services/api';
 
 const VALID_TARGET_TYPES = ['concept', 'edge', 'web_link'];
@@ -37,6 +37,30 @@ const AdminLegalRemovalsPanel = () => {
   const [restoreSubmitting, setRestoreSubmitting] = useState(false);
   const [restoreError, setRestoreError] = useState(null); // { id, message }
   const [restoreEffect, setRestoreEffect] = useState(null); // { id, effect }
+
+  // Phase 81a: Change history erasure
+  const [histQuery, setHistQuery] = useState('');
+  const [histUsername, setHistUsername] = useState('');
+  const [histResults, setHistResults] = useState([]);
+  const [histMore, setHistMore] = useState(false);
+  const [histSearching, setHistSearching] = useState(false);
+  const [histError, setHistError] = useState(null);
+  const [histSearched, setHistSearched] = useState(false);
+  const [histExpanded, setHistExpanded] = useState({});   // rowKey -> show full text
+  const [eraseKey, setEraseKey] = useState(null);         // rowKey with the inline confirm open
+  const [erasePreview, setErasePreview] = useState(null); // { key, eventsChanged, storedAnswerDeleted, copiesElsewhere }
+  const [eraseReason, setEraseReason] = useState('user_request');
+  const [eraseNotes, setEraseNotes] = useState('');
+  const [eraseSubmitting, setEraseSubmitting] = useState(false);
+  const [eraseError, setEraseError] = useState(null);     // { key, message }
+  const [histMessage, setHistMessage] = useState(null);   // persistent "Erased…" line
+  const eraseGenRef = useRef(0);                           // ignore stale dry-run replies
+
+  const FIELD_LABELS = { url: 'Link', title: 'Title', comment: 'Comment', publishedOn: 'Date', publisher: 'Published in' };
+  const histRowKey = (it) => `${it.targetType}:${it.linkId ?? it.conceptId}:${it.wording ?? ''}`;
+  const eraseBody = (it) => (it.targetType === 'answer'
+    ? { targetType: 'answer', linkId: it.linkId }
+    : { targetType: 'question_wording', conceptId: it.conceptId, wording: it.wording });
 
   const loadData = async () => {
     try {
@@ -123,6 +147,87 @@ const AdminLegalRemovalsPanel = () => {
       setRestoreError({ id: removalId, message: err.response?.data?.error || 'Restore failed' });
     } finally {
       setRestoreSubmitting(false);
+    }
+  };
+
+  // runSearch(userInitiated): userInitiated clears the "Erased…" line and any open
+  // confirm; the post-erase refresh (userInitiated false) keeps the message even if it
+  // fails, so the admin always sees what happened.
+  const runSearch = async (userInitiated) => {
+    setHistSearching(true);
+    setHistError(null);
+    if (userInitiated) {
+      setHistMessage(null);
+      eraseGenRef.current++;
+      setEraseKey(null);
+      setErasePreview(null);
+      setEraseError(null);
+    }
+    try {
+      const body = {};
+      if (histQuery.trim()) body.q = histQuery.trim();
+      if (histUsername.trim()) body.username = histUsername.trim();
+      const res = await adminAPI.searchHistory(body);
+      setHistResults(res.data.items || []);
+      setHistMore(!!res.data.more);
+      setHistSearched(true);
+    } catch (err) {
+      setHistError(err.response?.data?.error || 'Search failed');
+    } finally {
+      setHistSearching(false);
+    }
+  };
+  const handleHistorySearch = () => runSearch(true);
+
+  const eraseCodeMessage = (code) => ({
+    legal_hold: 'This item is under a legal removal and cannot be erased.',
+    hidden_not_removed: 'This question is only hidden, not removed; its answer is not erasable.',
+    nothing_to_erase: 'There is nothing left to erase for this item.',
+    current_wording: 'That wording is the question’s current name and cannot be erased.',
+    not_found: 'This item no longer exists.',
+  }[code] || code || 'Erase failed');
+
+  const handleStartErase = async (item) => {
+    const key = histRowKey(item);
+    const gen = ++eraseGenRef.current;
+    setEraseKey(key);
+    setEraseReason('user_request');
+    setEraseNotes('');
+    setEraseError(null);
+    setErasePreview(null);
+    try {
+      const res = await adminAPI.eraseHistory({ ...eraseBody(item), reason: 'user_request', dryRun: true });
+      if (eraseGenRef.current !== gen) return;        // admin moved to another row or cancelled
+      setErasePreview({ key, ...res.data });
+    } catch (err) {
+      if (eraseGenRef.current !== gen) return;
+      setEraseError({ key, message: eraseCodeMessage(err.response?.data?.code) });
+    }
+  };
+
+  const handleCancelErase = () => {
+    eraseGenRef.current++;
+    setEraseKey(null);
+    setErasePreview(null);
+    setEraseError(null);
+  };
+
+  const handleConfirmErase = async (item) => {
+    const key = histRowKey(item);
+    setEraseSubmitting(true);
+    setEraseError(null);
+    try {
+      const res = await adminAPI.eraseHistory({ ...eraseBody(item), reason: eraseReason, notes: eraseNotes || null, dryRun: false });
+      eraseGenRef.current++;
+      setEraseKey(null);
+      setErasePreview(null);
+      const n = res.data.eventsChanged;
+      setHistMessage(`Erased the text from ${n} history ${n === 1 ? 'entry' : 'entries'}.`);
+      await runSearch(false);   // refresh without clearing the message (holds even if it fails)
+    } catch (err) {
+      setEraseError({ key, message: eraseCodeMessage(err.response?.data?.code) });
+    } finally {
+      setEraseSubmitting(false);
     }
   };
 
@@ -579,6 +684,159 @@ const AdminLegalRemovalsPanel = () => {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 4: Change History Erasure (Phase 81a) */}
+      <section style={styles.section}>
+        <h3 style={styles.sectionTitle}>Change History Erasure</h3>
+        <div style={styles.instructionBlock}>
+          <p style={styles.instructionText}>
+            Erase the text a user wrote from the change history — a removed answer, or earlier
+            wording — at the user's request or on legal grounds. The event is kept; only the text
+            goes. This cannot be undone. Items under a legal removal cannot be erased.
+          </p>
+        </div>
+
+        <div style={{ ...styles.formRow, marginBottom: '12px' }}>
+          <input
+            type="text"
+            value={histQuery}
+            onChange={(e) => setHistQuery(e.target.value)}
+            placeholder="Text or id (3+ characters)"
+            style={{ ...styles.formInput, width: '240px' }}
+          />
+          <input
+            type="text"
+            value={histUsername}
+            onChange={(e) => setHistUsername(e.target.value)}
+            placeholder="Username"
+            style={{ ...styles.formInput, width: '160px' }}
+          />
+          <button onClick={handleHistorySearch} disabled={histSearching} style={styles.submitButton}>
+            {histSearching ? 'Searching...' : 'Search'}
+          </button>
+        </div>
+        {histError && <p style={styles.formError}>{histError}</p>}
+        {histMessage && <p style={{ ...styles.instructionText, color: '#1a1a1a', fontWeight: 'bold' }}>{histMessage}</p>}
+
+        {histSearched && histResults.length === 0 && !histError && (
+          <p style={styles.emptyText}>No erasable history found.</p>
+        )}
+
+        {histResults.length > 0 && (
+          <div style={styles.tableContainer}>
+            {histResults.map((it) => {
+              const key = histRowKey(it);
+              const statusLabel = {
+                removed: 'Removed answer',
+                under_removed_question: 'Answer under a removed question',
+                earlier_wording: it.targetType === 'answer' ? 'Live answer, earlier wording' : 'Earlier wording',
+              }[it.status] || it.status;
+              const isAnswer = it.targetType === 'answer';
+              // Exactly what would be erased: for an answer, each distinct stored value
+              // by field; for a wording, the wording itself.
+              const eraseRows = isAnswer
+                ? (it.earlierValues || []).map((ev) => ({ label: FIELD_LABELS[ev.field] || ev.field, value: ev.value }))
+                : [{ label: 'Wording', value: it.wordingText || '' }];
+              const expanded = !!histExpanded[key];
+              const p = erasePreview && erasePreview.key === key ? erasePreview : null;
+              const rowErr = eraseError && eraseError.key === key ? eraseError.message : null;
+              const previewText = p
+                ? `This erases the text from ${p.eventsChanged} history ${p.eventsChanged === 1 ? 'entry' : 'entries'}. It cannot be undone.`
+                  + (p.storedAnswerDeleted ? ' It also deletes the answer still stored under a removed question.' : '')
+                  + (p.copiesElsewhere > 0 ? ` ${p.copiesElsewhere} other ${p.copiesElsewhere === 1 ? 'community has' : 'communities have'} a copy of this answer. Those stay.` : '')
+                : (rowErr || 'Checking…');
+              return (
+                <div key={key} style={styles.row}>
+                  <div style={styles.rowHeader}>
+                    <span style={styles.rowId}>{isAnswer ? `Answer #${it.linkId}` : `Question wording · concept #${it.conceptId}`}</span>
+                    <span style={styles.rowMeta}>{statusLabel}</span>
+                    {it.communityName && <span style={styles.rowMeta}>{it.communityName}</span>}
+                  </div>
+                  {it.questionText && (
+                    <div style={styles.detailRow}>
+                      <span style={styles.detailLabel}>Question:</span>
+                      <span style={styles.detailValue}>{it.questionText}</span>
+                    </div>
+                  )}
+                  <div style={styles.detailRow}>
+                    <span style={styles.detailLabel}>To erase:</span>
+                    <span style={styles.detailValue}>
+                      {eraseRows.length === 0 ? (
+                        '—'
+                      ) : (
+                        eraseRows.map((er, i) => (
+                          <div key={i}>
+                            <span style={{ color: '#777' }}>{er.label}: </span>
+                            {expanded ? er.value : truncate(er.value, 160)}
+                          </div>
+                        ))
+                      )}
+                      {eraseRows.some((er) => er.value && er.value.length > 160) && (
+                        <button
+                          style={styles.expandButton}
+                          onClick={() => setHistExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
+                        >
+                          {expanded ? 'Show less' : 'Show all'}
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  <div style={styles.detailRow}>
+                    <span style={styles.detailLabel}>Added / removed by:</span>
+                    <span style={styles.detailValue}>
+                      {(it.addedBy || '[none]')} {it.removedBy ? `/ ${it.removedBy}` : ''}
+                    </span>
+                  </div>
+
+                  <div style={{ marginTop: '8px' }}>
+                    {it.onLegalHold ? (
+                      <span style={styles.rowMeta}>On legal hold</span>
+                    ) : eraseKey === key ? (
+                      <div style={styles.inlineForm}>
+                        <p style={{ ...styles.instructionText, color: '#333' }}>{previewText}</p>
+                        <div style={styles.formRow}>
+                          <label style={styles.formLabel}>Reason:</label>
+                          <label style={{ ...styles.detailValue, marginRight: '12px' }}>
+                            <input type="radio" name={`reason-${key}`} checked={eraseReason === 'user_request'} onChange={() => setEraseReason('user_request')} /> User request
+                          </label>
+                          <label style={styles.detailValue}>
+                            <input type="radio" name={`reason-${key}`} checked={eraseReason === 'legal'} onChange={() => setEraseReason('legal')} /> Legal
+                          </label>
+                        </div>
+                        <div style={styles.formRow}>
+                          <label style={styles.formLabel}>Notes:</label>
+                          <textarea
+                            value={eraseNotes}
+                            onChange={(e) => setEraseNotes(e.target.value)}
+                            placeholder="Do not paste the erased text here"
+                            rows={2}
+                            style={styles.formTextarea}
+                          />
+                        </div>
+                        <div style={styles.formButtons}>
+                          <button
+                            onClick={() => handleConfirmErase(it)}
+                            disabled={eraseSubmitting || !(erasePreview && erasePreview.key === key)}
+                            style={styles.submitButton}
+                          >
+                            {eraseSubmitting ? 'Erasing...' : 'Erase permanently'}
+                          </button>
+                          <button onClick={handleCancelErase} style={styles.cancelButton}>
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button onClick={() => handleStartErase(it)} style={styles.removeButton}>Erase</button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {histMore && <p style={styles.emptyText}>Showing the first 50 results; narrow the search for more.</p>}
           </div>
         )}
       </section>

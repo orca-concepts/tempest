@@ -146,6 +146,7 @@ The history holds copies of text, so a legal removal must reach it:
 - Every future reader must exclude rows where `legal_removal_id IS NOT NULL`.
 
 Known limit, to solve before step 2 makes history public: an answer an owner already removed has no `concept_links` row, so the admin tool cannot target its history.
+Solved in Phase 81 (`PHASE_81_LEGAL_LAUNCH.md`).
 
 ### Privacy
 

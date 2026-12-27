@@ -93,6 +93,8 @@ async function runOnce(now, deps = {}) {
   const baseUrl = (deps.baseUrl || process.env.FRONTEND_BASE_URL || 'http://localhost:5173').replace(/\/+$/, '');
   const perDay = deps.perDay != null ? deps.perDay : parseInt(process.env.UPDATE_EMAILS_PER_DAY || '80', 10);
   const previewDir = deps.previewDir !== undefined ? deps.previewDir : (process.env.UPDATE_EMAIL_PREVIEW_DIR || null);
+  // Phase 81b: the footer postal address (a PO box in production). Injectable for tests.
+  const postalAddress = deps.postalAddress !== undefined ? deps.postalAddress : (process.env.UPDATE_EMAILS_POSTAL_ADDRESS || '');
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const logger = deps.logger || console;
 
@@ -307,6 +309,7 @@ async function runOnce(now, deps = {}) {
           sections, baseUrl,
           stopUrl: `${baseUrl}/email-updates/stop?token=${token}`,
           profileUrl: `${baseUrl}/profile/${entry.userId}`,
+          postalAddress, // Phase 81b
           sizeLimit: deps.sizeLimit, // undefined → the default 85 KB (a demo may lower it)
         });
         const idempotencyKey = `${entry.userId}:${allCovered.join('-')}:${userPeriodTo.toISOString()}`;

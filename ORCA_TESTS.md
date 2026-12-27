@@ -1823,4 +1823,87 @@ the desktop layout), updates on change, and cleans up its listener. Verified by
   `breadcrumbWithBack` flex-basis
 - [ ] `npm run build` passes with zero errors
 
+## Phase 81 — Legal launch (erase from change history, postal address, Terms version)
+
+Scripted coverage lives in `backend/phase81-test.js` (58 checks, all passing), which
+spawns its OWN backend on PORT 5081 (with `ADMIN_USER_ID` set to a throwaway admin it
+creates), drives the real curated endpoints over HTTP to build change history, then
+exercises `GET/POST /api/admin/legal/history(/erase)`; it also spawns two short-lived
+servers to check the start guard and builds update emails directly. It cleans up every
+row and process. Re-run: `node phase81-test.js`. The 78a (57), 78b (47), 79a (42),
+80a (48) and 80b (111) suites still pass; `npm run build` passes. No browser driver is
+available locally, so `AdminLegalRemovalsPanel.jsx` was verified by `npm run build` and
+by exercising the endpoints it calls — not by driving a browser.
+
+### 81a-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly; the second run adds nothing. `\d history_erasures`
+  shows `id` SERIAL PK, `community_id` (FK communities CASCADE), `target_type` VARCHAR(20)
+  CHECK (`answer`/`question_wording`), `link_id`/`concept_id` (no FK), `events_changed`
+  INTEGER NOT NULL, `stored_answer_deleted` BOOLEAN NOT NULL DEFAULT false, `reason`
+  VARCHAR(20) CHECK (`user_request`/`legal`), `notes` TEXT, `erased_by` (FK users SET NULL),
+  `erased_at` TIMESTAMPTZ NOT NULL DEFAULT now(); index `(community_id, erased_at)`
+
+### 81a-2 — Erasing (`utils/changeHistory.js`, inside the admin transaction)
+- [ ] A removed answer (no `concept_links` row): every stored field is nulled in the
+  `answer_added`, `answer_edited` and `answer_removed` events AND inside every
+  `question_restored` `after.answers[]` entry; `before`/`after`/`question_text` searched as
+  text no longer contain the original url, titles or comment. `erased: true` is set on each
+  changed object and replay skips the `erased` key
+- [ ] A live answer on a visible question (earlier wording only): the earlier value is nulled,
+  the current value and the live `concept_links` row stay unchanged
+- [ ] An answer under a SOFT-DELETED question: the `concept_links` row is deleted and a
+  `link_removal_log` row written; restoring the question does not bring the answer back
+- [ ] An answer whose question is not visible because a question ABOVE it is under a legal
+  removal (`concept` or `edge` target): erasing is refused with 409 `legal_hold` (dry run too),
+  the row and its history are untouched, and the answer is visible again once the removal is
+  restored — the whole edge chain (`changeDigest.edgeChainFlags`) is checked, not just the
+  answer's own edge/link/events
+- [ ] An answer whose question is only hidden (not soft-deleted): 409 `hidden_not_removed`,
+  nothing changed
+- [ ] An earlier question wording (`question_text`, `before.text`, `after.text`) is nulled
+  wherever it equals that wording, across every placement of a question in two places; the
+  current name is kept
+- [ ] After each case, replaying the community's events reproduces the current visible state
+- [ ] A dry run reports `{ eventsChanged, storedAnswerDeleted, copiesElsewhere }` and changes
+  nothing (rolled back; no `history_erasures` row); `copiesElsewhere` counts distinct OTHER
+  communities (two copies in one community count as 1)
+- [ ] Refusals: a covering event or any chain edge/concept under a legal removal → 409
+  `legal_hold`; a hidden-not-removed question → 409 `hidden_not_removed`; nothing left to erase
+  → 409 `nothing_to_erase`; the current name → 409 `current_wording`; an unknown target → 404
+  `not_found`
+- [ ] A real erase writes a `history_erasures` row that stores no erased text (and nothing is
+  logged to the server), and calls `changeDigest._clearCache()`
+
+### 81a-3 — Endpoints (`routes/adminLegal.js`, admin only)
+- [ ] `POST /api/admin/legal/history/search` (body `{ q, username }`, not a GET, so the search
+  text never lands in an access log): no token → 401, non-admin → 403, neither field (or a
+  2-char `q` alone) → 400; the old `GET /api/admin/legal/history` is gone (404).
+  `POST /api/admin/legal/history/erase`: no token → 401, non-admin → 403, bad
+  `targetType`/`reason`/missing `wording` → 400
+- [ ] Search by text (literal, so `%` and `_` match as written, earlier wording and
+  `question_restored` payloads included), by a whole-number link id, and by username (the
+  person who added or removed, from the batch user or the live `added_by`); a deleted user's
+  item shows a null name; an item's `earlierValues` lists every distinct stored value that
+  would be erased (both earlier values after two edits, not the current one); at most 50 items,
+  `more` when there are more
+
+### 81a-4 — Readers of erased text
+- [ ] `changeDigest.replay` treats null text as null; the weekly digest's `reworded` entries
+  carry the current name, and `CommunityChanges.jsx` and `updateEmail.js` (HTML and plain text)
+  show "earlier wording removed" when `from`/`to` is null — never the literal "null" — and link
+  the current name when `to` is null
+
+### 81b — Postal address in update emails
+- [ ] `buildUpdateEmail` shows the postal address in the HTML and the plain text when it is
+  passed (and trims it); shows no address line when it is empty. `updateSender` passes
+  `UPDATE_EMAILS_POSTAL_ADDRESS`
+- [ ] With `UPDATE_EMAILS_ENABLED=true` and no postal address and no `UPDATE_EMAIL_PREVIEW_DIR`,
+  `server.js` does NOT start the sender and logs that the address is missing; the rest of the
+  server starts. Preview mode (a preview dir set) still starts without a postal address.
+  `.env.example` documents `UPDATE_EMAILS_POSTAL_ADDRESS`
+
+### 81c — Terms version
+- [ ] `CURRENT_TOS_VERSION` is `'2.0'` in `backend/src/config/constants.js` and
+  `frontend/src/config/constants.js`
+
 **END OF TESTING CHECKLIST**

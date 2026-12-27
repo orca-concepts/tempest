@@ -93,6 +93,14 @@ export const conceptsAPI = {
   getConceptCommunity: (id) =>
     api.get(`/concepts/${id}/community`),
 
+  // Where an old /concept/:id?path= link should actually open now (the path may
+  // no longer exist after a move/import). Returns { path, status }. `path` is the
+  // link's root-to-parent ids (array or comma string); omitted for a root link.
+  getConceptPlacement: (id, path) =>
+    api.get(`/concepts/${id}/placement`, {
+      params: path && path.length ? { path: Array.isArray(path) ? path.join(',') : path } : {},
+    }),
+
   // Phase 71: cross-community exact-name bridges for a concept
   getConceptBridges: (id) =>
     api.get(`/concepts/${id}/bridges`),

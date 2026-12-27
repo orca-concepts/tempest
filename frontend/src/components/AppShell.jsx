@@ -383,6 +383,11 @@ const AppShell = () => {
   // not include `communities`, so the closure's copy can be stale).
   const communitiesRef = useRef(communities);
   useEffect(() => { communitiesRef.current = communities; }, [communities]);
+  // The /concept/:id deep-link branch now awaits a placement lookup before opening
+  // a tab. Guard against the effect re-entering for the same URL mid-wait and
+  // opening two tabs for one link; cleared once the lookup resolves (and the URL
+  // has been replaced with '/').
+  const conceptDeepLinkInFlightRef = useRef(null);
 
   // Load all tabs + groups on mount (skip for guests)
   useEffect(() => {
@@ -425,14 +430,35 @@ const AppShell = () => {
       const conceptId = parseInt(conceptMatch[1]);
       const params = new URLSearchParams(location.search);
       const pathStr = params.get('path');
-      const path = pathStr ? pathStr.split(',').map(Number).filter(Boolean) : [];
-      // Phase 72e-1 fix 2: adopt the target concept's community (from the resolved
-      // tab) so the header/sidebar match the deep-linked question even when it
-      // lives in a different community than the stored one.
-      handleOpenConceptTab(conceptId, path).then((tab) => {
+      const linkPath = pathStr ? pathStr.split(',').map(Number).filter(Boolean) : [];
+      // Guard: don't start a second lookup for the same link while the first is in
+      // flight (the URL is still /concept/:id until the lookup resolves below).
+      const flightKey = location.pathname + location.search;
+      if (conceptDeepLinkInFlightRef.current === flightKey) return;
+      conceptDeepLinkInFlightRef.current = flightKey;
+      // Placement fix (Dec 2026): the link's path may no longer exist (an import or
+      // Edit-mode move changed it). Ask the server where this question actually
+      // sits now and open THAT path, so an old link still shows the answers and
+      // sub-questions. On any failure, fall back to the link's own path, exactly as
+      // before. Phase 72e-1 fix 2: the resolved tab also decides the active
+      // community (possibly cross-community).
+      //
+      // navigate('/') MUST run BEFORE handleOpenConceptTab, not after. For a
+      // logged-in user with no existing tab, handleOpenConceptTab awaits
+      // refreshSidebarItems after activating the new tab; that lets the "Seed
+      // initial history entry" effect write ?gtab=<id> into the URL. If navigate
+      // ran afterwards it would wipe that ?gtab, and a reload would reopen the first
+      // tab instead of this question. Clearing /concept/:id up front also matches
+      // the pre-placement-fix order.
+      const open = async (openPath) => {
+        navigate('/', { replace: true });
+        const tab = await handleOpenConceptTab(conceptId, openPath);
         if (tab && tab.community_id != null) setActiveCommunityId(tab.community_id);
-      });
-      navigate('/', { replace: true });
+      };
+      conceptsAPI.getConceptPlacement(conceptId, pathStr || undefined)
+        .then(({ data }) => open(Array.isArray(data?.path) ? data.path.map(Number) : linkPath))
+        .catch(() => open(linkPath))
+        .finally(() => { conceptDeepLinkInFlightRef.current = null; });
       return;
     }
 

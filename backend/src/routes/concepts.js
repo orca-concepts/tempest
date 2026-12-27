@@ -17,6 +17,9 @@ router.get('/attributes', optionalAuth, conceptsController.getAttributes);
 router.get('/search', optionalAuth, searchLimiter, conceptsController.searchConcepts);
 router.get('/names/batch', optionalAuth, conceptsController.getConceptNames);
 router.get('/:id/community', optionalAuth, conceptsController.getConceptCommunity);
+// Placement lookup for /concept/:id?path= links (read-only). Registered before
+// `/:id` so the literal `/placement` suffix isn't captured by the id param.
+router.get('/:id/placement', optionalAuth, conceptsController.getConceptPlacement);
 router.get('/:id/parents', optionalAuth, conceptsController.getConceptParents);
 router.get('/:id/votesets', optionalAuth, conceptsController.getVoteSets);
 router.get('/:id/subtree', optionalAuth, subtreeLimiter, conceptsController.getSubtree);

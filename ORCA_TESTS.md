@@ -1060,6 +1060,45 @@ in-browser click-through (step 3) is unverified here.
   breadcrumb opens that community's root, and each middle breadcrumb link works
 - [ ] `/link/:id` as a guest likewise selects the link's community
 
+#### A2 — Old `/concept/:id?path=` links resolve after a move/import (placement lookup)
+Scripted API coverage lives in `backend/placement-test.js` (38 checks, all passing),
+which spawns its own backend on PORT 5097 and the shared dev database (it builds
+throwaway users/communities/graphs, drives the real move-into-sibling,
+group-under-new-parent and community import endpoints, then cleans up every row).
+Re-run: `node placement-test.js` (it starts and stops its own server; 5097 must be
+free). Endpoint timing on the largest local community (3,014 concepts, depth 5): ~4.6 ms.
+- [ ] `GET /api/concepts/:id/placement?path=<ids>` (optionalAuth), registered after
+  `/:id/community` and before the `/:id` catch-all, returns `{ path, status }` where
+  `path` is an edge's `graph_path` (root-to-parent, never the question's own id)
+- [ ] An unmoved question returns `exact` with the same path — a root question (empty
+  path) and one three levels deep
+- [ ] After a real `move-into-sibling`, the old path returns `moved` with the new path,
+  and that path gives the question's answers and sub-questions (the old path's
+  `currentEdgeId` is null — the bug the lookup repairs)
+- [ ] Moving a goal **above** the question (not the question): the question's old link
+  still resolves (`moved`)
+- [ ] A root question grouped under a new parent (`group-under-new-parent`): its old
+  link, which has no path, resolves (`moved`)
+- [ ] A question moved by a re-import (`POST /communities/:id/import`): its old link resolves
+- [ ] Open community, a question under several visible placements: an exact path stays
+  `exact`; a wrong path picks the placement sharing the most ids; ties fall to the same
+  direct parent, then the lowest edge id
+- [ ] A soft-deleted question returns `removed` (at its exact path and after a goal above
+  it was moved), and the returned path gives `currentEdgeDeleted: true`; deleted at one
+  placement but visible at another returns `moved`
+- [ ] A placement beneath a hidden ancestor is not chosen as `moved`
+- [ ] A legally removed question returns 404; a placement under legal hold is never returned
+- [ ] An unknown id and a non-numeric id return 404; junk in `path` (letters, negatives,
+  200 entries) does not 500
+- [ ] A guest and a logged-in user get the same answer
+- [ ] In the `AppShell` `/concept/:id` deep-link branch, the placement is fetched first
+  and `handleOpenConceptTab` is called with the returned path (the old path never reaches
+  it when the server gives a better one); on any failure it falls back to the link's own
+  path; a re-entrancy guard keeps one link from opening two tabs during the wait
+- [ ] Browser (logged in), opening a `/concept/<id>?path=` link with no tab already open
+  for that question: a reload shows the same question (the branch runs `navigate('/')`
+  before `handleOpenConceptTab`, so the seed-history `?gtab=` survives)
+
 ### B — Share on a question page copies the question's link
 - [ ] `CommunityHeaderControls` Share copies `${origin}/concept/<id>?path=<root-to-parent ids>`
   when given a question context (`shareConceptId` set), omitting `?path` when the path

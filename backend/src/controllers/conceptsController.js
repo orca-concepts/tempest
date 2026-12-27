@@ -479,6 +479,157 @@ const conceptsController = {
     }
   },
 
+  // Resolve where a question link should actually open. A link is
+  // /concept/<id>?path=<root-to-parent ids>; if the question or a goal above it
+  // was later moved (an import or Edit-mode restructure), that exact path no
+  // longer has an edge and getConceptWithChildren returns the question with no
+  // answers and no sub-questions. This read-only lookup finds the question's own
+  // edges, checks the paths above them, and returns the best path to open plus a
+  // status. It does NOT walk the whole community tree (search does); it uses a
+  // fixed number of queries because it runs on every link open. `path` has the
+  // same meaning as in the link (root-to-parent ids, not the question itself;
+  // empty/absent for a root). Response { path, status } where `path` is an edge's
+  // graph_path (root-to-parent, never with the question's own id appended).
+  getConceptPlacement: async (req, res) => {
+    const { id } = req.params;
+    const conceptId = Number(id);
+    // 404 for a non-positive-integer id, matching getConceptWithChildren's refusal
+    // to serve a question that cannot exist.
+    if (!Number.isInteger(conceptId) || conceptId <= 0) {
+      return res.status(404).json({ error: 'Concept not found' });
+    }
+
+    try {
+      const conceptResult = await pool.query('SELECT 1 FROM concepts WHERE id = $1', [conceptId]);
+      if (conceptResult.rows.length === 0) {
+        return res.status(404).json({ error: 'Concept not found' });
+      }
+      // A legally-removed question is not placeable; 404 exactly as
+      // getConceptWithChildren does (so the link leaks nothing).
+      if (await isConceptLegallySuppressed(conceptId)) {
+        return res.status(404).json({ error: 'Concept not found' });
+      }
+
+      // Requested path: ignore entries that are not positive integers, and use at
+      // most the first 50 (bounds junk like a 200-entry path).
+      const { path } = req.query;
+      const requested = (typeof path === 'string' && path.length > 0 ? path.split(',') : [])
+        .slice(0, 50)
+        .map((s) => parseInt(s, 10))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      const toText = (arr) => '{' + arr.join(',') + '}';
+      const requestedText = toText(requested);
+
+      // 1. The question's own edges (every placement, including hidden/soft-deleted
+      //    /legal-held ones — we classify them below). One query.
+      const ownEdges = (await pool.query(
+        `SELECT id, graph_path, is_hidden, deleted_at, legal_hold
+         FROM edges WHERE child_id = $1`,
+        [conceptId]
+      )).rows;
+
+      // 2. The ancestor edges on the path above each own edge. An own edge with
+      //    graph_path [p1..pk] sits under the edges (child = p_i, graph_path =
+      //    [p1..p(i-1)]) for i = 1..k. Collect the distinct (child_id, path) pairs
+      //    and fetch them by FULL path (never by concept id alone) in one query.
+      const wantChild = [];
+      const wantPath = [];
+      const seen = new Set();
+      for (const e of ownEdges) {
+        const gp = (e.graph_path || []).map(Number);
+        for (let i = 0; i < gp.length; i++) {
+          const ancText = toText(gp.slice(0, i));
+          const key = gp[i] + ':' + ancText;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          wantChild.push(gp[i]);
+          wantPath.push(ancText);
+        }
+      }
+      const ancVisible = new Map(); // "childId:{path}" -> true when that ancestor edge is visible
+      if (wantChild.length > 0) {
+        const ancRows = (await pool.query(
+          `SELECT e.child_id, e.graph_path, e.is_hidden, e.deleted_at, e.legal_hold
+           FROM edges e
+           JOIN unnest($1::int[], $2::text[]) AS w(child_id, gp)
+             ON e.child_id = w.child_id AND e.graph_path::text = w.gp`,
+          [wantChild, wantPath]
+        )).rows;
+        for (const row of ancRows) {
+          const key = row.child_id + ':' + toText((row.graph_path || []).map(Number));
+          const visible = row.is_hidden === false && row.deleted_at === null && row.legal_hold === false;
+          ancVisible.set(key, (ancVisible.get(key) !== false) && visible);
+        }
+      }
+      // "Visible" (same rule as search placements): the edge AND every edge on the
+      // path above it are is_hidden = false, deleted_at IS NULL, legal_hold = false.
+      // A missing ancestor edge (broken path) counts as not visible.
+      const ancestorsAllVisible = (gp) => {
+        for (let i = 0; i < gp.length; i++) {
+          if (ancVisible.get(gp[i] + ':' + toText(gp.slice(0, i))) !== true) return false;
+        }
+        return true;
+      };
+
+      // Classify the own edges.
+      const sharedIds = (gp) => {
+        const reqSet = new Set(requested);
+        let n = 0;
+        for (const x of new Set(gp)) if (reqSet.has(x)) n++;
+        return n;
+      };
+      const sameParent = (gp) => (gp.length ? gp[gp.length - 1] : null) === (requested.length ? requested[requested.length - 1] : null);
+
+      let exactEdge = null;
+      const visible = [];
+      const removed = [];
+      for (const e of ownEdges) {
+        const gp = (e.graph_path || []).map(Number);
+        const isDeleted = e.deleted_at !== null;
+        const isHeld = e.legal_hold === true;
+        const isHidden = e.is_hidden === true;
+        const cand = { edgeId: e.id, graphPath: gp };
+        // Step 1: exact requested path, neither soft-deleted nor legal-held
+        // (keeps today's behavior for every link that still works). is_hidden is
+        // not checked here, matching getConceptWithChildren.
+        if (toText(gp) === requestedText && !isDeleted && !isHeld) exactEdge = gp;
+        if (!isHidden && !isDeleted && !isHeld && ancestorsAllVisible(gp)) visible.push(cand);
+        if (isDeleted && !isHeld) removed.push(cand);
+      }
+
+      if (exactEdge !== null) {
+        return res.json({ path: exactEdge, status: 'exact' });
+      }
+      // Tie-break: most ids shared with the requested path, then same direct
+      // parent, then the lowest edge id.
+      const byBest = (a, b) => {
+        const sa = sharedIds(a.graphPath), sb = sharedIds(b.graphPath);
+        if (sa !== sb) return sb - sa;
+        const pa = sameParent(a.graphPath) ? 0 : 1, pb = sameParent(b.graphPath) ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        return a.edgeId - b.edgeId;
+      };
+      if (visible.length > 0) {
+        return res.json({ path: visible.slice().sort(byBest)[0].graphPath, status: 'moved' });
+      }
+      if (removed.length > 0) {
+        // Prefer a soft-deleted edge at exactly the requested path, then the same
+        // tie-break as above.
+        const best = removed.slice().sort((a, b) => {
+          const ea = toText(a.graphPath) === requestedText ? 0 : 1;
+          const eb = toText(b.graphPath) === requestedText ? 0 : 1;
+          if (ea !== eb) return ea - eb;
+          return byBest(a, b);
+        })[0];
+        return res.json({ path: best.graphPath, status: 'removed' });
+      }
+      return res.json({ path: requested, status: 'none' });
+    } catch (error) {
+      console.error('Error resolving concept placement:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
   // Get a concept by ID with its children in a specific context
   getConceptWithChildren: async (req, res) => {
     const { id } = req.params;

@@ -450,14 +450,36 @@ const AppShell = () => {
       // ran afterwards it would wipe that ?gtab, and a reload would reopen the first
       // tab instead of this question. Clearing /concept/:id up front also matches
       // the pre-placement-fix order.
+      // Phase 80c: a deep link to a question that no longer exists must not leave a
+      // blank page with no tab selected. Fall back to a working tab (the first open
+      // one, or Root), restore the stored community, and show a notice — the same kind
+      // of toast an unknown /c/:slug shows. Works for guests too.
+      const fallBack = (message) => {
+        applyStoredCommunity(communitiesRef.current);
+        const tabs = graphTabsRef.current || [];
+        if (tabs.length > 0) {
+          setActiveTab({ type: 'graph', id: tabs[0].id });
+          if (tabs[0].community_id != null) setActiveCommunityId(tabs[0].community_id);
+        } else {
+          createDefaultGraphTab();
+        }
+        setUnavailableLinkToast(message);
+        navigate('/', { replace: true });
+      };
       const open = async (openPath) => {
         navigate('/', { replace: true });
         const tab = await handleOpenConceptTab(conceptId, openPath);
-        if (tab && tab.community_id != null) setActiveCommunityId(tab.community_id);
+        if (!tab) { fallBack('This question could not be opened.'); return; }
+        if (tab.community_id != null) setActiveCommunityId(tab.community_id);
       };
       conceptsAPI.getConceptPlacement(conceptId, pathStr || undefined)
         .then(({ data }) => open(Array.isArray(data?.path) ? data.path.map(Number) : linkPath))
-        .catch(() => open(linkPath))
+        .catch((err) => {
+          // 404 → the question is gone (unknown or legally removed). Any other error is
+          // a transient placement failure, so still try the link's own path.
+          if (err.response && err.response.status === 404) fallBack('This question no longer exists.');
+          else open(linkPath);
+        })
         .finally(() => { conceptDeepLinkInFlightRef.current = null; });
       return;
     }
@@ -495,6 +517,18 @@ const AppShell = () => {
     const linkMatch = location.pathname.match(/^\/link\/(\d+)$/);
     if (linkMatch) {
       const linkId = parseInt(linkMatch[1], 10);
+      const linkFallBack = (message) => {
+        applyStoredCommunity(communitiesRef.current);
+        const tabs = graphTabsRef.current || [];
+        if (tabs.length > 0) {
+          setActiveTab({ type: 'graph', id: tabs[0].id });
+          if (tabs[0].community_id != null) setActiveCommunityId(tabs[0].community_id);
+        } else {
+          createDefaultGraphTab();
+        }
+        setUnavailableLinkToast(message);
+        navigate('/', { replace: true });
+      };
       votesAPI.getWebLinkLocation(linkId)
         .then(async ({ data }) => {
           setPendingScrollLinkId(linkId);
@@ -510,13 +544,15 @@ const AppShell = () => {
           const tab = await handleOpenConceptTab(Number(data.conceptId), (data.parentPath || []).map(Number));
           // Phase 72e-1 fix 2: adopt the link's community so a /link to a curated
           // question doesn't get reconciled back to the stored community.
-          if (tab && tab.community_id != null) setActiveCommunityId(tab.community_id);
+          if (!tab) { linkFallBack('This question could not be opened.'); return; }
+          if (tab.community_id != null) setActiveCommunityId(tab.community_id);
           navigate('/', { replace: true });
         })
-        .catch(() => {
-          applyStoredCommunity(communitiesRef.current);
-          setUnavailableLinkToast(true);
-          navigate('/', { replace: true });
+        .catch((err) => {
+          // Phase 80c: a /link to a question that no longer exists keeps a working page
+          // and shows a notice, like the /concept branch above.
+          if (err && err.response && err.response.status === 404) linkFallBack('This question no longer exists.');
+          else linkFallBack('This question could not be opened.');
         });
       return;
     }
@@ -1905,9 +1941,10 @@ const AppShell = () => {
         </>
       )}
 
-      {/* Phase 65a: Unavailable link toast */}
+      {/* Phase 65a: Unavailable link toast. Phase 80c: a string sets a specific message
+          (e.g. "This question no longer exists."); `true` keeps the generic wording. */}
       {unavailableLinkToast && (
-        <div style={styles.unavailableLinkToast}>That link is no longer available.</div>
+        <div style={styles.unavailableLinkToast}>{typeof unavailableLinkToast === 'string' ? unavailableLinkToast : 'That link is no longer available.'}</div>
       )}
 
       {/* Phase 30g: Info pages replace normal layout */}
@@ -2209,6 +2246,7 @@ const AppShell = () => {
                         inboxRefreshKey={inboxRefreshKey}
                         pendingFeedback={isActive ? pendingFeedback : null}
                         onPendingFeedbackConsumed={() => setPendingFeedback(null)}
+                        onCloseTab={() => handleCloseGraphTab(tab.id)}
                       />
                     )}
                   </div>

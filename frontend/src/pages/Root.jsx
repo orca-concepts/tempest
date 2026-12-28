@@ -484,13 +484,9 @@ const Root = ({
             link to the weekly "What changed" page. Hidden when there are no changes. */}
         {communityName && communityMode === 'curated' && lastChangedAt && (
           <div style={styles.lastUpdated}>
+            {/* Phase 80c: the "What changed" link moved to a header button
+                (CommunityHeaderControls); only the date remains here. */}
             Last updated {fmtCopiedDate(lastChangedAt)}
-            {communitySlug && (
-              <>
-                {' · '}
-                <a href={`/c/${communitySlug}/changes`} style={styles.lastUpdatedLink}>What changed</a>
-              </>
-            )}
           </div>
         )}
         {/* Phase 75c: attribution for a copied community, under the title row. The

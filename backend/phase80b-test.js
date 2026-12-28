@@ -473,19 +473,18 @@ async function startServer() {
     // ════════════════════════════════════════════════════════════════════════
     {
       const nasty = 'Attack <script>alert(1)</script> "quoted" & ampersand\nwith a line break';
+      // Phase 80c: escaping is exercised through the highlight list (topChanges), which
+      // the new email renders — question text, finding and the paper title/links.
       const digest = {
-        counts: { papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 1, newAnsweredQuestions: 1, newOpenQuestions: 0, newAnswersOnExisting: 0 },
+        counts: { papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 1, newAnsweredQuestions: 1, newOpenQuestions: 0, newAnswersOnExisting: 1 },
         highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 },
-        groups: [{
-          key: 'root', goalEdgeId: null, goalConceptId: null, goalText: null, goalPath: [], parentGoalText: null, itemCount: 1,
-          items: [{
-            edgeId: 1, conceptId: 1, path: [], livePath: [1], questionText: nasty, isOpen: false, newPaperOnExisting: false,
-            answers: [
-              { linkId: 1, comment: nasty, title: 'Evil link', url: 'javascript:alert(1)', publisher: 'X & Y', publishedOn: '2024-01-01', dispute: false },
-              { linkId: 2, comment: 'ok', title: 'Good paper', url: 'https://example.com/p?a=1&b=2', publisher: 'arXiv', publishedOn: '2024-02-02', dispute: false },
-            ],
-          }],
-        }],
+        topChanges: [
+          { type: 'added', label: 'New question', conceptId: 1, path: [], edgeId: 1, text: nasty, finding: nasty, paper: { title: 'Evil link', url: 'javascript:alert(1)', publisher: 'X & Y', publishedOn: '2024-01-01' }, anchor: 'q' },
+          { type: 'added', label: 'New answer', conceptId: 2, path: [], edgeId: 2, text: 'An ordinary question', finding: 'ok', paper: { title: 'Good paper', url: 'https://example.com/p?a=1&b=2', publisher: 'arXiv', publishedOn: '2024-02-02' }, anchor: 'q' },
+        ],
+        topChangesAreAll: true,
+        totals: { firstAnswers: 0, disagreements: 0, moved: 0, reworded: 0, removed: 0, broughtBack: 0 },
+        groups: [],
         edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 },
         sinceRemoved: 0,
       };
@@ -500,26 +499,18 @@ async function startServer() {
       check('13 an https URL IS a link', em.html.includes('href="https://example.com/p?a=1&amp;b=2"'));
       check('13 subject has line breaks removed', !/[\n\r]/.test(em.subject));
 
-      // Size: a digest far too long stays under 85 KB and reports the right remainder.
-      const bigGroups = [];
-      let totalItems = 0;
-      const longComment = 'x'.repeat(400);
-      for (let g = 0; g < 400; g++) {
-        const items = [];
-        for (let i = 0; i < 3; i++) {
-          items.push({ edgeId: g * 10 + i, conceptId: g * 10 + i, path: [1], livePath: [1, g * 10 + i], questionText: `Question ${g}-${i} ` + 'y'.repeat(120), isOpen: false, newPaperOnExisting: false, answers: [{ linkId: g * 10 + i, comment: longComment, title: `Paper ${g}-${i}`, url: `https://example.com/${g}/${i}`, publisher: 'arXiv', publishedOn: '2024-01-01', dispute: false }] });
-          totalItems++;
-        }
-        bigGroups.push({ key: `g${g}`, goalEdgeId: g + 100000, goalConceptId: g + 100000, goalText: `Goal ${g}`, goalPath: [1], parentGoalText: null, itemCount: 3, items });
-      }
-      const bigDigest = { counts: { papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: totalItems, newAnsweredQuestions: totalItems, newOpenQuestions: 0, newAnswersOnExisting: 0 }, highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 }, groups: bigGroups, edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 }, sinceRemoved: 0 };
+      // Size (Phase 80c): one section's full form is capped at 8 highlights + a few
+      // count lines, so even huge totals and long text stay well under 85 KB. (The
+      // many-section size discipline is tested in 19b and 22.)
+      const longFinding = 'x'.repeat(400);
+      const bigTop = [];
+      for (let i = 0; i < 8; i++) bigTop.push({ type: 'added', label: 'New question', conceptId: i + 1, path: [1], edgeId: i + 1, text: `Question ${i} ` + 'y'.repeat(120), finding: longFinding, paper: { title: `Paper ${i} ` + 'z'.repeat(80), url: `https://example.com/${i}`, publisher: 'arXiv', publishedOn: '2024-01-01' }, anchor: 'q' });
+      const bigDigest = { counts: { papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 1200, newAnsweredQuestions: 1200, newOpenQuestions: 0, newAnswersOnExisting: 0 }, highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 }, topChanges: bigTop, topChangesAreAll: false, totals: { firstAnswers: 0, disagreements: 0, moved: 900, reworded: 40, removed: 12, broughtBack: 3 }, groups: [], edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 }, sinceRemoved: 0 };
       const bigEm = updateEmail.buildUpdateEmail({ sections: [{ kind: 'community', title: 'Big', slug: 'big', communityId: 1, frequency: 'weekly', periodFrom: new Date(Date.UTC(2026, 11, 14)), periodTo: new Date(Date.UTC(2026, 11, 21)), changesWeekMonday: '2026-12-14', digest: bigDigest }], baseUrl: 'http://test.local', stopUrl: 'http://test.local/email-updates/stop?token=t', profileUrl: 'http://test.local/profile/1' });
       const bytes = Buffer.byteLength(bigEm.html, 'utf8');
-      check('13 an over-long digest stays under 85 KB', bytes <= 85 * 1024, `${bytes} bytes`);
-      const shownItems = (bigEm.html.match(/border-left:2px solid #e3e1dc/g) || []).length;
-      const m = bigEm.html.match(/(\d+) more changes under (\d+) goals?\./);
-      check('13 it shows "N more changes under M goals"', !!m, bigEm.html.slice(-300));
-      check('13 the remaining count is exactly total minus shown', m && parseInt(m[1], 10) === totalItems - shownItems, m ? `N=${m[1]} total=${totalItems} shown=${shownItems}` : 'no match');
+      check('13 a section with large totals and 8 highlights stays under 85 KB', bytes <= 85 * 1024, `${bytes} bytes`);
+      check('13 it shows at most 8 highlights (one email, cap 8)', (bigEm.html.match(/New question/g) || []).length <= 9, `count`);
+      check('13 the counts show the big totals with icons', bigEm.html.includes('900') && bigEm.html.includes('questions moved'), 'totals missing');
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -566,21 +557,9 @@ async function startServer() {
       check('14 POST /stop a second time still 200 (removed 0)', r.status === 200 && body.removed === 0, JSON.stringify(body));
     }
 
-    // ════════════════════════════════════════════════════════════════════════
-    // 15) countsSentence matches the Phase 79 spec examples.
-    // ════════════════════════════════════════════════════════════════════════
-    {
-      const cs = updateEmail.countsSentence;
-      check('15 counts: 8 papers (6 recent, 2 older) + 28 questions',
-        cs({ papers: { recent: 6, older: 2, undated: 0, total: 8 }, newQuestions: 28, newAnswersOnExisting: 0 }) === '8 papers added (6 recent, 2 older), bringing 28 new questions.',
-        cs({ papers: { recent: 6, older: 2, undated: 0, total: 8 }, newQuestions: 28, newAnswersOnExisting: 0 }));
-      check('15 counts: no new papers, N new questions',
-        cs({ papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 5, newAnswersOnExisting: 0 }) === 'No new papers, 5 new questions.',
-        cs({ papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 5, newAnswersOnExisting: 0 }));
-      check('15 counts: one kind of paper',
-        cs({ papers: { recent: 2, older: 0, undated: 0, total: 2 }, newQuestions: 0, newAnswersOnExisting: 0 }) === '2 recent papers added.',
-        cs({ papers: { recent: 2, older: 0, undated: 0, total: 2 }, newQuestions: 0, newAnswersOnExisting: 0 }));
-    }
+    // 15) (removed in Phase 80c) The counts sentence was replaced by icon count lines;
+    //     updateEmail.countsSentence no longer exists. The counts wording is now covered
+    //     by phase80c-test.js (singulars, zeros, "from N papers").
 
     // ════════════════════════════════════════════════════════════════════════
     // 16) Non-scoped digest is UNCHANGED (equal to a scopeEdgeId:null call) — the
@@ -606,9 +585,10 @@ async function startServer() {
       const dig = {
         counts: { papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 1, newAnsweredQuestions: 1, newOpenQuestions: 0, newAnswersOnExisting: 0 },
         highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 },
-        groups: [{ key: 'root', goalEdgeId: null, goalConceptId: null, goalText: null, goalPath: [], parentGoalText: null, itemCount: 1,
-          items: [{ edgeId: 1, conceptId: 1, path: [], livePath: [1], questionText: dollars, isOpen: false, newPaperOnExisting: false,
-            answers: [{ linkId: 1, comment: dollars, title: dollars, url: 'https://example.com/x', publisher: 'arXiv', publishedOn: '2024-01-01', dispute: false }] }] }],
+        topChanges: [{ type: 'added', label: 'New question', conceptId: 1, path: [], edgeId: 1, text: dollars, finding: dollars, paper: { title: dollars, url: 'https://example.com/x', publisher: 'arXiv', publishedOn: '2024-01-01' }, anchor: 'q' }],
+        topChangesAreAll: true,
+        totals: { firstAnswers: 0, disagreements: 0, moved: 0, reworded: 0, removed: 0, broughtBack: 0 },
+        groups: [],
         edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 },
         sinceRemoved: 0,
       };
@@ -690,8 +670,8 @@ async function startServer() {
       const movedDigest = { counts: emptyCounts, highlights: emptyHi, groups: [], edits: { moved, reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 }, sinceRemoved: 0 };
       const emMoved = updateEmail.buildUpdateEmail({ sections: [sect(movedDigest)], baseUrl: 'http://test.local', stopUrl: 'http://test.local/s?token=t', profileUrl: 'http://test.local/profile/1' });
       check('19a 600 moved questions: HTML under 85 KB', Buffer.byteLength(emMoved.html, 'utf8') <= 85 * 1024, `${Buffer.byteLength(emMoved.html, 'utf8')}`);
-      const mm = emMoved.html.match(/and (\d+) more moved questions/);
-      check('19a edits capped at 10 with the exact remainder (590)', !!mm && parseInt(mm[1], 10) === 590, mm ? mm[1] : 'no match');
+      // Phase 80c: the 600 moves are summarised in one counts line (no per-move list).
+      check('19a the counts line shows "600 questions moved"', emMoved.html.includes('600') && /questions moved/.test(emMoved.html), 'counts line missing');
 
       // (b) 50 followed questions with changes. The first carries a long list of new
       //     questions (its "All changes" truncates with an exact count); the rest carry
@@ -713,10 +693,8 @@ async function startServer() {
       const emMany = updateEmail.buildUpdateEmail({ sections: manySections, baseUrl: 'http://test.local', stopUrl: 'http://test.local/s?token=t', profileUrl: 'http://test.local/profile/1' });
       const manyBytes = Buffer.byteLength(emMany.html, 'utf8');
       check('19b 50 sections: HTML under 85 KB', manyBytes <= 85 * 1024, `${manyBytes}`);
-      const shown = (emMany.html.match(/border-left:2px solid #e3e1dc/g) || []).length;
-      const moreMatches = [...emMany.html.matchAll(/(\d+) more changes under (\d+) goals?\./g)];
-      check('19b exactly one all-changes block is truncated', moreMatches.length === 1, `${moreMatches.length}`);
-      check('19b its remaining count equals total minus the shown items', moreMatches.length === 1 && parseInt(moreMatches[0][1], 10) === ITEMS_PER - shown, moreMatches.length ? `N=${moreMatches[0][1]} shown=${shown}` : 'no match');
+      // Phase 80c: no "All changes" block any more; the many-section size discipline is
+      // panels shown in full/minimal plus the "and N more followed questions" tail.
       const panels = (emMany.html.match(/border-radius:4px;padding:24px 20px 28px/g) || []).length;
       const tail = emMany.html.match(/and (\d+) more followed questions?/);
       check('19b all 50 sections appear (panels + any tail count sum to 50)', panels + (tail ? parseInt(tail[1], 10) : 0) === 50, `panels=${panels} tail=${tail ? tail[1] : 0}`);
@@ -764,16 +742,27 @@ async function startServer() {
     {
       const digestWithHi = {
         counts: { papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 1, newAnsweredQuestions: 1, newOpenQuestions: 0, newAnswersOnExisting: 0 },
-        highlights: { mostNewWork: [{ edgeId: 5, conceptId: 7, path: [1], text: 'Goal A', count: 3 }], mostNewWorkMore: 0, disputes: [{ edgeId: 9, conceptId: 9, path: [1], questionText: 'Q disp' }], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 },
+        highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 },
+        topChanges: [
+          { type: 'moved', label: '3 questions moved here', conceptId: 7, path: [1], edgeId: 5, text: 'Goal A', finding: null, paper: null, anchor: 'goal' },
+          { type: 'disagrees', label: 'Disagrees with earlier work', conceptId: 9, path: [1], edgeId: 9, text: 'Q disp', finding: null, paper: null, anchor: 'q' },
+        ],
+        topChangesAreAll: false,
+        totals: { firstAnswers: 0, disagreements: 1, moved: 3, reworded: 0, removed: 0, broughtBack: 0 },
         groups: [], edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 }, sinceRemoved: 0,
       };
       const base = { kind: 'community', title: 'Span', slug: 'span', communityId: 1, frequency: 'weekly', changesWeekMonday: '2026-12-14', digest: digestWithHi };
       const emSpan = updateEmail.buildUpdateEmail({ sections: [{ ...base, periodFrom: new Date(Date.UTC(2026, 10, 30)), periodTo: new Date(Date.UTC(2026, 11, 21)), spansWeeks: true }], baseUrl: 'http://test.local', stopUrl: 'http://test.local/s?token=t', profileUrl: 'http://test.local/profile/1' });
       check('21 multi-week: highlight links to the question own page (not a week anchor)', emSpan.html.includes('href="http://test.local/concept/7?path=1"') && !emSpan.html.includes('#goal-5'), '');
-      check('21 multi-week: button → /c/<slug>/changes, "See what changed on Orca"', emSpan.html.includes('href="http://test.local/c/span/changes"') && emSpan.html.includes('See what changed on Orca'), '');
+      // Phase 80c: the button label is now always "See all changes on Orca"; the URL
+      // still differs — /c/<slug>/changes for a multi-week period.
+      check('21 multi-week: button → /c/<slug>/changes, "See all changes on Orca"', emSpan.html.includes('href="http://test.local/c/span/changes"') && emSpan.html.includes('See all changes on Orca'), '');
       const emWeek = updateEmail.buildUpdateEmail({ sections: [{ ...base, periodFrom: new Date(Date.UTC(2026, 11, 14)), periodTo: new Date(Date.UTC(2026, 11, 21)), spansWeeks: false }], baseUrl: 'http://test.local', stopUrl: 'http://test.local/s?token=t', profileUrl: 'http://test.local/profile/1' });
-      check('21 single-week: highlight links to the week page anchor', emWeek.html.includes('href="http://test.local/c/span/changes/2026-12-14#goal-5"'), '');
-      check('21 single-week: button → "See this week on Orca"', emWeek.html.includes('See this week on Orca') && emWeek.html.includes('href="http://test.local/c/span/changes/2026-12-14"'), '');
+      // Phase 80c (fix 1): highlights always link to the question's own page, even for a
+      // single week (a reworded/edited/brought-back question and most move destinations
+      // have no in-page anchor). The week page is reached by the button only.
+      check('21 single-week: highlight links to the question own page (no week anchor)', emWeek.html.includes('href="http://test.local/concept/9?path=1"') && !/#(q|goal)-/.test(emWeek.html), '');
+      check('21 single-week: button → the week page, "See all changes on Orca"', emWeek.html.includes('See all changes on Orca') && emWeek.html.includes('href="http://test.local/c/span/changes/2026-12-14"'), '');
     }
 
     // ════════════════════════════════════════════════════════════════════════

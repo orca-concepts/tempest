@@ -293,6 +293,14 @@ const CommunityHeaderControls = ({
       <button style={styles.button} onClick={handleShare} title={shareTitle}>
         {shareCopied ? 'Copied!' : 'Share'}
       </button>
+      {/* Phase 80c: the weekly "What changed" page — curated communities only, on the
+          community page only (not on a question page, where it would read as that
+          question's own history). Always shown, even before any change is recorded. */}
+      {communityMode === 'curated' && !onQuestionPage && communitySlug && (
+        <a href={`/c/${communitySlug}/changes`} style={styles.linkButton} title="See what has changed in this community">
+          What changed
+        </a>
+      )}
       {/* Phase 80a: email updates for the whole community (curated only). */}
       {communityMode === 'curated' && communityId && (
         <FollowButton
@@ -557,6 +565,21 @@ const styles = {
     fontFamily: FONT,
     fontWeight: '500',
     whiteSpace: 'nowrap',
+  },
+  // An anchor styled exactly like a button (it navigates to another page).
+  linkButton: {
+    padding: '6px 14px',
+    backgroundColor: 'transparent',
+    color: '#333',
+    border: '1px solid #333',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    fontSize: '14px',
+    fontFamily: FONT,
+    fontWeight: '500',
+    whiteSpace: 'nowrap',
+    textDecoration: 'none',
+    display: 'inline-block',
   },
   disabled: { opacity: 0.5, cursor: 'default' },
   overlay: {

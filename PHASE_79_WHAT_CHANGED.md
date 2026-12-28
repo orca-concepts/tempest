@@ -96,8 +96,8 @@ Top to bottom, in one readable column (about 760px):
 1. "← [Community name]", linking to `/c/:slug`
 2. Title "What changed", then the dates, for example "December 21–27, 2026", with "so far" for the current week
 3. "← Earlier week" and "Later week →" (buttons; hidden when null)
-4. One sentence of counts, for example: "8 papers added (6 recent, 2 older), bringing 28 new questions."
-5. **At a glance:** the highlights. Each names its goal or question; clicking it scrolls to that item further down when it is on the page, and otherwise opens it in Orca
+4. The counts — one line each with a small change icon (Phase 80c), zeros left out; under the new-questions line, the recent/older/undated split in muted text. (This replaced the single counts sentence.)
+5. **Highlights** (Phase 80c, replacing "At a glance"): the digest's `topChanges`, each with its change icon, label, question/goal link, finding and paper. Each names its goal or question; clicking it scrolls to that item further down when it is on the page, and otherwise opens it in Orca (a move opens its destination goal). Heading "Highlights", or "Changes" when the list covers every change
 6. **All changes:** the groups. A group with more than 8 items shows the first 8 and a "Show all N" button. With more than 40 groups, show 40 and a "Show all N goals" button
 7. **Edits to the graph**, closed by default when it has more than 10 rows
 8. If `sinceRemoved` is above zero: "N items from this week have since been removed."
@@ -105,9 +105,9 @@ Top to bottom, in one readable column (about 760px):
 
 Links to questions use `/concept/:id?path=<root-to-parent ids>` and open in the same tab. Links to papers open in a new tab with `rel="noopener noreferrer"`. Give each group and item a stable `id` so an email can link straight to it (`#q-<edgeId>`), and scroll to it on load once the data has arrived.
 
-House style: Georgia stack, inline styles, black text on warm off-white, underlined links, plain grey chips. No charts and no colored badges.
+House style: Georgia stack, inline styles, black text on warm off-white, underlined links, plain grey chips. No charts. (Phase 80c relaxed "no colored badges" for the six small change icons only — `ChangeIcon.jsx`; buttons, chips and everything else stay as they are.) Each "All changes" question and "Edits to the graph" row carries the matching icon, and moves are combined by destination with a "Show" button.
 
-**On the community page** (`Root.jsx`), under the title and above any "Copied from" line, curated communities show "Last updated December 24, 2026 · What changed" (the second part links to the page). Nothing is shown when `lastChangedAt` is null.
+**On the community page** (`Root.jsx`), under the title and above any "Copied from" line, curated communities show "Last updated December 24, 2026". Nothing is shown when `lastChangedAt` is null. (Phase 80c moved the "What changed" link out to a header button in `CommunityHeaderControls`, after Share, always shown; only the date remains under the title.)
 
 ---
 

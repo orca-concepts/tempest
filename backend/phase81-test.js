@@ -530,8 +530,12 @@ function startServer(port, extraEnv, waitFor = 'Server is running on port') {
       const rwFromNull = dig.edits.reworded.find((r) => r.from === null);
       check('F: after erasing the earlier wording, reworded.from is null', !!rwFromNull && rwFromNull.to === W3, J(dig.edits.reworded));
       const em2 = buildUpdateEmail(emailArgs(mkSection(dig, new Date('2026-01-05T00:00:00Z'), new Date('2026-01-10T00:00:00Z')), 'PO Box 77, Testville'));
-      check('F: from-null email shows "earlier wording removed" in HTML and text', em2.html.includes('earlier wording removed') && em2.text.includes('earlier wording removed'));
-      check('F: that email does not render the literal word null for the wording', !em2.html.includes('>null<') && !em2.text.includes('"null"'));
+      // Phase 80c: the email no longer shows the old→new wording pair (that lived in the
+      // retired "Edits to the graph" block). A reworded highlight now shows the CURRENT
+      // name only, so the erased earlier wording and the word "null" never appear. The
+      // "earlier wording removed" phrase remains on the "What changed" page.
+      check('F: from-null email shows the current wording, never the erased text', em2.html.includes(W3) && !em2.html.includes(W1) && em2.text.includes(W3) && !em2.text.includes(W1));
+      check('F: that email does not render the literal word null for the wording', !em2.html.includes('>null<') && !em2.text.includes('"null"') && !/&rarr;\s*null/i.test(em2.html));
 
       // 81b: the postal address shows when set, not when empty.
       check('F/81b: postal address shown in HTML and text when set', em2.html.includes('PO Box 77, Testville') && em2.text.includes('PO Box 77, Testville'));

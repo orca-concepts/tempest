@@ -53,6 +53,8 @@ const Concept = ({
   // Phase 72e-2: inbox navigation can request a card's or this page's feedback panel.
   pendingFeedback = null,
   onPendingFeedbackConsumed,
+  // Phase 80c: close this graph tab (for the "question no longer exists" state).
+  onCloseTab,
 }) => {
   // Determine if we're in "tab mode" (inside AppShell) or "standalone mode" (URL-routed)
   const isTabMode = !!graphTabId;
@@ -233,7 +235,10 @@ const Concept = ({
       // Phase 16c: Load hidden children count
       loadHiddenCount();
     } catch (err) {
-      setError('Failed to load concept');
+      // Phase 80c: a 404 means the question no longer exists (e.g. a saved tab the app
+      // reopened). Show a clear message and a "Close this tab" button instead of the
+      // generic error forever. Any other failure keeps "Failed to load concept".
+      setError(err.response?.status === 404 ? 'not_found' : 'failed');
       console.error(err);
     } finally {
       if (!silent) setLoading(false);
@@ -817,10 +822,27 @@ const Concept = ({
     );
   }
 
+  if (error === 'not_found') {
+    return (
+      <div style={styles.container}>
+        <div style={styles.error}>
+          <div>This question no longer exists.</div>
+          {onCloseTab && (
+            <button style={styles.errorButton} onClick={() => onCloseTab()}>Close this tab</button>
+          )}
+        </div>
+      </div>
+    );
+  }
   if (error || !concept) {
     return (
       <div style={styles.container}>
-        <div style={styles.error}>{error || 'Question not found'}</div>
+        <div style={styles.error}>
+          <div>{error ? 'Failed to load concept' : 'Question not found'}</div>
+          {error && (
+            <button style={styles.errorButton} onClick={() => loadConcept()}>Try again</button>
+          )}
+        </div>
       </div>
     );
   }
@@ -1707,6 +1729,17 @@ const styles = {
     color: '#c33',
     borderRadius: '4px',
     margin: '20px',
+  },
+  errorButton: {
+    marginTop: '12px',
+    padding: '6px 14px',
+    backgroundColor: 'transparent',
+    color: '#1a1a1a',
+    border: '1px solid #333',
+    borderRadius: '4px',
+    cursor: 'pointer',
+    fontSize: '14px',
+    fontFamily: '"EB Garamond", Georgia, serif',
   },
   emptyState: {
     textAlign: 'center',

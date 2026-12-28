@@ -20,6 +20,9 @@ const RECENT_DAYS = 60;            // a paper is "recent" if published within 60
 const DISPUTE_LABEL = 'dispute';   // tag value label (case-insensitive, any group) marking a disagreement
 const MOST_NEW_WORK_STEP = 0.6;    // step into a child goal while it holds >= 60% of the additions
 const CACHE_MAX = 200;
+// Phase 80c: the simpler email/page highlight list. At most 8 entries, each with one
+// of the six change icons.
+const TOP_CHANGES_MAX = 8;
 
 const key = (arr) => (arr || []).join(',');
 const startsWith = (p, fp) => p.length >= fp.length && fp.every((v, i) => p[i] === v);
@@ -300,6 +303,47 @@ function sameRaisedBy(a, b) {
   return norm(a) === norm(b);
 }
 
+// Phase 80c: the first sentence of an answer's comment, used as a highlight's
+// "finding". It never changes the words. A sentence ends at . ? or ! followed by a
+// space and a capital, digit or opening quote/bracket (or the end of the text), but
+// not after a short list of abbreviations, "No." before a digit, or a single initial.
+// If the first sentence is under 40 characters ("Yes."), the next one is added. Over
+// 240 characters it is cut at a word boundary with "…".
+const SENTENCE_ABBR = /(?:e\.g|i\.e|vs|et al|al|Fig|Eq|Sec|cf|approx)$/i;
+function firstSentence(text) {
+  const s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  const isEnd = (c) => c === '.' || c === '?' || c === '!';
+  const endsAt = (i) => {
+    if (!isEnd(s[i])) return false;
+    if (i !== s.length - 1) {
+      if (s[i + 1] !== ' ') return false;
+      if (!/[A-Z0-9"'(\[]/.test(s[i + 2] || '')) return false;
+    }
+    if (s[i] === '.') {
+      const before = s.slice(0, i);
+      if (SENTENCE_ABBR.test(before)) return false;                                 // e.g. / i.e. / vs. / Fig. …
+      if (/(?:^|\s)No$/.test(before) && /[0-9]/.test(s[i + 2] || '')) return false; // No. 5
+      if (/(?:^|\s)[A-Za-z]$/.test(before)) return false;                           // a single initial, "J."
+    }
+    return true;
+  };
+  const nextEnd = (from) => { for (let i = from; i < s.length; i++) if (endsAt(i)) return i; return -1; };
+  let end = nextEnd(0);
+  if (end === -1) end = s.length - 1;           // no end found → the whole string
+  let out = s.slice(0, end + 1);
+  if (out.length < 40) {                         // "Yes." → add the next sentence
+    const e2 = nextEnd(end + 1);
+    out = e2 === -1 ? s : s.slice(0, e2 + 1);
+  }
+  if (out.length > 240) {
+    const cut = out.slice(0, 240);
+    const sp = cut.lastIndexOf(' ');
+    out = (sp > 0 ? cut.slice(0, sp) : cut).replace(/[\s,;:]+$/, '') + '…';
+  }
+  return out;
+}
+
 // ── The digest ────────────────────────────────────────────────────────────────
 const cache = new Map();
 
@@ -310,6 +354,9 @@ function emptyResult() {
   return {
     counts: { papers: { recent: 0, older: 0, undated: 0, total: 0 }, newQuestions: 0, newAnsweredQuestions: 0, newOpenQuestions: 0, newAnswersOnExisting: 0 },
     highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 },
+    topChanges: [],
+    topChangesAreAll: true,
+    totals: { firstAnswers: 0, disagreements: 0, moved: 0, reworded: 0, removed: 0, broughtBack: 0 },
     groups: [],
     edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 },
     sinceRemoved: 0,
@@ -387,7 +434,7 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
 
   // ── Classify questions ──
   const addedQuestions = [];   // edge ids (visible, genuinely new)
-  let questionsBroughtBack = 0;
+  const broughtBackQuestions = []; // edge ids (restored, not freshly added)
   let questionsRemoved = 0;
   let sinceRemovedQuestions = 0;
 
@@ -398,9 +445,10 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     const per = inPeriod(eid);
     const hadRestore = per.some((e) => e.kind === 'question_restored');
     const hadAdd = per.some((e) => e.kind === 'question_added');
-    if (hadRestore && !hadAdd && existedBefore(eid)) questionsBroughtBack++;
+    if (hadRestore && !hadAdd && existedBefore(eid)) broughtBackQuestions.push(eid);
     else addedQuestions.push(eid);
   }
+  const questionsBroughtBack = broughtBackQuestions.length;
   for (const [eid, node] of stateFrom) {
     if (!stateTo.has(eid) && inScope(node.path)) questionsRemoved++;
   }
@@ -456,12 +504,18 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
       // PARENT EDGE ID, not the old path — so a goal that was itself moved later keeps
       // its name (not "a goal since removed").
       const oldVisibleNow = parentFrom != null && visibleEdgeIds.has(parentFrom);
-      const toGoal = parentTo != null ? (edgeInfo.get(parentTo) || {}).name || null : null;
+      const toGoalInfo = parentTo != null ? (edgeInfo.get(parentTo) || null) : null;
+      const toGoal = toGoalInfo ? toGoalInfo.name : null;
+      // Phase 80c: the destination goal's own link (root-to-parent), so the page and
+      // email can combine moves by destination and link the goal. Null at the top level.
       moved.push({
         edgeId: eid, ...questionLink(info.path), questionText: info.name,
         fromGoal: parentFrom == null ? null : (oldVisibleNow ? edgeInfo.get(parentFrom).name : null),
         fromGoalRemoved: parentFrom != null && !oldVisibleNow,
         toGoal,
+        toGoalEdgeId: parentTo != null ? parentTo : null,
+        toGoalConceptId: toGoalInfo ? toGoalInfo.conceptId : null,
+        toGoalPath: toGoalInfo ? toGoalInfo.path.slice(0, -1) : null,
       });
     }
     if (liveIn && fromNode.text !== toNode.text) {
@@ -629,6 +683,11 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   firstAnswerCandidates = firstAnswerCandidates.filter((c) =>
     !firstAnswerCandidates.some((o) => o !== c && o.path.length > c.path.length && startsWith(o.path, c.path)));
   const firstAnswersAll = firstAnswerCandidates.map((c) => { const i = edgeInfo.get(c.eid); const lk = questionLink(i.path); return { edgeId: c.eid, conceptId: lk.conceptId, path: lk.path, questionText: i.name }; });
+  // Phase 80c: mark the "All changes" items that got a first answer, so the page can
+  // show the ✓ icon on every one (not only the capped highlight list). The group items
+  // reference the same objects, so this flows through.
+  const firstAnswerEdgeSet = new Set(firstAnswerCandidates.map((c) => c.eid));
+  for (const it of items.values()) it.gotFirstAnswer = firstAnswerEdgeSet.has(it.edgeId);
   const firstAnswers = firstAnswersAll.slice(0, 5);
   const firstAnswersMore = Math.max(0, firstAnswersAll.length - firstAnswers.length);
 
@@ -646,6 +705,190 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   const newGoals = newGoalsAll.slice(0, 3);
   const newGoalsMore = Math.max(0, newGoalsAll.length - newGoals.length);
 
+  // ── Phase 80c: topChanges (the simpler highlight list, used by both the page and
+  // the email) + totals. Each entry has one of the six change icons (`type`), a
+  // `label`, the question/goal link, its text, an optional `finding` (the answer's
+  // first sentence) and `paper`. A question appears once, under the first kind it fits.
+  const newAnswersByEdge = new Map();
+  for (const { edgeId, linkId } of newAnswerEntries) {
+    if (!newAnswersByEdge.has(edgeId)) newAnswersByEdge.set(edgeId, []);
+    newAnswersByEdge.get(edgeId).push(linkId);
+  }
+  const paperFor = (linkId) => { const l = liveLink.get(linkId); return l ? { title: l.title, url: l.url, publisher: l.publisher, publishedOn: l.publishedOn } : null; };
+  const findingFor = (linkId) => { const l = liveLink.get(linkId); return l && l.comment ? firstSentence(l.comment) : null; };
+  // newest publication first; undated last; ties by link id.
+  const byDateThenId = (links) => links.slice().sort((x, y) => {
+    const dx = (liveLink.get(x) || {}).publishedOn || '';
+    const dy = (liveLink.get(y) || {}).publishedOn || '';
+    if (dx !== dy) return dy < dx || dx === '' ? (dx === '' ? 1 : -1) : 1;
+    return x - y;
+  });
+  const used = new Set();
+  const makeEntry = (type, label, eid, linkId) => {
+    const info = edgeInfo.get(eid);
+    const lk = questionLink(info.path);
+    return {
+      type, label, conceptId: lk.conceptId, path: lk.path, edgeId: eid, text: info.name,
+      finding: linkId != null ? findingFor(linkId) : null,
+      paper: linkId != null ? paperFor(linkId) : null,
+      _date: linkId != null ? ((liveLink.get(linkId) || {}).publishedOn || '') : '',
+      _paperUrl: linkId != null ? (((liveLink.get(linkId) || {}).url || '').trim() || null) : null,
+      _goalKey: info.path.length > 1 ? key(info.path.slice(0, -1)) : 'root',
+    };
+  };
+  const sortEntries = (arr) => arr.sort((x, y) => (x._date !== y._date ? (y._date < x._date || x._date === '' ? (x._date === '' ? 1 : -1) : 1) : x.edgeId - y.edgeId));
+
+  // 1. disagrees — a new answer tagged Dispute (one entry per question).
+  const disputeByEdge = new Map();
+  for (const { edgeId, linkId } of newAnswerEntries) {
+    if (!linkHasDispute(linkTags, linkId)) continue;
+    if (!disputeByEdge.has(edgeId)) disputeByEdge.set(edgeId, []);
+    disputeByEdge.get(edgeId).push(linkId);
+  }
+  const disagrees = [];
+  for (const [eid, links] of disputeByEdge) if (!used.has(eid)) disagrees.push(makeEntry('disagrees', 'Disagrees with earlier work', eid, byDateThenId(links)[0], 'q'));
+  sortEntries(disagrees); disagrees.forEach((e) => used.add(e.edgeId));
+
+  // 2. answered — an open question that got its first answer (with the answer that did it).
+  const answered = [];
+  for (const fa of firstAnswersAll) {
+    if (used.has(fa.edgeId)) continue;
+    const faPath = edgeInfo.get(fa.edgeId).path;
+    const cands = newAnswerEntries.filter((na) => { const ni = edgeInfo.get(na.edgeId); return ni && startsWith(ni.path, faPath); }).map((na) => na.linkId);
+    answered.push(makeEntry('answered', 'First answer', fa.edgeId, cands.length ? byDateThenId(cands)[0] : null, 'q'));
+  }
+  sortEntries(answered); answered.forEach((e) => used.add(e.edgeId));
+
+  // 3. New answer on a question that already had one.
+  const newAnswerExisting = [];
+  for (const { edgeId } of newAnswersOnExisting) {
+    if (used.has(edgeId)) continue;
+    const fromNode = stateFrom.get(edgeId);
+    if (!fromNode || fromNode.answers.size === 0) continue; // "already had one"
+    newAnswerExisting.push(makeEntry('added', 'New answer', edgeId, byDateThenId(newAnswersByEdge.get(edgeId) || [])[0], 'q'));
+    used.add(edgeId);
+  }
+  sortEntries(newAnswerExisting);
+
+  // New goals (added questions with visible sub-questions) are not listed on their own.
+  const newGoalSet = new Set(newGoalsAll.map((g) => g.edgeId));
+  // 4. New question with an answer. 5. New open question with no sub-questions.
+  const newQuestion = [], newOpen = [];
+  for (const eid of addedQuestions) {
+    if (used.has(eid) || newGoalSet.has(eid)) continue;
+    const links = newAnswersByEdge.get(eid) || [];
+    if (links.length) { newQuestion.push(makeEntry('added', 'New question', eid, byDateThenId(links)[0], 'q')); used.add(eid); }
+    else { newOpen.push(makeEntry('added', 'New question, no answer yet', eid, null, 'q')); used.add(eid); }
+  }
+  sortEntries(newQuestion); sortEntries(newOpen);
+
+  // 6. Moved questions, combined by destination goal.
+  const moveByDest = new Map();
+  for (const m of moved) { const k = m.toGoalEdgeId == null ? 'top' : m.toGoalEdgeId; if (!moveByDest.has(k)) moveByDest.set(k, { count: 0, m }); moveByDest.get(k).count++; }
+  const movedEntries = [];
+  for (const [k, v] of moveByDest) {
+    const n = v.count;
+    const label = `${n} question${n === 1 ? '' : 's'} moved here`;
+    if (k === 'top') movedEntries.push({ type: 'moved', label, conceptId: null, path: null, edgeId: null, text: 'The top level', finding: null, paper: null, _date: '', _paperUrl: null, _goalKey: 'top', _count: n });
+    else movedEntries.push({ type: 'moved', label, conceptId: v.m.toGoalConceptId, path: v.m.toGoalPath, edgeId: v.m.toGoalEdgeId, text: v.m.toGoal, finding: null, paper: null, _date: '', _paperUrl: null, _goalKey: `g${k}`, _count: n });
+  }
+  movedEntries.sort((x, y) => (y._count - x._count) || ((x.edgeId || 0) - (y.edgeId || 0)));
+
+  // 7. Reworded (its new wording; current name when the new wording was erased). 8. Answer edited.
+  const rewordedEntries = [];
+  for (const r of reworded) {
+    if (used.has(r.edgeId)) continue;
+    const info = edgeInfo.get(r.edgeId); const lk = questionLink(info.path);
+    rewordedEntries.push({ type: 'reworded', label: 'Reworded', conceptId: lk.conceptId, path: lk.path, edgeId: r.edgeId, text: r.to == null ? (r.questionText || info.name) : r.to, finding: null, paper: null, _date: '', _paperUrl: null, _goalKey: '' });
+    used.add(r.edgeId);
+  }
+  rewordedEntries.sort((x, y) => x.edgeId - y.edgeId);
+  const editedAnswerEntries = [];
+  for (const ea of editedAnswers) {
+    if (used.has(ea.edgeId)) continue;
+    const info = edgeInfo.get(ea.edgeId); const lk = questionLink(info.path);
+    editedAnswerEntries.push({ type: 'reworded', label: 'Answer edited', conceptId: lk.conceptId, path: lk.path, edgeId: ea.edgeId, text: info.name, finding: null, paper: null, _date: '', _paperUrl: null, _goalKey: '' });
+    used.add(ea.edgeId);
+  }
+  editedAnswerEntries.sort((x, y) => x.edgeId - y.edgeId);
+
+  // 9. Brought back.
+  const broughtBackEntries = [];
+  for (const eid of broughtBackQuestions) {
+    if (used.has(eid)) continue;
+    const info = edgeInfo.get(eid); const lk = questionLink(info.path);
+    broughtBackEntries.push({ type: 'added', label: 'Brought back', conceptId: lk.conceptId, path: lk.path, edgeId: eid, text: info.name, finding: null, paper: null, _date: '', _paperUrl: null, _goalKey: '' });
+    used.add(eid);
+  }
+
+  // All candidates in display (kind) order.
+  const allCand = [...disagrees, ...answered, ...newAnswerExisting, ...newQuestion, ...newOpen, ...movedEntries, ...rewordedEntries, ...editedAnswerEntries, ...broughtBackEntries];
+
+  // Pick entries in a FIXED priority order (one from each step in turn, skipping an empty
+  // step), cap at TOP_CHANGES_MAX, and record each one's pick position as `rank`. The list
+  // is RETURNED in kind order (allCand order); the email re-selects the lowest-rank few
+  // when it can show fewer than all.
+  const chosen = [];
+  const chosenSet = new Set();
+  const usedPapers = new Set();
+  const usedGoals = new Set();
+  const push = (en) => { if (!en || chosenSet.has(en) || chosen.length >= TOP_CHANGES_MAX) return; chosen.push(en); chosenSet.add(en); if (en._paperUrl) usedPapers.add(en._paperUrl); if (en._goalKey) usedGoals.add(en._goalKey); };
+  const disagreePool = disagrees.slice();
+  const firstAnswerPool = answered.slice();
+  const movePool = movedEntries.slice();          // largest-first already
+  const openPool = newOpen.slice();
+  const rewordPool = [...rewordedEntries, ...editedAnswerEntries];
+  const newPool = [...newAnswerExisting, ...newQuestion];
+  sortEntries(newPool);                            // newest paper first, ties by edge id
+  const takeFrom = (pool) => { while (pool.length) { const en = pool.shift(); if (!chosenSet.has(en)) return en; } return null; };
+  // A second disagreement prefers a different paper than the first.
+  const takeDisagree = (otherPaper) => {
+    if (otherPaper != null) { const i = disagreePool.findIndex((en) => !chosenSet.has(en) && en._paperUrl !== otherPaper); if (i !== -1) return disagreePool.splice(i, 1)[0]; }
+    return takeFrom(disagreePool);
+  };
+  // New answers / new questions: one from each paper until every paper has had a turn;
+  // among those, prefer a goal not already in the list.
+  const takeNew = () => {
+    const rem = newPool.filter((en) => !chosenSet.has(en));
+    if (!rem.length) return null;
+    const freshPaper = rem.filter((en) => en._paperUrl && !usedPapers.has(en._paperUrl));
+    let cand = freshPaper.length ? freshPaper : rem;
+    const freshGoal = cand.filter((en) => en._goalKey && !usedGoals.has(en._goalKey));
+    if (freshGoal.length) cand = freshGoal;
+    return cand[0]; // rem is already date-ordered
+  };
+  const firstDisagreePaper = disagreePool.length ? disagreePool[0]._paperUrl : null;
+  push(takeFrom(disagreePool));              // 1  disagreement
+  push(takeNew());                           // 2  new answer / new question
+  push(takeFrom(firstAnswerPool));           // 3  first answer
+  push(takeNew());                           // 4  new
+  push(takeFrom(movePool));                  // 5  the largest move
+  push(takeNew());                           // 6  new
+  push(takeDisagree(firstDisagreePaper));    // 7  a second disagreement (different paper)
+  push(takeFrom(openPool));                  // 8  new open question
+  push(takeFrom(rewordPool));                // 9  rewording / answer edit
+  push(takeFrom(firstAnswerPool));           // 10 first answer
+  while (chosen.length < TOP_CHANGES_MAX) { const en = takeNew(); if (!en) break; push(en); } // new until gone
+  for (const en of allCand) { if (chosen.length >= TOP_CHANGES_MAX) break; push(en); }        // then anything left, kind order
+
+  const rankOf = new Map();
+  chosen.forEach((en, i) => rankOf.set(en, i + 1));
+  // "Changes" (everything shown) only when every candidate is picked AND no new goal was
+  // added in the period (new goals are never listed on their own).
+  const topChangesAreAll = chosen.length === allCand.length && newGoalsAll.length === 0;
+  const topChanges = allCand
+    .filter((en) => rankOf.has(en))
+    .map((en) => ({ type: en.type, label: en.label, conceptId: en.conceptId, path: en.path, edgeId: en.edgeId, text: en.text, finding: en.finding, paper: en.paper, rank: rankOf.get(en) }));
+
+  const totals = {
+    firstAnswers: firstAnswersAll.length,
+    disagreements: disputeByEdge.size,
+    moved: moved.length,
+    reworded: reworded.length + editedAnswers.length,
+    removed: questionsRemoved + answersRemoved,
+    broughtBack: questionsBroughtBack,
+  };
+
   const result = {
     counts: {
       papers: { recent: papersRecent, older: papersOlder, undated: papersUndated, total: papersRecent + papersOlder + papersUndated },
@@ -660,6 +903,9 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
       firstAnswers, firstAnswersMore,
       newGoals, newGoalsMore,
     },
+    topChanges,
+    topChangesAreAll,
+    totals,
     groups: groupList,
     edits: {
       moved,
@@ -680,4 +926,4 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
 
 function _clearCache() { cache.clear(); }
 
-module.exports = { replay, loadEvents, buildDigest, isEdgeVisible, edgeChainFlags, RECENT_DAYS, DISPUTE_LABEL, _clearCache };
+module.exports = { replay, loadEvents, buildDigest, isEdgeVisible, edgeChainFlags, firstSentence, RECENT_DAYS, DISPUTE_LABEL, TOP_CHANGES_MAX, _clearCache };

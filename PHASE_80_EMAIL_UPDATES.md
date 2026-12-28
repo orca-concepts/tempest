@@ -119,6 +119,8 @@ Different frequencies stay separate: a person who follows a community weekly and
 
 A pure function that takes sections and links and returns `{ subject, html, text }`. No database and no sending, so it can be tested on its own.
 
+**The body layout below was replaced by 80c ("Simpler emails with icons", December 28, 2026) — see that section.** The subject, `digestWorthSending`, the footer links, the postal address, the unsubscribe headers, the escaping, the 85 KB size discipline and the $-bug protection are unchanged; the body is now four-or-so counts (each with an icon), at most 8 highlights (the digest's `topChanges`, each with an icon), and one button. "At a glance", "All changes" and "Edits to the graph" left the email.
+
 **Subject:** one section: "[Community or question]: 8 new papers, 28 new questions". Leave out a part that is zero; with neither, "[…]: 3 edits". Several sections: "Updates in 3 communities" (or "Updates to 4 questions" when they are in one community). Shorten a name over 60 characters at a word. Remove line breaks.
 
 **Body,** laid out as in `docs/mockups/update-email.html`: one column, full width up to 600px so it fits a phone, Georgia, black on `#faf9f7` with a white panel, underlined links, plain grey labels, tables for layout, styles inline, no images:
@@ -166,6 +168,54 @@ New settings in `.env.example`: `UPDATE_EMAILS_ENABLED=false`, `UPDATE_EMAILS_PE
 4. Set `UPDATE_EMAILS_POSTAL_ADDRESS` in Railway (a PO box).
 5. Set `UPDATE_EMAILS_ENABLED=true` in Railway.
 6. Watch the count. At about 80 emails a day it is time for Resend's paid plan.
+
+---
+
+---
+
+## 80c — Simpler emails with icons (December 28, 2026)
+
+**Status:** built December 28, 2026, tested locally; sending stays off (`UPDATE_EMAILS_ENABLED` unchanged). No database, API, scheduling or "who gets what" change — frontend and the two pure builders only.
+
+**Why.** The 80b email was a wall of text — the first import ran to ~84 KB and ~70 questions, every goal's wording repeated. The new design: a few counts, at most 8 highlights (each with an icon that says what kind of change it is), then a button to the full "What changed" page. On the real mechanistic-interpretability import (299 new questions, 35 papers, 514 moves) the email is **~20 KB with 8 highlights** instead of ~84 KB. The "What changed" page gets the same icons, and a **What changed** button so it can be found.
+
+### The six icons
+White text on a small coloured square (plain characters, no image/SVG/emoji), so they show when images are blocked. One shared React component `frontend/src/components/ChangeIcon.jsx`; the email draws the same squares with table cells (both `bgcolor` and inline background, `width`/`height` set, `aria-hidden`). Text beside every icon always says the same thing in words.
+
+| Key | Char | Colour | Used for |
+|---|---|---|---|
+| `added` | `+` | `#2f6b3f` | new question, new answer, question brought back |
+| `answered` | `✓` | `#1f5f8b` | an open question got its first answer |
+| `disagrees` | `≠` | `#a34a12` | a new answer tagged Dispute |
+| `moved` | `→` | `#5f594e` | questions now under a different goal |
+| `reworded` | `Aa` | `#5f594e` | question reworded, or answer edited |
+| `removed` | `−` | `#5f594e` | questions or answers removed |
+
+26×26 px, radius 4, bold Arial/Helvetica 18 px (13 px for `Aa`), white, centred. (PHASE_79's "no colored badges" is relaxed for these six icons only; buttons, chips and everything else are unchanged.)
+
+### The digest (`changeDigest.js`)
+Every existing field keeps its meaning. Added:
+- Each `edits.moved` entry carries `toGoalEdgeId`, `toGoalConceptId`, `toGoalPath` (the destination goal's own link, root-to-parent; all null for the top level), so the page and email combine moves by destination.
+- `totals`: `{ firstAnswers, disagreements, moved, reworded, removed, broughtBack }` — full totals (not the capped lists). `disagreements` counts a question once however many disputed answers it gained; `reworded` = reworded questions + edited answers; `removed` = questions + answers.
+- `topChanges`: the picked list (`TOP_CHANGES_MAX = 8`), **returned in kind order**, each entry carrying a `rank` (1 = picked first). `topChangesAreAll` is true only when every candidate is picked **and** no new goal was added in the period (new goals are never listed on their own). Each entry: `{ type, label, conceptId, path, edgeId, text, finding, paper, rank }`. `finding` is the first sentence of the answer's comment (`firstSentence`), `paper` is `{ title, url, publisher, publishedOn }` or null. (There is no `anchor` — highlights always link to the question's own page.)
+
+**Kinds and labels** (the "kind order" the list is shown in): (1) `disagrees` "Disagrees with earlier work"; (2) `answered` "First answer" (with the answer that did it); (3) `added` "New answer" (on a question that already had one); (4) `added` "New question" (new, with an answer); (5) `added` "New question, no answer yet" (new, open, no sub-questions); (6) `moved` "N question(s) moved here" (combined by destination; top-level destination is "The top level", no link); (7) `reworded` "Reworded" (new wording; the current name when the newer wording was erased — Phase 81 rule); (8) `reworded` "Answer edited"; (9) `added` "Brought back". **New goals** (added questions with sub-questions) are not listed on their own — they appear as a move destination or in the full list. A question appears once, under the first kind it fits.
+
+**Picking order (used when there are more changes than places).** Take one from each step in turn, skipping an empty step, until the 8 places are full: (1) a disagreement; (2) a new answer / new question with an answer; (3) a first answer; (4) a new; (5) the largest move; (6) a new; (7) a second disagreement — from a different paper than the first if there is one; (8) a new open question; (9) a rewording or answer edit; (10) a first answer; then more new answers/new questions until they run out, then anything left in kind order. New answers/new questions are ordered newest paper first, one from each paper until every paper has had a turn, preferring a goal not yet in the list. `rank` records this pick position; the list is still shown in kind order. **The email, when it shows only 4 per section, takes the 4 lowest-`rank` entries and shows them in kind order** — so a digest with every kind gives a disagreement, two new, and a first answer. Deterministic: ties break by date then edge id. With a `scopeEdgeId` the scope rules hold; nothing hidden, deleted, legally held or erased is ever included.
+
+**`firstSentence(text)`** (exported, tested): a sentence ends at `.`/`?`/`!` followed by a space and a capital, digit or opening quote/bracket (or end of text), but not after `e.g.`, `i.e.`, `vs.`, `et al.`, `al.`, `Fig.`, `Eq.`, `Sec.`, `cf.`, `approx.`, `No.`-before-a-digit, or a single initial. A result under 40 chars adds the next sentence; over 240 it is cut at a word with "…"; the words are never changed.
+
+### The email (`updateEmail.js`)
+Per section: title + dates; counts (one icon line each, zeros left out; the first line carries "from N papers", the page also shows the recent/older split); the heading **Highlights** (or **Changes** when every entry is really shown — `topChangesAreAll` *and* the section was not cut to 4) then the entries; the button **See all changes on Orca**. Every highlight links to the question's own page (`conceptUrl`), not a week-page anchor — a reworded/edited/brought-back question and most move destinations have no in-page anchor, so an anchor would land the reader at the top of a long page; a top-level move has no page and is plain text. One section shows up to 8 highlights, two or more up to 4 each (the 4 lowest-`rank`, shown in kind order). The 85 KB cap and the many-section shrink (later sections → title+summary+link, then "and N more followed questions") stay. `countsSentence` and `sectionSeeLabel` were removed. The footer reason line no longer adds a full stop after `?`/`!`/`.` and shortens a long followed-question name to ~100 chars.
+
+### The "What changed" page (`CommunityChanges.jsx`)
+Icon counts replace the counts sentence (with the recent/older split in muted text under the first line); **Highlights** (the same `topChanges`) replace "At a glance", keeping the scroll-or-open click behaviour (a move opens its destination goal); every "All changes" question gets its icon (`≠` if a new answer disagrees, else `✓` if first-answered, else `+`); "Edits to the graph" combines moves by destination (largest first, ties by goal name), shows the first 10 destinations with a "Show all N destinations" button, caps reworded and edited-answer lists at 10 each the same way, and starts open (it is short now). The first Highlights entry drops its top border so there are not two lines under the heading. A **What changed** button sits in `CommunityHeaderControls` after Share (curated, community page only, always shown); the small "What changed" link under "Last updated" in `Root.jsx` was removed. When nothing has changed yet the page says so (using `historyStartedOn`), keeping the Email updates button.
+
+### A clearer missing-question tab and dead links (`Concept.jsx`, `AppShell.jsx`)
+A saved tab whose question returns 404 shows "This question no longer exists." and a **Close this tab** button (`onCloseTab` from AppShell), for guests too. Other errors keep "Failed to load concept" with a **Try again** button. A soft-deleted question still shows "This question has been removed." (unchanged). A `/concept/:id` or `/link/:id` deep link to a question that no longer exists (placement/location 404, or `handleOpenConceptTab` returns null) no longer leaves a blank page: it falls back to a working tab (the first open one, or Root), restores the stored community, and shows the unavailable-link toast — "This question no longer exists." for a 404, "This question could not be opened." otherwise. The toast now takes a message string (`true` keeps the generic wording). Guests are covered.
+
+### Tests
+`backend/phase80c-test.js` (refuses to run if `DATABASE_URL` is set): `firstSentence`; each kind of entry; the fixed picking order with every kind present and more than 8 changes (which kinds for 8 and for 4); two chosen disagreements from different papers when one has a different paper; 300 new questions from 35 papers → 8 different papers; spread over goals; the heading in each case (shown-all → "Changes", a new goal or a cut-to-4 → "Highlights"); determinism; every highlight link is a `/concept/` address, each kind, one-week and longer; moves combined by destination (incl. top level and from a removed goal); totals vs lists; singulars/zeros and the footer sentence; a scoped digest; and that hidden/deleted/legally-held/erased content never appears. `phase80b-test.js` and `phase81-test.js` had their old-body-layout / anchor checks updated. The digest/email timing is unchanged (picking is in-memory work). On the real mechanistic-interpretability import the 8 highlights now include three new papers (instead of one before the fix).
 
 ---
 

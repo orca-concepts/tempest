@@ -1906,4 +1906,48 @@ by exercising the endpoints it calls — not by driving a browser.
 - [ ] `CURRENT_TOS_VERSION` is `'2.0'` in `backend/src/config/constants.js` and
   `frontend/src/config/constants.js`
 
+## Phase 80c — Simpler emails with icons
+
+Scripted coverage lives in `backend/phase80c-test.js` (66 checks, all passing). It
+**refuses to run when `DATABASE_URL` is set** (local-only), never sends email, builds
+throwaway communities with backdated change history, calls `changeDigest`/`updateEmail`
+directly, and cleans up. `phase80b-test.js` (106) and `phase81-test.js` (75) had their
+old-body-layout checks updated; `phase78a` (57), `phase79a` (42) and `phase80a` (48)
+pass unchanged. `npm run build` passes. No browser driver locally, so the page, button,
+empty state and missing-question tab were verified by build + the endpoints they call.
+
+### The six icons (`frontend/src/components/ChangeIcon.jsx`; mirrored in `updateEmail.js`)
+- [ ] White glyph on a coloured square, plain characters (no image/SVG/emoji):
+  `+` `#2f6b3f` (added), `✓` `#1f5f8b` (answered), `≠` `#a34a12` (disagrees), `→`
+  `#5f594e` (moved), `Aa` `#5f594e` (reworded), `−` `#5f594e` (removed). 26×26, radius 4,
+  bold Arial/Helvetica, white, centred; `aria-hidden`; text beside it always says the
+  change in words. In the email each is a table cell with `bgcolor` + inline background
+  and `width`/`height` set
+
+### Digest (`changeDigest.js`)
+- [ ] Every existing field keeps its meaning; `firstSentence` and `TOP_CHANGES_MAX` are exported
+- [ ] `edits.moved` entries carry `toGoalEdgeId` / `toGoalConceptId` / `toGoalPath` (null at the top level)
+- [ ] `totals` = `{ firstAnswers, disagreements, moved, reworded, removed, broughtBack }`, full totals; `disagreements` counts a question once; `reworded` = reworded + edited answers; `removed` = questions + answers
+- [ ] `topChanges` (≤ 8, `TOP_CHANGES_MAX`) returned in kind order, each with a `rank` (1 = picked first); no `anchor` field. `topChangesAreAll` true only when every candidate is picked AND no new goal was added
+- [ ] Kinds in order: disagrees, first answer (with the answer that did it), new answer on an existing question, new question (with an answer), new open question (no sub-questions), moved (combined by destination; top level = "The top level", no link), reworded (current name when the newer wording was erased), answer edited, brought back. A new goal is not listed on its own. A question appears once, under the first kind it fits
+- [ ] Picking order > 8 (one from each step, skip empty): disagreement, new, first answer, new, largest move, new, second disagreement (different paper if any), new open, rewording/edit, first answer, then more new, then anything left in kind order. `rank` records it; the 4 lowest-rank (what a two-section email shows) are a disagreement, two new and a first answer. Deterministic (ties by date then edge id); same data → same list twice. New answers/questions spread across papers (300 from 35 papers → 8 different papers) and over goals
+- [ ] `firstSentence`: ends at `.`/`?`/`!` + space + capital/digit/quote/bracket (or end), not after `e.g.`/`i.e.`/`vs.`/`et al.`/`al.`/`Fig.`/`Eq.`/`Sec.`/`cf.`/`approx.`/`No.`-before-digit/a single initial; adds the next sentence when under 40 chars; cuts at a word with "…" over 240; never changes the words
+- [ ] With a `scopeEdgeId` the scope rules hold; hidden, deleted, legally-held and erased content never appear in `topChanges`
+
+### The email (`updateEmail.js`)
+- [ ] Per section: title + dates, icon count lines (zeros omitted; "from N papers" only when a paper is new; correct singulars), the heading + entries, the **See all changes on Orca** button. Heading is **Changes** only when every entry is shown (`topChangesAreAll` and not cut to 4); otherwise **Highlights**
+- [ ] Every highlight links to the question's own page (`/concept/:id?path=`), for a one-week and a longer email; no `#q-`/`#goal-` week anchors; a top-level move is plain text. The button still points at the week page (single week) or `/c/<slug>/changes` (multi-week)
+- [ ] One section shows ≤ 8 highlights, two or more ≤ 4 each (the 4 lowest-rank, in kind order); the 85 KB cap and the many-section shrink (title+summary+link, then "and N more followed questions") hold; the first entry drops its top border
+- [ ] All graph text escaped; `$&`/`$$`/`$'`/`` $` ``/`$L_0$` survive (no `String.replace` with user text); a `javascript:` URL is shown as text; `countsSentence` removed
+- [ ] Footer reason line adds no full stop after `?`/`!`/`.` and shortens a long followed-question name to ~100 chars
+
+### The "What changed" page + button
+- [ ] `CommunityChanges.jsx`: icon count lines (recent/older split under the first), **Highlights** (same `topChanges`, scroll-or-open, move opens its goal, first entry has no top border), each "All changes" question gets its icon (`≠`→`✓`→`+`); "Edits to the graph" combines moves by destination largest-first (ties by goal name), shows 10 then "Show all N destinations", caps reworded and edited-answer lists at 10 with "Show all", and starts open; `#q-`/`#goal-` anchors and "Show all" still work; stays quick with many moves/questions
+- [ ] An empty community says "Nothing has changed since <date>, when Orca started keeping a history of this community." (or the plain line when `historyStartedOn` is null), keeping the Email updates button
+- [ ] A **What changed** button in `CommunityHeaderControls`, after Share, curated + community page only, always shown (guests too), opens `/c/<slug>/changes`; `Root.jsx` keeps "Last updated …" and drops the small "What changed" link
+
+### Missing-question tab and dead links (`Concept.jsx`, `AppShell.jsx`)
+- [ ] A 404 shows "This question no longer exists." and a **Close this tab** button (`onCloseTab`, for guests too); other errors keep "Failed to load concept" with **Try again**; a soft-deleted question still shows "This question has been removed."
+- [ ] A `/concept/:id` or `/link/:id` deep link to a question that no longer exists (placement/location 404, or a null tab) falls back to a working tab (first open one, or Root), restores the stored community, and shows the unavailable-link toast — "This question no longer exists." for a 404, else "This question could not be opened."; never a blank page; guests too
+
 **END OF TESTING CHECKLIST**

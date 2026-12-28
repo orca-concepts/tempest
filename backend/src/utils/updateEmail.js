@@ -1,41 +1,55 @@
-// Phase 80b: the email body. A PURE function — no database, no sending — so it can be
-// tested on its own. Given the already-built sections (each a buildDigest result plus
+// Phase 80b/80c: the email body. A PURE function — no database, no sending — so it can
+// be tested on its own. Given the already-built sections (each a buildDigest result plus
 // the names/links it needs) it returns { subject, html, text }.
 //
-// Rules baked in (PHASE_80_EMAIL_UPDATES.md):
+// Phase 80c ("Simpler emails with icons") replaced the old wall-of-text body. A section
+// now shows: title + dates, then a few counts (each with a small coloured icon), then at
+// most 8 highlights (the digest's `topChanges`, each with its icon), then one button to
+// the full "What changed" page. "At a glance", "All changes" and "Edits to the graph" and
+// the long "under …" text have left the email — the page keeps them.
+//
+// Rules still in force (PHASE_80_EMAIL_UPDATES.md):
 //   - Every piece of graph text is escaped with escapeHtml (it was written by other
 //     people). Links are emitted only for http:/https: URLs; anything else is text.
-//   - The counts sentence uses ONE shared function worded exactly as the "What changed"
-//     page (frontend/src/pages/CommunityChanges.jsx). Keep the two identical.
 //   - Highlights link to the "What changed" page for a single week; for a longer period
-//     they link to each question's own page (jumping within an email is unreliable and
-//     a multi-week page has no single week to anchor in).
-//   - The WHOLE HTML stays under a byte limit: "Edits to the graph" shows at most 10 of
-//     each kind, "All changes" stops after a complete question, and with many sections
-//     the later ones shrink to a title+summary+link, then "and N more followed
-//     questions".
+//     they link to each question's own page (jumping within an email is unreliable and a
+//     multi-week page has no single week to anchor in).
+//   - The WHOLE HTML stays under a byte limit: with many sections the later ones shrink to
+//     a title + summary + link, then "and N more followed questions".
 //   - Layout, sizes, spacing and colours follow docs/mockups/update-email.html.
 //   - No images, no tracking, no italics, no coloured buttons.
 //
+// The icons are white text on a small coloured square (plain characters, no image or
+// SVG). Text beside every icon always says the same thing in words, so the square is only
+// a decoration.
+//
 // IMPORTANT (the $-bug): never build the email with `String.replace(x, userString)` —
-// JavaScript treats $&, $$, $', $` and $1 in the replacement as patterns, so a title
-// like "Does $L_0$ matter?" would be mangled. Everything here is assembled by array
-// join and string concatenation, which are literal.
+// JavaScript treats $&, $$, $', $` and $1 in the replacement as patterns, so a title like
+// "Does $L_0$ matter?" would be mangled. Everything here is assembled by array join and
+// string concatenation, which are literal.
 
 const { escapeHtml } = require('./email');
 
-// Gmail clips a message around ~102 KB; stop well before that so the plain-text part
-// and the trailing "more" lines still fit.
+// Gmail clips a message around ~102 KB; stop well before that so the plain-text part and
+// the trailing "more" lines still fit.
 const SIZE_LIMIT = 85 * 1024;
 
 // The postal address shown in the footer comes from the sender
 // (UPDATE_EMAILS_POSTAL_ADDRESS), passed in as `postalAddress`. When empty, no address
 // line is shown; when set, it appears above "Orca, orcaconcepts.org".
 
-const EDIT_CAP = 10;         // at most this many of each edit kind
-const AC_MIN_RESERVE = 640;  // bytes kept for a section's "All changes" heading + more-line
-
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// ── The six change icons (Phase 80c) ─────────────────────────────────────────
+// Keep this table in step with frontend/src/components/ChangeIcon.jsx.
+const ICONS = {
+  added:     { ch: '+',  color: '#2f6b3f' },
+  answered:  { ch: '✓', color: '#1f5f8b' }, // ✓
+  disagrees: { ch: '≠', color: '#a34a12' }, // ≠
+  moved:     { ch: '→', color: '#5f594e' }, // →
+  reworded:  { ch: 'Aa', color: '#5f594e' },
+  removed:   { ch: '−', color: '#5f594e' }, // −
+};
 
 // ── Small helpers ──────────────────────────────────────────────────────────
 const e = (s) => escapeHtml(s == null ? '' : s);
@@ -69,23 +83,19 @@ function formatPeriod(from, to) {
   return `${MONTHS[am]} ${ad}, ${ay} – ${MONTHS[bm]} ${bd}, ${by}`;
 }
 
-// The counts sentence — kept identical to countsSentence() in
-// frontend/src/pages/CommunityChanges.jsx. Tested against the Phase 79 examples.
-function countsSentence(c) {
-  const p = c.papers;
-  const kinds = [];
-  if (p.recent) kinds.push(['recent', p.recent]);
-  if (p.older) kinds.push(['older', p.older]);
-  if (p.undated) kinds.push(['undated', p.undated]);
-  const plr = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-  let papers;
-  if (p.total === 0) papers = 'No new papers';
-  else if (kinds.length === 1) papers = `${plr(kinds[0][1], `${kinds[0][0]} paper`)} added`;
-  else papers = `${plr(p.total, 'paper')} added (${kinds.map(([k, n]) => `${n} ${k}`).join(', ')})`;
-  let s = papers;
-  if (c.newQuestions) s += `${p.total > 0 ? ', bringing ' : ', '}${plr(c.newQuestions, 'new question')}`;
-  if (c.newAnswersOnExisting) s += `, ${plr(c.newAnswersOnExisting, 'new answer')} on existing questions`;
-  return s + '.';
+// The totals a section shows; derived from the digest if the digest predates Phase 80c
+// (the real path always carries digest.totals).
+function totalsOf(d) {
+  if (d.totals) return d.totals;
+  const ed = d.edits || {};
+  return {
+    firstAnswers: 0,
+    disagreements: 0,
+    moved: (ed.moved || []).length,
+    reworded: (ed.reworded || []).length + (ed.editedAnswers || []).length,
+    removed: (ed.questionsRemoved || 0) + (ed.answersRemoved || 0),
+    broughtBack: ed.questionsBroughtBack || 0,
+  };
 }
 
 // Is a digest worth an email at all? (Removals and tag-only changes alone do not send.)
@@ -112,18 +122,15 @@ function changesWeekUrl(baseUrl, slug, weekMonday) {
 function changesAllUrl(baseUrl, slug) {
   return `${baseUrl}/c/${slug}/changes`;
 }
-// Where a section's button and "see them all" links point, and its wording.
 function sectionSeeUrl(section, baseUrl) {
   return section.spansWeeks ? changesAllUrl(baseUrl, section.slug) : changesWeekUrl(baseUrl, section.slug, section.changesWeekMonday);
 }
-function sectionSeeLabel(section) {
-  return section.spansWeeks ? 'See what changed on Orca' : 'See this week on Orca';
-}
-// A highlight's target: the week page anchor for a single week, else the question's own
-// page (fix 6 — a multi-week email cannot anchor into one week's page).
-function highlightHref(section, baseUrl, entry, kind) {
-  if (section.spansWeeks) return conceptUrl(baseUrl, entry.conceptId, entry.path);
-  return `${changesWeekUrl(baseUrl, section.slug, section.changesWeekMonday)}#${kind}-${entry.edgeId}`;
+// A highlight always links to the question's own page (a reworded/edited/brought-back
+// question and most move destinations have no in-page anchor, so a week-page anchor
+// would drop the reader at the top of a long page). A top-level move has no page → text.
+function highlightHref(section, baseUrl, entry) {
+  if (entry.conceptId == null) return null;
+  return conceptUrl(baseUrl, entry.conceptId, entry.path);
 }
 
 // ── Inline styles (copied from docs/mockups/update-email.html) ────────────────
@@ -133,22 +140,15 @@ const ST = {
   wordmark: `${FF}font-size:24px;line-height:30px;font-weight:bold;color:#1a1a1a;padding:0 0 10px 4px;`,
   panel: 'background:#ffffff;border:1px solid #e3e1dc;border-radius:4px;padding:24px 20px 28px;',
   title: `${FF}font-size:24px;line-height:30px;color:#1a1a1a;${WRAP}`,
-  dates: `${FF}font-size:15px;line-height:22px;color:#6b6b6b;padding:2px 0 12px;`,
-  counts: `${FF}font-size:17px;line-height:25px;color:#1a1a1a;${WRAP}`,
-  head: `${FF}font-size:20px;line-height:26px;color:#1a1a1a;padding:28px 0 6px;border-bottom:1px solid #e3e1dc;`,
-  hLabel: `${FF}font-size:16px;line-height:22px;font-weight:bold;color:#1a1a1a;padding:14px 0 2px;`,
-  hEntry: `${FF}font-size:16px;line-height:23px;color:#1a1a1a;padding:3px 0;${WRAP}`,
-  goalHead: `${FF}font-size:17px;line-height:23px;color:#1a1a1a;padding:18px 0 6px;${WRAP}`,
-  itemWrapTd: 'padding:6px 0 8px;',
-  itemBar: `border-left:2px solid #e3e1dc;padding:0 0 0 12px;${FF}color:#1a1a1a;${WRAP}`,
-  q: 'font-size:16px;line-height:23px;',
-  comment: 'font-size:15px;line-height:22px;color:#333;padding-top:3px;',
-  ansMeta: 'font-size:14px;line-height:20px;color:#6b6b6b;padding-top:2px;',
-  chip: `${FF}font-size:13px;color:#555;border:1px solid #d5d2cb;background:#f4f2ee;border-radius:9px;padding:1px 8px;white-space:nowrap;`,
-  moreLine: `${FF}font-size:16px;line-height:23px;color:#1a1a1a;padding:14px 0 0;${WRAP}`,
-  editRow: `${FF}font-size:15px;line-height:23px;color:#1a1a1a;padding:10px 0 0;${WRAP}`,
-  editCount: `${FF}font-size:15px;line-height:23px;color:#6b6b6b;padding:6px 0 0;`,
-  buttonTd: 'padding:28px 0 0;',
+  dates: `${FF}font-size:15px;line-height:22px;color:#6b6b6b;padding:2px 0 14px;`,
+  countText: `${FF}font-size:16px;line-height:23px;color:#1a1a1a;${WRAP}`,
+  head: `${FF}font-size:20px;line-height:26px;color:#1a1a1a;padding:24px 0 2px;border-bottom:1px solid #e3e1dc;`,
+  hLabel: 'font-size:13px;line-height:18px;font-weight:bold;',
+  hText: `${FF}font-size:16px;line-height:23px;color:#1a1a1a;${WRAP}`,
+  finding: `${FF}font-size:15px;line-height:22px;color:#333;padding-top:2px;${WRAP}`,
+  ansMeta: `${FF}font-size:13px;line-height:19px;color:#6b6b6b;padding-top:2px;${WRAP}`,
+  summary: `${FF}font-size:16px;line-height:24px;color:#444;padding:2px 0 4px;${WRAP}`,
+  buttonTd: 'padding:26px 0 0;',
   buttonBorder: 'border:1px solid #1a1a1a;border-radius:4px;',
   buttonA: `display:inline-block;padding:10px 18px;${FF}font-size:16px;color:#1a1a1a;text-decoration:none;`,
   link: 'color:#1a1a1a;text-decoration:underline;',
@@ -157,229 +157,152 @@ const ST = {
   footerLink: 'color:#333;text-decoration:underline;',
 };
 const row = (style, inner) => `<tr><td style="${style}">${inner}</td></tr>`;
-const muted = (s) => `<span style="color:#6b6b6b;">${s}</span>`;
 
-// ── Rendering: highlights ("At a glance") ─────────────────────────────────────
-function renderAtAGlance(section, baseUrl) {
-  const h = section.digest.highlights;
-  if (!h.mostNewWork.length && !h.disputes.length && !h.firstAnswers.length && !h.newGoals.length) return { html: '', text: '' };
-  let html = row(ST.head, 'At a glance');
-  let text = 'AT A GLANCE\n';
-
-  const block = (label, entries, kind, noteFor) => {
-    if (!entries.length) return;
-    html += row(ST.hLabel, e(label));
-    text += `${label}\n`;
-    for (const en of entries) {
-      const href = highlightHref(section, baseUrl, en, kind);
-      const title = en.text || en.questionText;
-      const note = noteFor ? noteFor(en) : '';
-      html += row(ST.hEntry, `<a href="${e(href)}" style="${ST.link}">${e(title)}</a>${note ? ' ' + muted('&mdash; ' + e(note)) : ''}`);
-      text += `  - ${title}${note ? ' — ' + note : ''}\n    ${href}\n`;
-    }
-  };
-
-  block('Most new work', h.mostNewWork, 'goal', (g) => `${g.count} new ${g.count === 1 ? 'item' : 'items'}`);
-  if (h.mostNewWorkMore) { html += row(ST.hEntry, muted('and ' + h.mostNewWorkMore + ' more')); text += `  and ${h.mostNewWorkMore} more\n`; }
-  block('Disagreements', h.disputes, 'q');
-  if (h.disputesMore) { html += row(ST.hEntry, muted('and ' + h.disputesMore + ' more')); text += `  and ${h.disputesMore} more\n`; }
-  block('Open questions with a first answer', h.firstAnswers, 'q');
-  if (h.firstAnswersMore) { html += row(ST.hEntry, muted('and ' + h.firstAnswersMore + ' more')); text += `  and ${h.firstAnswersMore} more\n`; }
-  block('New goals', h.newGoals, 'goal');
-  if (h.newGoalsMore) { html += row(ST.hEntry, muted('and ' + h.newGoalsMore + ' more')); text += `  and ${h.newGoalsMore} more\n`; }
-
-  return { html, text: text + '\n' };
+// A 26×26 coloured square with a white glyph. Rendered as a table cell with both the
+// `bgcolor` attribute and an inline background so it shows when images/CSS are stripped.
+function iconCell(kind) {
+  const ic = ICONS[kind] || ICONS.added;
+  const fs = ic.ch === 'Aa' ? 13 : 18;
+  return `<td width="26" valign="top" style="width:26px;padding:1px 0 0;">`
+    + `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="26" style="width:26px;"><tr>`
+    + `<td align="center" bgcolor="${ic.color}" width="26" height="26" style="width:26px;height:26px;background:${ic.color};border-radius:4px;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:${fs}px;line-height:26px;font-weight:bold;text-align:center;" aria-hidden="true">${ic.ch}</td>`
+    + `</tr></table></td>`;
+}
+// A row of [icon][gap][body]; `body` is already HTML.
+function iconRow(kind, bodyHtml, tdStyle) {
+  return `<tr><td style="${tdStyle}"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>`
+    + iconCell(kind)
+    + `<td width="10" style="width:10px;">&nbsp;</td>`
+    + `<td valign="top">${bodyHtml}</td>`
+    + `</tr></table></td></tr>`;
 }
 
-// ── Rendering: an answer and an item (a question with its answers) ─────────────
-function renderAnswerInner(ans) {
-  // comment on its own line; the paper title, publisher and date on the line below.
-  let html = '';
-  let text = '';
-  if (ans.comment) { html += `<div style="${ST.comment}">${e(ans.comment)}</div>`; text += `      ${ans.comment}\n`; }
-  const u = safeUrl(ans.url);
-  const titleText = ans.title || (u || '');
-  const metaBits = [];
-  const titleHtml = titleText ? (u ? `<a href="${e(u)}" style="${ST.paperLink}">${e(titleText)}</a>` : `${e(titleText)}`) : '';
-  if (titleHtml) metaBits.push(titleHtml);
-  if (ans.publisher) metaBits.push(e(ans.publisher));
-  if (ans.publishedOn) metaBits.push(e(ans.publishedOn));
-  if (metaBits.length) {
-    html += `<div style="${ST.ansMeta}">${metaBits.join(' &middot; ')}</div>`;
-    const tBits = [];
-    if (titleText) tBits.push(titleText + (u ? ` <${u}>` : ''));
-    if (ans.publisher) tBits.push(ans.publisher);
-    if (ans.publishedOn) tBits.push(ans.publishedOn);
-    text += `      ${tBits.join(' · ')}\n`;
+// ── Counts (icon lines) ───────────────────────────────────────────────────────
+function renderCounts(section) {
+  const c = section.digest.counts;
+  const t = totalsOf(section.digest);
+  const p = c.papers;
+  const fromPapers = p.total ? `, from ${plur(p.total, 'paper')}` : '';
+  const lines = []; // { kind, html, text, split? }
+  const bold = (n) => `<strong>${n}</strong>`;
+
+  // The email shows "from N papers" on the new-questions line; the recent/older split is
+  // page-only (CommunityChanges), to keep the email to a few plain lines.
+  if (c.newQuestions) {
+    lines.push({ kind: 'added', html: `${bold(c.newQuestions)} new ${c.newQuestions === 1 ? 'question' : 'questions'}${fromPapers}`, text: `+ ${plur(c.newQuestions, 'new question')}${p.total ? `, from ${plur(p.total, 'paper')}` : ''}` });
+  }
+  if (c.newAnswersOnExisting) {
+    const n = c.newAnswersOnExisting;
+    if (c.newQuestions) lines.push({ kind: 'added', html: `${bold(n)} new ${n === 1 ? 'answer' : 'answers'} on existing questions`, text: `+ ${plur(n, 'new answer')} on existing questions` });
+    else lines.push({ kind: 'added', html: `${bold(n)} new ${n === 1 ? 'answer' : 'answers'}${fromPapers}`, text: `+ ${plur(n, 'new answer')}${p.total ? `, from ${plur(p.total, 'paper')}` : ''}` });
+  }
+  if (t.firstAnswers) lines.push({ kind: 'answered', html: `${bold(t.firstAnswers)} open ${t.firstAnswers === 1 ? 'question' : 'questions'} got a first answer`, text: `✓ ${t.firstAnswers} open ${t.firstAnswers === 1 ? 'question got' : 'questions got'} a first answer` });
+  if (t.disagreements) lines.push({ kind: 'disagrees', html: `${bold(t.disagreements)} new ${t.disagreements === 1 ? 'disagreement' : 'disagreements'} with earlier work`, text: `≠ ${t.disagreements} new ${t.disagreements === 1 ? 'disagreement' : 'disagreements'} with earlier work` });
+  if (t.moved) lines.push({ kind: 'moved', html: `${bold(t.moved)} ${t.moved === 1 ? 'question' : 'questions'} moved`, text: `→ ${plur(t.moved, 'question')} moved` });
+  if (t.reworded) lines.push({ kind: 'reworded', html: `${bold(t.reworded)} ${t.reworded === 1 ? 'question or answer' : 'questions or answers'} reworded`, text: `Aa ${t.reworded} ${t.reworded === 1 ? 'question or answer' : 'questions or answers'} reworded` });
+  if (t.removed) lines.push({ kind: 'removed', html: `${bold(t.removed)} ${t.removed === 1 ? 'question or answer' : 'questions or answers'} removed`, text: `− ${t.removed} ${t.removed === 1 ? 'question or answer' : 'questions or answers'} removed` });
+  if (t.broughtBack) lines.push({ kind: 'added', html: `${bold(t.broughtBack)} ${t.broughtBack === 1 ? 'question' : 'questions'} brought back`, text: `+ ${plur(t.broughtBack, 'question')} brought back` });
+
+  let html = '', text = '';
+  for (const ln of lines) {
+    html += iconRow(ln.kind, `<div style="${ST.countText}">${ln.html}</div>`, 'padding:4px 0;');
+    text += `${ln.text}\n`;
   }
   return { html, text };
 }
 
-function renderItem(item, baseUrl) {
-  const href = conceptUrl(baseUrl, item.conceptId, item.path);
-  const chips = [];
-  if (item.isOpen) chips.push('Open question');
-  if (item.newPaperOnExisting) chips.push('New paper on an existing question');
-  if (item.answers.some((a) => a.dispute)) chips.push('Dispute');
-  const chipHtml = chips.map((c) => ` <span style="${ST.chip}">${e(c)}</span>`).join('');
-  let inner = `<div style="${ST.q}"><a href="${e(href)}" style="${ST.link}">${e(item.questionText)}</a>${chipHtml}</div>`;
-  let text = `  ${item.questionText}${chips.length ? ' [' + chips.join(', ') + ']' : ''}\n    ${href}\n`;
-  for (const ans of item.answers) {
-    const r = renderAnswerInner(ans);
-    inner += r.html;
-    text += r.text;
+// A one-line plain summary (minimal form, and the plain-text part): the first few count
+// phrases without icons.
+function summaryPhrases(d) {
+  const c = d.counts, t = totalsOf(d);
+  const out = [];
+  if (c.newQuestions) out.push(plur(c.newQuestions, 'new question'));
+  if (c.newAnswersOnExisting) out.push(plur(c.newAnswersOnExisting, 'new answer'));
+  if (t.firstAnswers) out.push(`${t.firstAnswers} first ${t.firstAnswers === 1 ? 'answer' : 'answers'}`);
+  if (t.disagreements) out.push(plur(t.disagreements, 'disagreement'));
+  if (t.moved) out.push(`${t.moved} moved`);
+  if (t.reworded) out.push(`${t.reworded} reworded`);
+  if (t.removed) out.push(`${t.removed} removed`);
+  if (t.broughtBack) out.push(`${t.broughtBack} brought back`);
+  return out;
+}
+function summaryLine(d) {
+  const ph = summaryPhrases(d).slice(0, 3);
+  return ph.length ? ph.join(', ') + '.' : '';
+}
+
+// ── Highlights (topChanges) ───────────────────────────────────────────────────
+function paperMeta(paper) {
+  const u = safeUrl(paper.url);
+  const titleText = paper.title || (u || '');
+  const bits = [];
+  const tBits = [];
+  if (titleText) { bits.push(u ? `<a href="${e(u)}" style="${ST.paperLink}">${e(titleText)}</a>` : e(titleText)); tBits.push(titleText + (u ? ` <${u}>` : '')); }
+  if (paper.publisher) { bits.push(e(paper.publisher)); tBits.push(paper.publisher); }
+  if (paper.publishedOn) { bits.push(e(paper.publishedOn)); tBits.push(paper.publishedOn); }
+  return { html: bits.length ? `<div style="${ST.ansMeta}">${bits.join(' &middot; ')}</div>` : '', text: tBits.length ? `    ${tBits.join(' · ')}\n` : '' };
+}
+
+function renderHighlights(section, baseUrl, maxEntries) {
+  const all = section.digest.topChanges || [];
+  if (!all.length) return { html: '', text: '' };
+  // When we can show fewer than all, keep the maxEntries LOWEST-rank entries (the fixed
+  // picking order), then show them in kind order (the order topChanges is returned in).
+  let tc = all;
+  if (all.length > maxEntries) {
+    const keep = new Set(all.slice().sort((x, y) => (x.rank || 999) - (y.rank || 999)).slice(0, maxEntries));
+    tc = all.filter((en) => keep.has(en));
   }
-  const html = `<tr><td style="${ST.itemWrapTd}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="${ST.itemBar}">${inner}</td></tr></table></td></tr>`;
+  // "Changes" only when the digest holds nothing more AND we are showing every entry here.
+  const heading = (section.digest.topChangesAreAll && tc.length === all.length) ? 'Changes' : 'Highlights';
+  let html = row(ST.head, e(heading));
+  let text = `${heading.toUpperCase()}\n`;
+  tc.forEach((en, idx) => {
+    const ic = ICONS[en.type] || ICONS.added;
+    const href = highlightHref(section, baseUrl, en);
+    const linkHtml = href ? `<a href="${e(href)}" style="${ST.link}">${e(en.text)}</a>` : e(en.text);
+    let body = `<div style="${FF}${ST.hLabel}color:${ic.color};">${e(en.label)}</div>`
+      + `<div style="${ST.hText}">${linkHtml}</div>`;
+    if (en.finding) body += `<div style="${ST.finding}">${e(en.finding)}</div>`;
+    if (en.paper) body += paperMeta(en.paper).html;
+    // The heading already has a bottom border; the first entry drops its top border so
+    // there are not two lines close together under the heading.
+    html += iconRow(en.type, body, idx === 0 ? 'padding:12px 0;' : 'padding:12px 0;border-top:1px solid #e2ded6;');
+    text += `  [${en.label}] ${en.text}\n`;
+    if (en.finding) text += `    ${en.finding}\n`;
+    if (en.paper) text += paperMeta(en.paper).text;
+    if (href) text += `    ${href}\n`;
+  });
   return { html, text };
 }
 
-function groupHeading(group, baseUrl) {
-  if (group.goalText == null) {
-    return { html: row(ST.goalHead, '<strong>At the top level</strong>'), text: 'At the top level\n' };
-  }
-  const href = conceptUrl(baseUrl, group.goalConceptId, group.goalPath);
-  const under = group.parentGoalText ? ` <span style="font-size:15px;color:#6b6b6b;">under ${e(group.parentGoalText)}</span>` : '';
-  const html = row(ST.goalHead, `<a href="${e(href)}" style="${ST.link}font-weight:bold;">${e(group.goalText)}</a>${under}`);
-  return { html, text: `${group.goalText}${group.parentGoalText ? ' (under ' + group.parentGoalText + ')' : ''}\n  ${href}\n` };
+// ── Section chrome ─────────────────────────────────────────────────────────
+function sectionTopRows(section) {
+  const html = row(ST.title, e(section.title)) + row(ST.dates, e(formatPeriod(section.periodFrom, section.periodTo)));
+  const text = `${section.title}\n${formatPeriod(section.periodFrom, section.periodTo)}\n`;
+  return { html, text };
 }
-
-// Render "All changes" within a byte budget (HTML bytes of this block). Cuts after a
-// complete question; shows a "N more changes under M goals" line when it stops.
-function renderAllChanges(section, budgetBytes, baseUrl) {
-  const groups = section.digest.groups;
-  const totalItems = groups.reduce((n, g) => n + g.items.length, 0);
-  if (!groups.length) return { html: '', text: '', moreChanges: 0, moreGoals: 0 };
-
-  const headHtml = row(ST.head, 'All changes');
-  let html = headHtml;
-  let text = 'ALL CHANGES\n';
-  let used = B(headHtml);
-  let fullyShownGoals = 0;
-  let shownItems = 0;
-  let stopped = false;
-
-  for (const g of groups) {
-    const head = groupHeading(g, baseUrl);
-    const itemParts = g.items.map((it) => renderItem(it, baseUrl));
-    const fullHtml = head.html + itemParts.map((p) => p.html).join('');
-    const fullBytes = B(fullHtml);
-    if (used + fullBytes <= budgetBytes) {
-      html += fullHtml;
-      text += head.text + itemParts.map((p) => p.text).join('');
-      used += fullBytes;
-      fullyShownGoals++;
-      shownItems += g.items.length;
-      continue;
-    }
-    // Whole group does not fit — show its heading and as many whole questions as fit.
-    const headBytes = B(head.html);
-    if (used + headBytes <= budgetBytes) {
-      let partHtml = head.html, partText = head.text, partBytes = headBytes, here = 0;
-      for (const p of itemParts) {
-        const pb = B(p.html);
-        if (used + partBytes + pb > budgetBytes) break;
-        partHtml += p.html; partText += p.text; partBytes += pb; here++;
-      }
-      if (here > 0) { html += partHtml; text += partText; used += partBytes; shownItems += here; }
-    }
-    stopped = true;
-    break;
-  }
-
-  let moreChanges = 0, moreGoals = 0;
-  if (stopped || shownItems < totalItems) {
-    moreChanges = totalItems - shownItems;
-    moreGoals = groups.length - fullyShownGoals;
-    const url = sectionSeeUrl(section, baseUrl);
-    html += row(ST.moreLine, `${moreChanges} more ${moreChanges === 1 ? 'change' : 'changes'} under ${moreGoals} ${moreGoals === 1 ? 'goal' : 'goals'}. <a href="${e(url)}" style="${ST.link}">See them all on Orca</a>`);
-    text += `  ${moreChanges} more ${moreChanges === 1 ? 'change' : 'changes'} under ${moreGoals} ${moreGoals === 1 ? 'goal' : 'goals'}: ${url}\n`;
-  }
-  return { html, text, moreChanges, moreGoals };
-}
-
-// ── Rendering: "Edits to the graph" (each kind capped at EDIT_CAP) ─────────────
-function renderEdits(section, baseUrl) {
-  const ed = section.digest.edits;
-  const seeUrl = sectionSeeUrl(section, baseUrl);
-  const qlink = (x) => `<a href="${e(conceptUrl(baseUrl, x.conceptId, x.path))}" style="${ST.link}">${e(x.questionText)}</a>`;
-  let html = '';
-  let text = '';
-  let any = false;
-
-  const capped = (list, render, moreWord) => {
-    for (const x of list.slice(0, EDIT_CAP)) { const r = render(x); html += r.html; text += r.text; any = true; }
-    if (list.length > EDIT_CAP) {
-      const n = list.length - EDIT_CAP;
-      html += row(ST.editCount, `and ${n} more ${moreWord}. <a href="${e(seeUrl)}" style="${ST.link}">See them all on Orca</a>`);
-      text += `  and ${n} more ${moreWord}: ${seeUrl}\n`;
-      any = true;
-    }
-  };
-
-  capped(ed.moved, (m) => {
-    const toG = m.toGoal ? e(m.toGoal) : 'the top level';
-    const fromG = m.fromGoalRemoved ? 'a goal since removed' : (m.fromGoal ? e(m.fromGoal) : 'the top level');
-    return {
-      html: row(ST.editRow, `${qlink(m)} ${muted('moved from')} ${fromG} ${muted('to')} ${toG}`),
-      text: `  Moved: ${m.questionText} (from ${m.fromGoalRemoved ? 'a goal since removed' : (m.fromGoal || 'the top level')} to ${m.toGoal || 'the top level'})\n    ${conceptUrl(baseUrl, m.conceptId, m.path)}\n`,
-    };
-  }, 'moved questions');
-
-  capped(ed.reworded, (r) => {
-    // Phase 81a: an erased wording reads "earlier wording removed" (identical to the
-    // "What changed" page); when the newer wording was erased, link the current name.
-    const fromTxt = r.from == null ? 'earlier wording removed' : r.from;
-    const toTxt = r.to == null ? (r.questionText || '') : r.to;
-    const fromHtml = r.from == null ? muted(e(fromTxt)) : e(fromTxt);
-    return {
-      html: row(ST.editRow, `${muted('Reworded:')} ${fromHtml} &rarr; <a href="${e(conceptUrl(baseUrl, r.conceptId, r.path))}" style="${ST.link}">${e(toTxt)}</a>`),
-      text: `  Reworded: "${fromTxt}" → "${toTxt}"\n    ${conceptUrl(baseUrl, r.conceptId, r.path)}\n`,
-    };
-  }, 'reworded questions');
-
-  capped(ed.editedAnswers, (a) => ({
-    html: row(ST.editRow, `Edited an answer on ${qlink(a)} ${muted('(' + e(a.fields.join(', ')) + ')')}`),
-    text: `  Edited an answer on: ${a.questionText} (${a.fields.join(', ')})\n    ${conceptUrl(baseUrl, a.conceptId, a.path)}\n`,
-  }), 'edited answers');
-
-  const countLines = [];
-  if (ed.questionsRemoved) countLines.push(`${plur(ed.questionsRemoved, 'question')} removed`);
-  if (ed.answersRemoved) countLines.push(`${plur(ed.answersRemoved, 'answer')} removed`);
-  if (ed.questionsBroughtBack) countLines.push(`${plur(ed.questionsBroughtBack, 'question')} brought back`);
-  if (ed.tagsOrRaisedByChanged) countLines.push(`${ed.tagsOrRaisedByChanged} with tag or raised-by changes`);
-  if (countLines.length) { html += row(ST.editCount, e(countLines.join('; ')) + '.'); text += `  ${countLines.join('; ')}.\n`; any = true; }
-
-  if (!any) return { html: '', text: '' };
-  return { html: row(ST.head, 'Edits to the graph') + html, text: 'EDITS TO THE GRAPH\n' + text };
-}
-
-function reasonLine(section) {
-  const name = section.title;
-  if (section.frequency === 'weekly') return `You asked for weekly emails about ${name}.`;
-  if (section.frequency === 'daily') return `You asked for daily emails about ${name}.`;
-  return `You asked to hear about every change to ${name}.`;
-}
-
 function buttonRow(section, baseUrl) {
   const url = sectionSeeUrl(section, baseUrl);
-  const label = sectionSeeLabel(section);
+  const label = 'See all changes on Orca';
   return row(ST.buttonTd, `<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td style="${ST.buttonBorder}"><a href="${e(url)}" style="${ST.buttonA}">${e(label)}</a></td></tr></table>`);
 }
-
-// A section's fixed header rows (everything but the "All changes" block and button).
-function sectionTopRows(section) {
-  const html = row(ST.title, e(section.title)) + row(ST.dates, e(formatPeriod(section.periodFrom, section.periodTo))) + row(ST.counts, e(countsSentence(section.digest.counts)));
-  const text = `${section.title}\n${formatPeriod(section.periodFrom, section.periodTo)}\n${countsSentence(section.digest.counts)}\n\n`;
-  return { html, text };
-}
-
 const panel = (inner) => `<tr><td style="${ST.panel}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${inner}</table></td></tr>`;
 
-// The minimal form of a section: title, dates, summary and the "See ..." button only.
+function renderSectionFull(section, maxHighlights, baseUrl) {
+  const top = sectionTopRows(section);
+  const counts = renderCounts(section);
+  const hi = renderHighlights(section, baseUrl, maxHighlights);
+  const btn = buttonRow(section, baseUrl);
+  const html = panel(top.html + counts.html + hi.html + btn);
+  const text = `${top.text}${counts.text}${counts.text ? '\n' : ''}${hi.text}${hi.text ? '\n' : ''}See all changes on Orca: ${sectionSeeUrl(section, baseUrl)}\n\n`;
+  return { html, text };
+}
 function renderSectionMinimal(section, baseUrl) {
   const top = sectionTopRows(section);
-  const html = panel(top.html + buttonRow(section, baseUrl));
-  const text = `${top.text}${sectionSeeLabel(section)}: ${sectionSeeUrl(section, baseUrl)}\n\n`;
+  const sum = summaryLine(section.digest);
+  const html = panel(top.html + (sum ? row(ST.summary, e(sum)) : '') + buttonRow(section, baseUrl));
+  const text = `${top.text}${sum ? sum + '\n' : ''}See all changes on Orca: ${sectionSeeUrl(section, baseUrl)}\n\n`;
   return { html, text };
 }
 
@@ -403,16 +326,22 @@ function buildSubject(sections) {
   return cleanSubject(`Updates in ${shortenName(sections[0].title)}`);
 }
 
+function reasonLine(section) {
+  // Phase 80c: a followed question's name can end with "?"/"!"/"." — do not add a second
+  // full stop, and shorten a long name (~100 chars) with shortenName (which ends in "…").
+  const name = shortenName(section.title, 100);
+  const dot = /[.?!…]$/.test(name) ? '' : '.';
+  if (section.frequency === 'weekly') return `You asked for weekly emails about ${name}${dot}`;
+  if (section.frequency === 'daily') return `You asked for daily emails about ${name}${dot}`;
+  return `You asked to hear about every change to ${name}${dot}`;
+}
+
 // ── Top-level builder ────────────────────────────────────────────────────────
 function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddress = '', sizeLimit = SIZE_LIMIT }) {
   baseUrl = (baseUrl || '').replace(/\/+$/, '');
-  // Phase 81b: the postal address comes from the sender (UPDATE_EMAILS_POSTAL_ADDRESS);
-  // it is one line. Trim it; empty means no address row.
   postalAddress = String(postalAddress == null ? '' : postalAddress).replace(/\s+/g, ' ').trim();
   const subject = buildSubject(sections);
 
-  // Document chrome (fluid table: width 100%, max-width 600px; viewport meta so phones
-  // do not scroll sideways).
   const docOpen = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${e(subject)}</title></head>`
     + `<body style="margin:0;padding:0;background:#faf9f7;">`
     + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#faf9f7;"><tr><td align="center" style="padding:16px 8px 32px;">`
@@ -420,8 +349,7 @@ function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddres
   const docClose = `</table></td></tr></table></body></html>`;
   const wordmark = row(ST.wordmark, 'orca');
 
-  // Footer (below the white panels). With more than 5 sections, collapse the per-section
-  // "You asked for ..." lines into one (fix 2).
+  // Footer. With more than 5 sections, collapse the per-section "You asked for ..." lines.
   let reasonHtml, reasonText;
   if (sections.length > 5) {
     const hasQ = sections.some((s) => s.kind === 'question');
@@ -445,32 +373,22 @@ function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddres
 
   const chromeBytes = B(docOpen) + B(wordmark) + B(footer) + B(docClose);
 
-  // About 16px of page background between the white panels and before the tail line
-  // (fix 3). A spacer row in the max-width table (no background → page colour shows).
+  // ~16px of page background between the panels and before the tail line.
   const gapRow = '<tr><td height="16" style="height:16px;line-height:16px;font-size:1px;">&nbsp;</td></tr>';
   const gapBytes = B(gapRow);
 
-  // Pre-measure each section's fixed (non-All-changes) and minimal forms.
+  const maxHighlights = sections.length === 1 ? 8 : 4;
   const prepared = sections.map((s) => {
-    const top = sectionTopRows(s);
-    const glance = renderAtAGlance(s, baseUrl);
-    const edits = renderEdits(s, baseUrl);
-    const btn = buttonRow(s, baseUrl);
-    const fixedHtml = panel(top.html + glance.html + edits.html + btn); // without All-changes
+    const full = renderSectionFull(s, maxHighlights, baseUrl);
     const minimal = renderSectionMinimal(s, baseUrl);
-    const hasGroups = s.digest.groups.length > 0;
-    return { s, top, glance, edits, btn, fixedBytes: B(fixedHtml), minimalBytes: B(minimal.html), minimal, hasGroups };
+    return { s, full, minimal, fullBytes: B(full.html), minimalBytes: B(minimal.html) };
   });
 
-  // The tail line shown when some sections are left over. Measured at the widest count
-  // as an upper bound for reservations.
   const tailLineHtml = (n) => row(ST.footer, `and ${n} more followed ${n === 1 ? 'question' : 'questions'}. <a href="${e(profileUrl)}" style="${ST.link}">See them on Orca</a>`);
   const tailBytes = B(tailLineHtml(prepared.length));
 
-  // Fix 1: work out showCount — the largest number of LEADING sections whose minimal
-  // forms fit together with the chrome, the inter-panel gaps, and the tail line (when
-  // sections are left over). Scanning all counts handles the tail dropping out when the
-  // whole set fits.
+  // showCount = the most LEADING sections whose minimal forms fit with the chrome, the
+  // inter-panel gaps and the tail line (when sections are left over).
   const baseUsedFor = (c) => {
     const tail = c < prepared.length;
     const partCount = c + (tail ? 1 : 0);
@@ -481,14 +399,13 @@ function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddres
   };
   let showCount = 0;
   for (let c = 1; c <= prepared.length; c++) if (baseUsedFor(c) <= sizeLimit) showCount = c;
-  if (showCount === 0 && prepared.length > 0) showCount = 1; // always show at least one
+  if (showCount === 0 && prepared.length > 0) showCount = 1;
 
   const hasTail = showCount < prepared.length;
   const partCount = showCount + (hasTail ? 1 : 0);
   const fixedGaps = Math.max(0, partCount - 1) * gapBytes;
   let minimalsSum = 0;
   for (let j = 0; j < showCount; j++) minimalsSum += prepared[j].minimalBytes;
-  // Room left to upgrade leading sections from minimal to full.
   const extra = Math.max(0, sizeLimit - chromeBytes - fixedGaps - (hasTail ? tailBytes : 0) - minimalsSum);
 
   const bodyParts = [];
@@ -496,16 +413,11 @@ function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddres
   let spent = 0;
   for (let i = 0; i < showCount; i++) {
     const p = prepared[i];
-    const availableForThisSection = p.minimalBytes + (extra - spent);
-    const needFull = p.fixedBytes + (p.hasGroups ? AC_MIN_RESERVE : 0);
-    if (availableForThisSection >= needFull) {
-      // Full form; the All-changes budget leaves AC_MIN_RESERVE so its "more" line fits.
-      const acBudget = Math.max(0, availableForThisSection - p.fixedBytes - AC_MIN_RESERVE);
-      const ac = renderAllChanges(p.s, acBudget, baseUrl);
-      const html = panel(p.top.html + p.glance.html + ac.html + p.edits.html + p.btn);
-      bodyParts.push(html);
-      bodyText += p.top.text + p.glance.text + ac.text + (ac.text ? '\n' : '') + p.edits.text + (p.edits.text ? '\n' : '') + `${sectionSeeLabel(p.s)}: ${sectionSeeUrl(p.s, baseUrl)}\n\n`;
-      spent += B(html) - p.minimalBytes;
+    const upgradeCost = p.fullBytes - p.minimalBytes;
+    if (upgradeCost <= extra - spent) {
+      bodyParts.push(p.full.html);
+      bodyText += p.full.text;
+      spent += upgradeCost;
     } else {
       bodyParts.push(p.minimal.html);
       bodyText += p.minimal.text;
@@ -523,4 +435,4 @@ function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddres
   return { subject, html, text };
 }
 
-module.exports = { buildUpdateEmail, countsSentence, digestWorthSending, shortenName, formatPeriod, SIZE_LIMIT };
+module.exports = { buildUpdateEmail, digestWorthSending, shortenName, formatPeriod, ICONS, SIZE_LIMIT };

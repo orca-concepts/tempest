@@ -268,9 +268,9 @@ Mockup: `docs/mockups/graph-view.png` (layout reference only).
 ### Endpoint
 `GET /api/concepts/graph?communityId=&rootConceptId=` (guest-accessible)
 - `communityId` required. `rootConceptId` optional: when given, return only that root's graph; otherwise every root in the community.
-- Returns `{ mode, truncated, nodes: [{ edgeId, parentEdgeId, conceptId, name, graphPath, childCount, linkCount, saveCount (open only), sortDate (curated only), answers: [...] (curated only) }] }`.
+- Returns `{ mode, truncated, totalQuestions (only when truncated), nodes: [{ edgeId, parentEdgeId, conceptId, name, graphPath, childCount, linkCount, saveCount (open only), sortDate (curated only), answers: [...] (curated only) }] }`.
 - Implementation: a small, fixed number of queries (edges by path prefix or community, one answers query, one sort-date pass reusing the 72b logic) — no per-node queries. `parentEdgeId` is derived in code from `graph_path` (the edge whose child is `graph_path[last]` with path `graph_path[0..last-1]`).
-- Cap at 2000 edges; set `truncated: true` if hit (the overlay shows a one-line note).
+- Cap at 10000 edges (raised from 2000 in December 2026); set `truncated: true` if hit, and in that case add `totalQuestions` (the true count in scope, one extra count query) so the overlay can note "first N of TOTAL".
 - Register before the `/:id` route in `routes/concepts.js`.
 
 ### Frontend

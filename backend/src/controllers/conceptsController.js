@@ -2954,9 +2954,12 @@ const conceptsController = {
   // of graph size (no per-node queries): one community-mode lookup, an optional
   // root-validation lookup, one edges query (with correlated count subqueries),
   // and — in curated — one answers query. parentEdgeId and sortDate are derived
-  // in JS. Capped at 2000 edges (truncated: true if hit).
+  // in JS. Capped at 10000 edges (truncated: true if hit; raised from 2000 in
+  // December 2026 so a large community shows every question). When the cap is
+  // hit we also return totalQuestions (the true count in scope) via one extra
+  // count query, run only in that case.
   getGraph: async (req, res) => {
-    const GRAPH_EDGE_CAP = 2000;
+    const GRAPH_EDGE_CAP = 10000;
     try {
       const cid = parseInt(req.query.communityId, 10);
       if (!cid || isNaN(cid)) {
@@ -3155,7 +3158,35 @@ const conceptsController = {
         }
       }
 
-      res.json({ mode, truncated, nodes });
+      // Only when the cap was hit: count the questions in scope with exactly
+      // the same conditions as the edges query (same community/root scope, not
+      // hidden, not deleted), so the overlay can show "first N of TOTAL".
+      const payload = { mode, truncated, nodes };
+      if (truncated) {
+        let totalResult;
+        if (rootConceptId) {
+          totalResult = await pool.query(
+            `SELECT COUNT(*)::int AS n
+               FROM edges e
+               JOIN concepts c ON c.id = e.child_id
+              WHERE ((e.parent_id IS NULL AND e.child_id = $1) OR e.graph_path[1] = $1)
+                AND e.is_hidden = false AND e.deleted_at IS NULL`,
+            [rootConceptId]
+          );
+        } else {
+          totalResult = await pool.query(
+            `SELECT COUNT(*)::int AS n
+               FROM edges e
+               JOIN concepts c ON c.id = e.child_id
+              WHERE c.community_id = $1
+                AND e.is_hidden = false AND e.deleted_at IS NULL`,
+            [cid]
+          );
+        }
+        payload.totalQuestions = totalResult.rows[0].n;
+      }
+
+      res.json(payload);
     } catch (error) {
       console.error('Error fetching graph:', error);
       res.status(500).json({ error: 'Internal server error' });

@@ -328,7 +328,7 @@ const GraphViewOverlay = ({
         <div style={styles.main}>
           <div style={styles.toolbar}>
             <span style={styles.countLabel}>
-              {nodes.length} question{nodes.length !== 1 ? 's' : ''}
+              {nodes.length.toLocaleString('en-US')} question{nodes.length !== 1 ? 's' : ''}
             </span>
             <div style={styles.toolbarButtons}>
               <button onClick={collapseAll} style={styles.toolbarButton}>Collapse all</button>
@@ -337,7 +337,9 @@ const GraphViewOverlay = ({
           </div>
           {data.truncated && (
             <div style={styles.truncationNote}>
-              This graph is large; only the first {nodes.length} questions are shown.
+              This graph is very large. Showing the first {nodes.length.toLocaleString('en-US')} of{' '}
+              {(data.totalQuestions || nodes.length).toLocaleString('en-US')} questions, so the deepest
+              ones, and their papers, are left out of the counts below.
             </div>
           )}
           <div style={styles.treesContainer}>

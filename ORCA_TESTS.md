@@ -427,7 +427,7 @@ response fields no longer exist.
 - [ ] `parentEdgeId` links every non-root node to the edge whose child is `graph_path[last]` with path `graph_path[0..last-1]`; root nodes have `parentEdgeId: null`
 - [ ] 400 without `communityId`; 404 when `rootConceptId` is not a live root of that community
 - [ ] The number of SQL queries is small and fixed regardless of graph size (mode lookup + optional root validation + one edges query + one curated answers query; no per-node queries). Verified: identical count for a 5-node and a 50-node root scope (4 each with `rootConceptId`)
-- [ ] Capped at 2000 edges with `truncated: true` when hit (ordered shallow-to-deep so dropped rows are the deepest leaves)
+- [ ] Capped at 10000 edges (raised from 2000 in December 2026) with `truncated: true` when hit (ordered shallow-to-deep so dropped rows are the deepest leaves); when hit, `totalQuestions` is also returned (the true count in scope, same conditions as the edges query)
 
 ### Frontend (`GraphViewOverlay.jsx`)
 - [ ] A "Graph" button in the page header on the community root page and on question pages, both modes, guests included, opens the overlay

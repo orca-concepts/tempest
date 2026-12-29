@@ -73,7 +73,10 @@ function startBatch(client, { communityId, userId, source, action, importRunId =
         const params = [];
         let p = 1;
         for (const e of slice) {
-          rows.push(`($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::int[], $${p++}, $${p++}::jsonb, $${p++}::jsonb)`);
+          // Phase 82a: `reason` and `new_angle` (filled in later on the event object,
+          // like `before`/`after`, by the caller). `reason` is read at flush time so a
+          // controller can set recorder.add(evt) then evt.reason = '…'.
+          rows.push(`($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::int[], $${p++}, $${p++}::jsonb, $${p++}::jsonb, $${p++}, $${p++}::jsonb)`);
           params.push(
             batchId,
             communityId,
@@ -84,12 +87,14 @@ function startBatch(client, { communityId, userId, source, action, importRunId =
             e.path == null ? null : '{' + e.path.join(',') + '}',
             e.questionText == null ? null : e.questionText,
             e.before === undefined || e.before === null ? null : JSON.stringify(e.before),
-            e.after === undefined || e.after === null ? null : JSON.stringify(e.after)
+            e.after === undefined || e.after === null ? null : JSON.stringify(e.after),
+            e.reason === undefined || e.reason === null ? null : e.reason,
+            e.newAngle === undefined || e.newAngle === null ? null : JSON.stringify(e.newAngle)
           );
         }
         await client.query(
           `INSERT INTO change_events
-             (batch_id, community_id, kind, concept_id, edge_id, link_id, path, question_text, before, after)
+             (batch_id, community_id, kind, concept_id, edge_id, link_id, path, question_text, before, after, reason, new_angle)
            VALUES ${rows.join(', ')}`,
           params
         );
@@ -523,7 +528,39 @@ async function eraseQuestionWording(client, { conceptId, wording }) {
       [u.id, u.questionText, u.before == null ? null : JSON.stringify(u.before), u.after == null ? null : JSON.stringify(u.after)]
     );
   }
+  // Phase 82a: erasing an earlier wording also erases any reason text in the SAME
+  // community that contains that exact wording (a reason a person typed may quote the
+  // question). Set those to '' (an erased reason, treated as "no reason" when shown);
+  // leave already-empty or NULL reasons alone.
+  await client.query(
+    `UPDATE change_events
+        SET reason = ''
+      WHERE community_id = $1 AND reason IS NOT NULL AND reason <> '' AND position($2 IN reason) > 0`,
+    [concept.community_id, wording]
+  );
   return { ok: true, communityId: concept.community_id, eventsChanged: updates.length, storedAnswerDeleted: false };
+}
+
+// Phase 82a: erase a reason a person typed (grouping/moving a set of questions writes
+// ONE reason across several events of one batch). Identified by (batchId, reasonText).
+// Sets reason = '' on every event in that batch whose reason equals that text. Refuses
+// under a legal removal, as the other erasers do. Runs inside the caller's transaction.
+async function eraseChangeReason(client, { batchId, reasonText }) {
+  const bres = await client.query('SELECT id, community_id FROM change_batches WHERE id = $1', [batchId]);
+  if (bres.rows.length === 0) return { ok: false, status: 404, code: 'not_found' };
+  const communityId = bres.rows[0].community_id;
+  const evs = (await client.query(
+    `SELECT id, legal_removal_id FROM change_events
+      WHERE batch_id = $1 AND reason = $2 ORDER BY id FOR UPDATE`,
+    [batchId, reasonText]
+  )).rows;
+  if (evs.length === 0) return { ok: false, status: 409, code: 'nothing_to_erase' };
+  if (evs.some((r) => r.legal_removal_id != null)) return { ok: false, status: 409, code: 'legal_hold' };
+  await client.query(
+    `UPDATE change_events SET reason = '' WHERE batch_id = $1 AND reason = $2`,
+    [batchId, reasonText]
+  );
+  return { ok: true, communityId, eventsChanged: evs.length, storedAnswerDeleted: false };
 }
 
 // Count the OTHER communities (not answers) that hold a visible answer with the same
@@ -782,6 +819,46 @@ async function searchHistory(client, { q = null, username = null }) {
     }
   }
 
+  // ---- Reasons a person typed (Phase 82a) ----
+  // One typed reason spans several events of one batch (e.g. a move of many questions),
+  // so a (batch, reason text) pair is a single search result.
+  const reasonRows = (await client.query(
+    `SELECT ce.batch_id, ce.reason, ce.community_id,
+            MIN(ce.created_at) AS created_at,
+            bool_or(ce.legal_removal_id IS NOT NULL) AS on_legal_hold,
+            COUNT(*)::int AS event_count,
+            cb.user_id AS batch_user_id, ubu.username AS batch_username
+       FROM change_events ce
+       JOIN change_batches cb ON cb.id = ce.batch_id
+       LEFT JOIN users ubu ON ubu.id = cb.user_id
+      WHERE ce.reason IS NOT NULL AND ce.reason <> '' AND cb.source = 'user'
+      GROUP BY ce.batch_id, ce.reason, ce.community_id, cb.user_id, ubu.username
+      ORDER BY MIN(ce.created_at) DESC`
+  )).rows;
+  for (const r of reasonRows) {
+    if (qOk && !r.reason.toLowerCase().includes(qLower)) continue;
+    if (userId != null && r.batch_user_id !== userId) continue;
+    items.push({
+      targetType: 'change_reason',
+      linkId: null,
+      conceptId: null,
+      batchId: r.batch_id,
+      wording: r.reason,
+      communityName: commMap.get(r.community_id) || null,
+      questionText: null,
+      status: 'change_reason',
+      onLegalHold: r.on_legal_hold,
+      earlierValues: null,
+      wordingText: r.reason,
+      eventCount: r.event_count,
+      addedBy: r.batch_username || null,
+      removedBy: null,
+      addedAt: r.created_at || null,
+      removedAt: null,
+      sortAt: r.created_at,
+    });
+  }
+
   items.sort((a, b) => new Date(b.sortAt) - new Date(a.sortAt));
   const more = items.length > 50;
   return { items: items.slice(0, 50).map(({ sortAt, ...rest }) => rest), more };
@@ -801,4 +878,6 @@ module.exports = {
   eraseQuestionWording,
   countCopiesElsewhere,
   searchHistory,
+  // Phase 82a
+  eraseChangeReason,
 };

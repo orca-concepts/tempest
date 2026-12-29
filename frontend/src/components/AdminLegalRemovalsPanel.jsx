@@ -57,10 +57,12 @@ const AdminLegalRemovalsPanel = () => {
   const eraseGenRef = useRef(0);                           // ignore stale dry-run replies
 
   const FIELD_LABELS = { url: 'Link', title: 'Title', comment: 'Comment', publishedOn: 'Date', publisher: 'Published in' };
-  const histRowKey = (it) => `${it.targetType}:${it.linkId ?? it.conceptId}:${it.wording ?? ''}`;
-  const eraseBody = (it) => (it.targetType === 'answer'
-    ? { targetType: 'answer', linkId: it.linkId }
-    : { targetType: 'question_wording', conceptId: it.conceptId, wording: it.wording });
+  const histRowKey = (it) => `${it.targetType}:${it.linkId ?? it.conceptId ?? it.batchId}:${it.wording ?? ''}`;
+  const eraseBody = (it) => {
+    if (it.targetType === 'answer') return { targetType: 'answer', linkId: it.linkId };
+    if (it.targetType === 'change_reason') return { targetType: 'change_reason', batchId: it.batchId, wording: it.wording };
+    return { targetType: 'question_wording', conceptId: it.conceptId, wording: it.wording };
+  };
 
   const loadData = async () => {
     try {
@@ -733,13 +735,15 @@ const AdminLegalRemovalsPanel = () => {
                 removed: 'Removed answer',
                 under_removed_question: 'Answer under a removed question',
                 earlier_wording: it.targetType === 'answer' ? 'Live answer, earlier wording' : 'Earlier wording',
+                change_reason: 'Reason for a change',
               }[it.status] || it.status;
               const isAnswer = it.targetType === 'answer';
+              const isReason = it.targetType === 'change_reason';
               // Exactly what would be erased: for an answer, each distinct stored value
-              // by field; for a wording, the wording itself.
+              // by field; for a wording/reason, the text itself.
               const eraseRows = isAnswer
                 ? (it.earlierValues || []).map((ev) => ({ label: FIELD_LABELS[ev.field] || ev.field, value: ev.value }))
-                : [{ label: 'Wording', value: it.wordingText || '' }];
+                : [{ label: isReason ? 'Reason' : 'Wording', value: it.wordingText || '' }];
               const expanded = !!histExpanded[key];
               const p = erasePreview && erasePreview.key === key ? erasePreview : null;
               const rowErr = eraseError && eraseError.key === key ? eraseError.message : null;
@@ -751,7 +755,7 @@ const AdminLegalRemovalsPanel = () => {
               return (
                 <div key={key} style={styles.row}>
                   <div style={styles.rowHeader}>
-                    <span style={styles.rowId}>{isAnswer ? `Answer #${it.linkId}` : `Question wording · concept #${it.conceptId}`}</span>
+                    <span style={styles.rowId}>{isAnswer ? `Answer #${it.linkId}` : (isReason ? `Reason for a change · batch #${it.batchId}` : `Question wording · concept #${it.conceptId}`)}</span>
                     <span style={styles.rowMeta}>{statusLabel}</span>
                     {it.communityName && <span style={styles.rowMeta}>{it.communityName}</span>}
                   </div>

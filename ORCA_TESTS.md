@@ -1950,4 +1950,76 @@ empty state and missing-question tab were verified by build + the endpoints they
 - [ ] A 404 shows "This question no longer exists." and a **Close this tab** button (`onCloseTab`, for guests too); other errors keep "Failed to load concept" with **Try again**; a soft-deleted question still shows "This question has been removed."
 - [ ] A `/concept/:id` or `/link/:id` deep link to a question that no longer exists (placement/location 404, or a null tab) falls back to a working tab (first open one, or Root), restores the stored community, and shows the unavailable-link toast — "This question no longer exists." for a 404, else "This question could not be opened."; never a blank page; guests too
 
+## Phase 82 — What changed dashboard, with reasons
+
+Scripted coverage lives in `backend/phase82-test.js` (55 checks, all passing). It
+**refuses to run when `DATABASE_URL` is set** (local-only), drives the real curated
+controllers (group / move / ungroup / import) and `changeDigest.buildDigest` /
+`updateEmail.buildUpdateEmail` directly (no HTTP server, no real email), and cleans up
+every row. Re-run: `node phase82-test.js`. The 78a (57), 79a (42), 80a (48), 80b (106),
+80c (66) and 81 (75) suites still pass; three 79a checks were updated (group-under-new
+is now a GROUPED change, not two moves — documented in the Phase 82 report). `npm run
+build` in `frontend/` passes.
+
+### 82a — Storing reasons
+- [ ] `npm run migrate` runs twice cleanly; `change_events` has nullable `reason TEXT`
+  and `new_angle JSONB`; `history_erasures_target_type_check` allows
+  `answer`/`question_wording`/`change_reason`
+- [ ] `docs/IMPORT_FORMAT.md` documents optional `reason` (1–300) and
+  `new_angle` `{ parent, text 1–200 }`; both fail whole-file validation when malformed
+  (bad type, empty, over length, a `new_angle` parent not in the file or itself)
+- [ ] Import stores `reason` on a created/restored/moved question's event and `new_angle`
+  (parent resolved to an edge id, even when the parent comes later in the file) on a
+  created question's `question_added` event; an unavailable angle parent stores no angle
+- [ ] Re-importing with reasons fills them in on existing events of the same source
+  (dry run reports `counts.reasonsFilled` and changes nothing; the real run fills and
+  writes **no new batch**); it never replaces an existing reason, an erased `''`, a
+  person/baseline/copy event, or a reason on a moved-in-Orca question
+- [ ] `groupUnderNewParent` / `moveIntoSibling` accept an optional `reason` (≤300; 400
+  `reason_too_long`, checked in a dry run); a non-owner and an open community are refused
+  as before; `RestructureBar` has a "Why?" box on both forms and the placeholder reads
+  "New parent question…"
+- [ ] Erasing a `change_reason` (one typed reason across a batch = one search result)
+  sets it to `''` on every matching event, writes a `history_erasures` row with no
+  text, refuses under a legal hold, and is reflected in the admin panel ("Reason for a
+  change"); erasing an earlier wording also clears any reason containing that wording;
+  the data export lists the reasons a user typed (not erased/legally held)
+
+### 82b — The digest
+- [ ] A question still beneath its old parent with a new intermediate above it is
+  **grouped** (one new question between → grouped; two stacked → 2 intermediates; a
+  brought-back question as the intermediate → grouped); a move into an existing sibling,
+  under a new question elsewhere (import), an ungroup, and grouped-then-moved-away are
+  **moves**; grouping at the top level works
+- [ ] `edits.moved`/`totals.moved` hold moves only (each entry carries `reason`);
+  `totals.grouped` / `intermediates` / `newAngles` are added; `counts.newQuestions`
+  leaves out answerless intermediate questions (and counts one with its own answer)
+- [ ] `lists` is returned complete: `disagreements`, `firstAnswers`, `newAngles`,
+  `newQuestions` (by paper + `other`, new answers on existing marked `onExisting`),
+  `grouped` (by old parent, intermediates with reasons), `moved`, and `byParent`;
+  each count reconciles with its list; the digest is deterministic; a scoped digest limits
+  correctly; nothing hidden/deleted/legally-held/erased appears
+- [ ] The API response gains `weeks` (every week with changes, newest first)
+
+### 82c — The page (`CommunityChanges.jsx`)
+- [ ] A dashboard up to 1240px on `#f4f2ed`: count cards (each a `<button>` that opens
+  its complete list in place of the tiles, open card bordered + `aria-pressed`, the list
+  in `?show=`), example tiles (Disagreements, New angles, First answers, New questions,
+  Grouped, Moved), and "All changes by parent question" on the right with coloured count
+  chips; `ChangeIcon` has `angle` (`✦`) and `grouped` (`⊞`); the week `<select>`
+  replaces the Earlier/Later buttons; rows build their contents on open; phone layout
+  (cards two-up, tiles stacked, All changes last); `#q-`/`#goal-` anchors scroll; the
+  nothing-changed-yet message is kept; `npm run build` passes
+
+### 82d — The email (`updateEmail.js`)
+- [ ] The counts show `+ N new questions, from M papers`, `⊞ N questions grouped under M
+  new intermediate questions`, `→ N questions moved to a different parent` (correct
+  singulars); the subject uses the new-questions count; highlights include `grouped` (the
+  intermediate question with its reason as the finding) and `moved` entries; `$&`/`<b>`
+  in a reason survive and are escaped; nothing about new angles
+
+### 82e — Wording
+- [ ] `InfoPage.jsx` Using Orca intro: "An open question holds together …"; 
+  `QuestionExtractionPage.jsx`: "the open questions they serve"; the essay is unchanged
+
 **END OF TESTING CHECKLIST**

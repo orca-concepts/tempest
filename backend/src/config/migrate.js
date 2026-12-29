@@ -1208,6 +1208,14 @@ const createTables = async () => {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_batch ON change_events(batch_id);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_change_events_path ON change_events USING GIN (path);`);
 
+    // Phase 82a: why a question is where it is (grouped/moved/added), and the "new
+    // angle" a newly-added question opens on an existing one. Both nullable: NULL =
+    // none given, '' (empty string, reason only) = a reason that was erased. Both are
+    // treated as "no reason" when shown. The extractor supplies them in the import
+    // file; owners may type a reason when grouping or moving.
+    await client.query(`ALTER TABLE change_events ADD COLUMN IF NOT EXISTS reason TEXT;`);
+    await client.query(`ALTER TABLE change_events ADD COLUMN IF NOT EXISTS new_angle JSONB;`);
+
     // ============================================================
     // Phase 81a: audit log of change-history erasures. An admin can erase the TEXT a
     // user wrote from change_events (a removed answer, or earlier wording) at the
@@ -1219,7 +1227,7 @@ const createTables = async () => {
       CREATE TABLE IF NOT EXISTS history_erasures (
         id SERIAL PRIMARY KEY,
         community_id INTEGER REFERENCES communities(id) ON DELETE CASCADE,
-        target_type VARCHAR(20) NOT NULL CHECK (target_type IN ('answer', 'question_wording')),
+        target_type VARCHAR(20) NOT NULL CHECK (target_type IN ('answer', 'question_wording', 'change_reason')),
         link_id INTEGER,
         concept_id INTEGER,
         events_changed INTEGER NOT NULL,
@@ -1231,6 +1239,11 @@ const createTables = async () => {
       );
     `);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_history_erasures_community ON history_erasures(community_id, erased_at);`);
+    // Phase 82a: a third erase target, 'change_reason'. For a table that already
+    // exists with the Phase 81 CHECK, drop and re-add (idempotent: the DROP always
+    // removes whichever constraint is there, the ADD re-creates the current one).
+    await client.query(`ALTER TABLE history_erasures DROP CONSTRAINT IF EXISTS history_erasures_target_type_check;`);
+    await client.query(`ALTER TABLE history_erasures ADD CONSTRAINT history_erasures_target_type_check CHECK (target_type IN ('answer', 'question_wording', 'change_reason'));`);
 
     // ============================================================
     // Phase 80a: following a curated community or a question for email updates.

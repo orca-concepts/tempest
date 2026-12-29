@@ -225,11 +225,44 @@ function validateFile(file, removeIds) {
           raisedBy = items;
         }
       }
-      qById.set(id, { id, text, parent, tags: q.tags || null, raisedBy });
+      // Phase 82a: optional `reason` (why this question is where it is — why it was
+      // added if it groups others, else why it was moved there) 1–300 chars after
+      // trimming; and optional `new_angle` { parent, text } — a side of an existing
+      // question this one opens (parent must be another question in the file; text
+      // 1–200 chars). Both are validated here; parent existence is checked in the
+      // post-loop pass alongside `parent`.
+      let reason = null;
+      if (q.reason !== undefined && q.reason !== null) {
+        if (typeof q.reason !== 'string') add(id, text, `Question "${id}" reason must be a string.`);
+        else {
+          const rt = q.reason.trim();
+          if (rt.length < 1 || rt.length > 300) add(id, text, `Question "${id}" reason must be 1–300 characters.`);
+          else reason = rt;
+        }
+      }
+      let newAngle = null;
+      if (q.new_angle !== undefined && q.new_angle !== null) {
+        const na = q.new_angle;
+        if (typeof na !== 'object' || Array.isArray(na)) {
+          add(id, text, `Question "${id}" new_angle must be an object { parent, text }.`);
+        } else {
+          const parentRef = na.parent == null ? null : trimmed(na.parent);
+          const naText = typeof na.text === 'string' ? na.text.trim() : '';
+          if (!parentRef) add(id, text, `Question "${id}" new_angle is missing its parent.`);
+          if (naText.length < 1 || naText.length > 200) add(id, text, `Question "${id}" new_angle text must be 1–200 characters.`);
+          if (parentRef && naText.length >= 1 && naText.length <= 200) newAngle = { parent: parentRef, text: naText };
+        }
+      }
+      qById.set(id, { id, text, parent, tags: q.tags || null, raisedBy, reason, newAngle });
     }
     // parent existence + cycles
     for (const q of qById.values()) {
       if (q.parent !== null && !qById.has(q.parent)) add(q.id, q.text, `Question "${q.id}" has a missing parent "${q.parent}".`);
+      // Phase 82a: a new_angle's parent must be ANOTHER question in the file.
+      if (q.newAngle) {
+        if (!qById.has(q.newAngle.parent)) add(q.id, q.text, `Question "${q.id}" new_angle references a missing question "${q.newAngle.parent}".`);
+        else if (q.newAngle.parent === q.id) add(q.id, q.text, `Question "${q.id}" new_angle parent cannot be itself.`);
+      }
     }
     for (const q of qById.values()) {
       const seen = new Set();
@@ -529,7 +562,7 @@ const importController = {
         if (lr.rows.length > 0) lastImport = { createdAt: lr.rows[0].created_at, counts: lr.rows[0].counts };
       }
 
-      const counts = { newQuestions: 0, newAnswers: 0, renamed: 0, moved: 0, answersChanged: 0, tagsChanged: 0, raisedByChanged: 0, conflicts: 0, notInSource: 0, unsafeUrls: 0 };
+      const counts = { newQuestions: 0, newAnswers: 0, renamed: 0, moved: 0, answersChanged: 0, tagsChanged: 0, raisedByChanged: 0, reasonsFilled: 0, conflicts: 0, notInSource: 0, unsafeUrls: 0 };
       const lists = { conflicts: [], notInSource: [], unsafeUrls: [], warnings: [] };
       if (Array.isArray(file.warnings)) for (const w of file.warnings) if (typeof w === 'string') lists.warnings.push(w);
 
@@ -636,6 +669,11 @@ const importController = {
         // needs applying. Titles for raised-by URLs come from a file answer with the
         // same URL (first one wins).
         const pendingRaisedBy = [];
+        // Phase 82a: external ids of questions this import wrote a
+        // question_added/restored/moved event for (so the fill-in pass skips them), and
+        // the new-angles to resolve to parent edge ids after every question is placed.
+        const wroteQuestionEvent = new Set();
+        const pendingAngles = [];
         const fileAnswerTitleByUrl = new Map();
         for (const a of data.aById.values()) {
           if (a.url && !fileAnswerTitleByUrl.has(a.url) && a.title) fileAnswerTitleByUrl.set(a.url, a.title);
@@ -723,19 +761,25 @@ const importController = {
             if (edgeState === 'created') {
               // Rule 7: a truly new question folds its tags (and, via the deferred
               // pass, raised-by) into its question_added event — no separate events.
+              // Phase 82a: the created event stores `reason` and (resolved in a deferred
+              // pass, since the angle's parent may come later in the file) `new_angle`.
               await applyTags(client, 'question', edgeId, q.tags, data.groupByKey, groupMeta, valueId, userId);
               const addedEvt = rec.add({
                 kind: 'question_added', conceptId, edgeId, path: qPath, questionText: q.text,
+                reason: q.reason || null,
                 after: { text: q.text, tags: fileTagsToLabels(q.tags, 'question', data.groupByKey), raisedBy: [] },
               });
               addedQEventByExt.set(q.id, addedEvt);
+              wroteQuestionEvent.add(q.id);
+              if (q.newAngle) pendingAngles.push({ qId: q.id, parentExt: q.newAngle.parent, text: q.newAngle.text });
               if (q.raisedBy) pendingRaisedBy.push({ edgeId, qId: q.id, qText: q.text, conceptId, path: qPath, sourceUrls: q.raisedBy.map((r) => r.url), sourceTitles: raisedByTitleMap(q.raisedBy), mode: 'folded' });
             } else {
               // restored: record what it comes back with (tags, raised-by, answers).
               // matched (rule 8): no question event at all.
               if (edgeState === 'restored') {
                 const payload = await changeHistory.restoredPayload(client, edgeId, conceptId);
-                rec.add({ kind: 'question_restored', conceptId, edgeId, path: qPath, questionText: q.text, after: payload });
+                rec.add({ kind: 'question_restored', conceptId, edgeId, path: qPath, questionText: q.text, reason: q.reason || null, after: payload });
+                wroteQuestionEvent.add(q.id);
               }
               // Any tag change the import makes is its own event (not folded).
               if (q.tags != null) {
@@ -828,9 +872,10 @@ const importController = {
                 // descendant edge ids). Paths from moveEdge are full root-to-this.
                 rec.add({
                   kind: 'question_moved', conceptId: curEdge.child_id, edgeId: curEdge.id,
-                  path: mv.newPath, questionText: q.text,
+                  path: mv.newPath, questionText: q.text, reason: q.reason || null,
                   before: { path: mv.oldPath, affectedEdgeIds: mv.affectedEdgeIds }, after: { path: mv.newPath },
                 });
+                wroteQuestionEvent.add(q.id);
                 // The move rewrote this edge and its mapped descendants; refresh all
                 // live / placement / resolvedEdge state so later questions and
                 // answers attach to the new locations.
@@ -865,6 +910,17 @@ const importController = {
           }
 
           resolvedEdge.set(q.id, { edgeId: curEdge.id, childId: curEdge.child_id, graphPath: curEdge.graph_path || [], deleted: false });
+        }
+
+        // Phase 82a: resolve each created question's new_angle now that every question
+        // has an edge. The angle's parent may come later in the file, so this runs
+        // after the loop. Store { parentEdgeId, text } on the question_added event; if
+        // the parent is unavailable in Orca, store no angle.
+        for (const pa of pendingAngles) {
+          const evt = addedQEventByExt.get(pa.qId);
+          if (!evt) continue;
+          const pe = resolvedEdge.get(pa.parentExt);
+          if (pe && !pe.deleted && pe.edgeId != null) evt.newAngle = { parentEdgeId: pe.edgeId, text: pa.text };
         }
 
         // ── Answers ──
@@ -1140,6 +1196,75 @@ const importController = {
             }
             lists.notInSource.push({ id: r.external_id, kind: 'answer', text, reason: 'No longer in the source', removed });
           }
+        }
+
+        // ── Phase 82a: fill reasons/angles into what is ALREADY recorded ──
+        // The live update was imported before reasons existed; re-importing the same
+        // file with reasons must fill them in. For a question this import did NOT create,
+        // restore or move, set the reason on its most recent
+        // question_added/restored/moved event, and the angle on its most recent
+        // question_added event — but only when that event was written by an import from
+        // THIS source, carries no legal mark, and the column is still NULL (never replace
+        // a reason that is there, or an erased ''). This writes NO event and NO batch, so
+        // the week and "last updated" do not change. Done in two set-based UPDATEs.
+        {
+          const fillReasonEdges = [], fillReasonText = [];
+          const fillAngleEdges = [], fillAngleJson = [];
+          for (const q of data.qById.values()) {
+            if (wroteQuestionEvent.has(q.id)) continue;
+            const re = resolvedEdge.get(q.id);
+            if (!re || re.deleted || re.edgeId == null) continue;
+            if (q.reason) { fillReasonEdges.push(re.edgeId); fillReasonText.push(q.reason); }
+            if (q.newAngle) {
+              const pe = resolvedEdge.get(q.newAngle.parent);
+              if (pe && !pe.deleted && pe.edgeId != null) {
+                fillAngleEdges.push(re.edgeId);
+                fillAngleJson.push(JSON.stringify({ parentEdgeId: pe.edgeId, text: q.newAngle.text }));
+              }
+            }
+          }
+          let filled = 0;
+          if (fillReasonEdges.length) {
+            const r = await client.query(
+              `WITH v AS (SELECT * FROM unnest($1::int[], $2::text[]) AS t(edge_id, reason)),
+                    latest AS (
+                      SELECT DISTINCT ON (ce.edge_id) ce.id, ce.edge_id, cb.source,
+                             cb.import_run_id, ce.legal_removal_id, ce.reason AS cur_reason
+                        FROM change_events ce JOIN change_batches cb ON cb.id = ce.batch_id
+                       WHERE ce.edge_id IN (SELECT edge_id FROM v)
+                         AND ce.kind IN ('question_added','question_restored','question_moved')
+                       ORDER BY ce.edge_id, ce.id DESC
+                    )
+               UPDATE change_events ce SET reason = v.reason
+                 FROM v JOIN latest l ON l.edge_id = v.edge_id
+                        JOIN import_runs ir ON ir.id = l.import_run_id
+                WHERE ce.id = l.id AND l.source = 'import' AND ir.source_id = $3
+                  AND l.legal_removal_id IS NULL AND l.cur_reason IS NULL`,
+              [fillReasonEdges, fillReasonText, sourceId]
+            );
+            filled += r.rowCount;
+          }
+          if (fillAngleEdges.length) {
+            const r = await client.query(
+              `WITH v AS (SELECT * FROM unnest($1::int[], $2::text[]) AS t(edge_id, new_angle)),
+                    latest AS (
+                      SELECT DISTINCT ON (ce.edge_id) ce.id, ce.edge_id, cb.source,
+                             cb.import_run_id, ce.legal_removal_id, ce.new_angle AS cur_angle
+                        FROM change_events ce JOIN change_batches cb ON cb.id = ce.batch_id
+                       WHERE ce.edge_id IN (SELECT edge_id FROM v)
+                         AND ce.kind = 'question_added'
+                       ORDER BY ce.edge_id, ce.id DESC
+                    )
+               UPDATE change_events ce SET new_angle = v.new_angle::jsonb
+                 FROM v JOIN latest l ON l.edge_id = v.edge_id
+                        JOIN import_runs ir ON ir.id = l.import_run_id
+                WHERE ce.id = l.id AND l.source = 'import' AND ir.source_id = $3
+                  AND l.legal_removal_id IS NULL AND l.cur_angle IS NULL`,
+              [fillAngleEdges, fillAngleJson, sourceId]
+            );
+            filled += r.rowCount;
+          }
+          counts.reasonsFilled = filled;
         }
 
         counts.conflicts = lists.conflicts.length;

@@ -216,10 +216,28 @@ const communitiesController = {
 
       const from = new Date(weekStr + 'T00:00:00.000Z');
       const to = new Date(from.getTime() + 7 * 86400000);
-      const digest = await changeDigest.buildDigest(pool, { communityId: community.id, from, to });
+      const full = await changeDigest.buildDigest(pool, { communityId: community.id, from, to });
+      // Phase 82: the dashboard reads only counts, totals, lists, edits and sinceRemoved.
+      // Drop the legacy `groups`, `highlights` and `topChanges` (the email builds its own
+      // digest, so this does not affect it), and drop `edits.moved` since `lists.moved`
+      // is the same list — the response repeated it otherwise.
+      const { moved: _droppedMoved, ...editsRest } = full.edits;
+      const digest = {
+        counts: full.counts,
+        totals: full.totals,
+        lists: full.lists,
+        edits: editsRest,
+        sinceRemoved: full.sinceRemoved,
+      };
 
       const previousWeek = [...changeWeeks].reverse().find((w) => w < weekStr) || null;
       const nextWeek = changeWeeks.find((w) => w > weekStr) || null;
+
+      // Phase 82c: every week with changes, newest first, for the week menu.
+      const weeks = [...changeWeeks].reverse().map((w) => ({
+        week: w,
+        weekEnd: ymdUTC(new Date(new Date(w + 'T00:00:00.000Z').getTime() + 7 * 86400000)),
+      }));
 
       res.json({
         community: { id: community.id, name: community.name, slug: community.slug, mode: community.mode },
@@ -228,6 +246,7 @@ const communitiesController = {
         isCurrentWeek: from.getTime() === currentMonday.getTime(),
         previousWeek,
         nextWeek,
+        weeks,
         lastChangedAt,
         historyStartedOn,
         digest,

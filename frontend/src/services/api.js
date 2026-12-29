@@ -136,11 +136,11 @@ export const conceptsAPI = {
     api.post('/concepts/nest-under-sibling', { parentConceptId, path, selectedEdgeIds, targetEdgeId }),
 
   // Phase 73: restructuring curated graphs (true moves; dryRun returns a preview).
-  groupUnderNewParent: ({ selectedEdgeIds, name, dryRun }) =>
-    api.post('/concepts/group-under-new-parent', { selectedEdgeIds, name, dryRun: !!dryRun }),
+  groupUnderNewParent: ({ selectedEdgeIds, name, reason, dryRun }) =>
+    api.post('/concepts/group-under-new-parent', { selectedEdgeIds, name, reason, dryRun: !!dryRun }),
 
-  moveIntoSibling: ({ selectedEdgeIds, targetEdgeId, dryRun }) =>
-    api.post('/concepts/move-into-sibling', { selectedEdgeIds, targetEdgeId, dryRun: !!dryRun }),
+  moveIntoSibling: ({ selectedEdgeIds, targetEdgeId, reason, dryRun }) =>
+    api.post('/concepts/move-into-sibling', { selectedEdgeIds, targetEdgeId, reason, dryRun: !!dryRun }),
 
   ungroupEdge: (edgeId, dryRun) =>
     api.post(`/concepts/edges/${edgeId}/ungroup`, { dryRun: !!dryRun }),

@@ -207,6 +207,11 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
           <>
             {result && <div style={styles.doneBanner}>Import complete.</div>}
             <CountsGrid counts={data.counts} />
+            {data.counts.reasonsFilled > 0 && (
+              <div style={styles.reasonsFilled}>
+                Adds reasons to {data.counts.reasonsFilled} {data.counts.reasonsFilled === 1 ? 'change' : 'changes'} already recorded.
+              </div>
+            )}
 
             <ListBlock
               title="Conflicts — kept your Orca version, skipped"
@@ -327,6 +332,7 @@ const styles = {
   muted: { fontSize: '14px', color: '#888', margin: '8px 0', fontFamily: FONT },
   error: { fontSize: '13px', color: '#c33', margin: '8px 0', fontFamily: FONT },
   doneBanner: { fontSize: '15px', color: '#2a2a2a', margin: '6px 0 12px', fontFamily: FONT },
+  reasonsFilled: { fontSize: '14px', color: '#444', margin: '0 0 12px', fontFamily: FONT },
   countsGrid: {
     display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px',
     margin: '6px 0 14px',

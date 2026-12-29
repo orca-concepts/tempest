@@ -28,7 +28,7 @@ const UsingOrcaContent = ({ onImageClick, navigate }) => {
     <div>
 
       <p style={usingOrcaStyles.intro}>
-        Orca treats research questions as categories. An open goal question holds together 
+        Orca treats research questions as categories. An open question holds together
         the more concrete questions that pursue it and the linked research that answers them.
       </p>
   

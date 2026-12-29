@@ -20,6 +20,8 @@ Let researchers see how their field is moving: what was asked, what was answered
 
 ---
 
+> **Superseded by Phase 82 (December 28, 2026, `PHASE_82_WHAT_CHANGED_DASHBOARD.md`).** The page below is replaced by a dashboard (count cards that open complete lists, example tiles, and "All changes by parent question"); the engine gains `lists`, `totals.grouped`/`intermediates`/`newAngles`, and a `byParent` structure, and the API gains `weeks`. **The "moved" count no longer includes grouped questions**: a question still beneath its old parent with a new intermediate inserted above it is **Grouped**, not Moved; only a question that left for a different parent is Moved. `edits.moved`/`totals.moved` hold moves only. `highlights` and `groups` are still produced for compatibility.
+
 ## 79a — The weekly page
 
 ### Address

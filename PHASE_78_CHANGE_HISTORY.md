@@ -61,6 +61,12 @@ Indexes: `(community_id, created_at)`, `(edge_id)`, `(link_id)`, `(batch_id)`, G
 
 Note `path` differs from the house `graph_path` convention (which ends at the parent). Comment this in the code wherever it is written.
 
+**Phase 82a (December 28, 2026)** adds two nullable columns to `change_events`:
+- `reason TEXT` — why a question is where it is (why a grouping question was added; otherwise why a question was moved there). Stored on `question_added` / `question_restored` / `question_moved` events. NULL = none; an empty string `''` = a reason that was erased. Both read as "no reason".
+- `new_angle JSONB` (`{ "parentEdgeId": 123, "text": "…" }`) — a side of an existing question that a newly-added question opens. Stored on `question_added` events only.
+
+They come from the import file (optional `reason` / `new_angle` on a question — see `docs/IMPORT_FORMAT.md`) or are typed by an owner when grouping or moving (`groupUnderNewParent` / `moveIntoSibling` accept an optional `reason`, ≤300 chars, 400 `reason_too_long`). **Filling in**: re-importing the same file with reasons sets them on the question's existing `question_added` / `restored` / `moved` event **only** when that most-recent event was written by an import from the same source, carries no legal mark, and the column is still NULL — never over a person's event, a baseline/copy, an existing reason, or an erased `''`. Filling in writes no event and no batch (the week and "last updated" do not move); `counts.reasonsFilled` reports how many were filled. A third erase target type, `change_reason`, lets the admin erase a typed reason (one reason across a batch → one search result); erasing an earlier wording also clears any reason containing that exact wording. The data export lists the reasons a user typed (source `user`, not erased or legally held).
+
 ### Kinds
 
 | `kind` | `before` | `after` |

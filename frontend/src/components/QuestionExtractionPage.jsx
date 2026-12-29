@@ -4,7 +4,7 @@ const QuestionExtractionPage = () => {
   return (
     <div style={styles.container}>
       <p style={styles.paragraph}>
-        A research paper usually answers more than one concrete question. The Closed Question Extraction Framework is an open specification and toolkit for finding those questions with AI assistance and human review, then grouping them under the open goal questions they serve.
+        A research paper usually answers more than one concrete question. The Closed Question Extraction Framework is an open specification and toolkit for finding those questions with AI assistance and human review, then grouping them under the open questions they serve.
       </p>
       <p style={styles.paragraph}>
         It is meant for journals that want to organize their published work by the questions it answers, and for anyone building tools on the same idea. It includes the specification, a format for the results, prompts that work with any AI model, and a small command-line tool. Authors and editors confirm or correct what the AI proposes.

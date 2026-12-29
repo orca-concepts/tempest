@@ -46,6 +46,7 @@ const ICONS = {
   added:     { ch: '+',  color: '#2f6b3f' },
   answered:  { ch: '✓', color: '#1f5f8b' }, // ✓
   disagrees: { ch: '≠', color: '#a34a12' }, // ≠
+  grouped:   { ch: '⊞', color: '#5f594e' }, // ⊞ (Phase 82)
   moved:     { ch: '→', color: '#5f594e' }, // →
   reworded:  { ch: 'Aa', color: '#5f594e' },
   removed:   { ch: '−', color: '#5f594e' }, // −
@@ -92,6 +93,9 @@ function totalsOf(d) {
     firstAnswers: 0,
     disagreements: 0,
     moved: (ed.moved || []).length,
+    grouped: 0,
+    intermediates: 0,
+    newAngles: 0,
     reworded: (ed.reworded || []).length + (ed.editedAnswers || []).length,
     removed: (ed.questionsRemoved || 0) + (ed.answersRemoved || 0),
     broughtBack: ed.questionsBroughtBack || 0,
@@ -104,6 +108,9 @@ function digestWorthSending(d) {
   return (
     d.counts.newQuestions > 0 ||
     d.counts.newAnswersOnExisting > 0 ||
+    // Phase 82: a period that only grouped existing questions is still worth sending
+    // (the grouped questions are counted here, since they are no longer "new questions").
+    (d.totals && d.totals.grouped > 0) ||
     d.edits.moved.length > 0 ||
     d.edits.reworded.length > 0 ||
     d.edits.editedAnswers.length > 0 ||
@@ -198,7 +205,9 @@ function renderCounts(section) {
   }
   if (t.firstAnswers) lines.push({ kind: 'answered', html: `${bold(t.firstAnswers)} open ${t.firstAnswers === 1 ? 'question' : 'questions'} got a first answer`, text: `✓ ${t.firstAnswers} open ${t.firstAnswers === 1 ? 'question got' : 'questions got'} a first answer` });
   if (t.disagreements) lines.push({ kind: 'disagrees', html: `${bold(t.disagreements)} new ${t.disagreements === 1 ? 'disagreement' : 'disagreements'} with earlier work`, text: `≠ ${t.disagreements} new ${t.disagreements === 1 ? 'disagreement' : 'disagreements'} with earlier work` });
-  if (t.moved) lines.push({ kind: 'moved', html: `${bold(t.moved)} ${t.moved === 1 ? 'question' : 'questions'} moved`, text: `→ ${plur(t.moved, 'question')} moved` });
+  // Phase 82d: grouped (⊞) just before moved (→); moved reads "to a different parent".
+  if (t.grouped) lines.push({ kind: 'grouped', html: `${bold(t.grouped)} ${t.grouped === 1 ? 'question' : 'questions'} grouped under ${t.intermediates} new intermediate ${t.intermediates === 1 ? 'question' : 'questions'}`, text: `⊞ ${plur(t.grouped, 'question')} grouped under ${t.intermediates} new intermediate ${t.intermediates === 1 ? 'question' : 'questions'}` });
+  if (t.moved) lines.push({ kind: 'moved', html: `${bold(t.moved)} ${t.moved === 1 ? 'question' : 'questions'} moved to a different parent`, text: `→ ${plur(t.moved, 'question')} moved to a different parent` });
   if (t.reworded) lines.push({ kind: 'reworded', html: `${bold(t.reworded)} ${t.reworded === 1 ? 'question or answer' : 'questions or answers'} reworded`, text: `Aa ${t.reworded} ${t.reworded === 1 ? 'question or answer' : 'questions or answers'} reworded` });
   if (t.removed) lines.push({ kind: 'removed', html: `${bold(t.removed)} ${t.removed === 1 ? 'question or answer' : 'questions or answers'} removed`, text: `− ${t.removed} ${t.removed === 1 ? 'question or answer' : 'questions or answers'} removed` });
   if (t.broughtBack) lines.push({ kind: 'added', html: `${bold(t.broughtBack)} ${t.broughtBack === 1 ? 'question' : 'questions'} brought back`, text: `+ ${plur(t.broughtBack, 'question')} brought back` });
@@ -220,6 +229,7 @@ function summaryPhrases(d) {
   if (c.newAnswersOnExisting) out.push(plur(c.newAnswersOnExisting, 'new answer'));
   if (t.firstAnswers) out.push(`${t.firstAnswers} first ${t.firstAnswers === 1 ? 'answer' : 'answers'}`);
   if (t.disagreements) out.push(plur(t.disagreements, 'disagreement'));
+  if (t.grouped) out.push(`${t.grouped} grouped`);
   if (t.moved) out.push(`${t.moved} moved`);
   if (t.reworded) out.push(`${t.reworded} reworded`);
   if (t.removed) out.push(`${t.removed} removed`);
@@ -315,7 +325,10 @@ function buildSubject(sections) {
     if (d.counts.papers.total) parts.push(plur(d.counts.papers.total, 'new paper'));
     if (d.counts.newQuestions) parts.push(plur(d.counts.newQuestions, 'new question'));
     if (!parts.length) {
-      const edits = d.counts.newAnswersOnExisting + d.edits.moved.length + d.edits.reworded.length + d.edits.editedAnswers.length + d.edits.questionsBroughtBack;
+      // Phase 82: count grouped questions in the "N edits" fallback too, so a period
+      // that only grouped questions never shows "0 edits".
+      const grouped = (d.totals && d.totals.grouped) || 0;
+      const edits = d.counts.newAnswersOnExisting + grouped + d.edits.moved.length + d.edits.reworded.length + d.edits.editedAnswers.length + d.edits.questionsBroughtBack;
       parts.push(plur(edits, 'edit'));
     }
     return cleanSubject(`${shortenName(s.title)}: ${parts.join(', ')}`);
@@ -435,4 +448,4 @@ function buildUpdateEmail({ sections, baseUrl, stopUrl, profileUrl, postalAddres
   return { subject, html, text };
 }
 
-module.exports = { buildUpdateEmail, digestWorthSending, shortenName, formatPeriod, ICONS, SIZE_LIMIT };
+module.exports = { buildUpdateEmail, digestWorthSending, summaryPhrases, shortenName, formatPeriod, ICONS, SIZE_LIMIT };

@@ -209,8 +209,12 @@ async function digestForWeek(cid, mondayStr) {
 
     const d2 = await digestForWeek(rich.id, ymd(W2));
     check('W2 firstAnswers lists the open question now answered', d2.highlights.firstAnswers.some((q) => q.questionText === 'Is there a privileged basis?'), JSON.stringify(d2.highlights.firstAnswers.map((q) => q.questionText)));
-    check('W2 moved-and-moved-back nets to no move; the real move is listed once',
-      d2.edits.moved.length === 1 && d2.edits.moved[0].questionText === 'SAE Q b' && d2.edits.moved[0].toGoal === 'Kept goal', JSON.stringify(d2.edits.moved));
+    // Phase 82b: grouping g1b under a NEW "Kept goal" is now a GROUPED change, not a
+    // move; the temp group+ungroup of g1c nets to nothing.
+    check('W2 moved-and-moved-back nets to nothing; grouping g1b is a grouped change',
+      d2.edits.moved.length === 0 && d2.totals.grouped === 1
+      && d2.lists.grouped.some((g) => g.intermediates.some((im) => im.text === 'Kept goal' && im.questions.some((q) => q.text === 'SAE Q b'))),
+      JSON.stringify({ moved: d2.edits.moved, grouped: d2.totals.grouped }));
     check('W2 reworded + edited answer recorded', d2.edits.reworded.length === 1 && d2.edits.editedAnswers.length === 1 && d2.edits.editedAnswers[0].fields.includes('title'), JSON.stringify({ r: d2.edits.reworded.length, e: d2.edits.editedAnswers }));
     check('W2 sinceRemoved counts the question later removed', d2.sinceRemoved >= 1, `sinceRemoved=${d2.sinceRemoved}`);
     check('W2 "Added then later removed" is absent now', !d2.groups.some((g) => g.items.some((i) => i.questionText === 'Added then later removed')), 'present');
@@ -342,7 +346,8 @@ async function digestForWeek(cid, mondayStr) {
     check('invalid_week: a future Monday → 400', future.status === 400 && future.data.code === 'invalid_week', `${future.status} ${future.data?.code}`);
     // A valid past week with no changes → 200 with empty digest.
     const emptyWeek = await api('GET', `/communities/${rich.slug}/changes?week=${ymd(wk(11))}`, tOwner);
-    check('a valid week with no changes → 200 empty', emptyWeek.status === 200 && emptyWeek.data.digest && emptyWeek.data.digest.groups.length === 0, `${emptyWeek.status}`);
+    // Phase 82 (B6): the endpoint no longer returns `groups`; check the trimmed shape.
+    check('a valid week with no changes → 200 empty', emptyWeek.status === 200 && emptyWeek.data.digest && emptyWeek.data.digest.lists.byParent.length === 0 && emptyWeek.data.digest.counts.newQuestions === 0, `${emptyWeek.status}`);
     // A community with no changes yet → week null.
     const fresh = await mkCommunity('P79 Fresh', 'curated');
     await addOwner(fresh.id, owner);
@@ -382,8 +387,15 @@ async function digestForWeek(cid, mondayStr) {
       await baselineAt(c.id, at(W0, 0));
       await call(conceptsController.groupUnderNewParent, { body: { selectedEdgeIds: [P1.edgeId, P2.edgeId], name: 'New parent goal' }, userId: owner }); await backdate(c.id, at(W1, 1));
       const d = await digestForWeek(c.id, ymd(W1));
-      const movedNames = d.edits.moved.map((m) => m.questionText).sort();
-      check('grouping two parents gives exactly two moves and one new question', JSON.stringify(movedNames) === JSON.stringify(['P1', 'P2']) && d.counts.newQuestions === 1, JSON.stringify({ moved: movedNames, newQ: d.counts.newQuestions }));
+      // Phase 82b: this is a GROUPED change (2 questions under 1 new intermediate), not
+      // two moves; the answerless intermediate is NOT counted as a new question.
+      const grp = (d.lists.grouped || []).find((g) => g.intermediates.some((im) => im.text === 'New parent goal'));
+      const im = grp && grp.intermediates.find((x) => x.text === 'New parent goal');
+      const grpNames = im ? im.questions.map((q) => q.text).sort() : [];
+      check('grouping two parents is one grouped change (two questions, one intermediate, no new question)',
+        d.edits.moved.length === 0 && d.totals.grouped === 2 && d.totals.intermediates === 1
+        && d.counts.newQuestions === 0 && JSON.stringify(grpNames) === JSON.stringify(['P1', 'P2']),
+        JSON.stringify({ moved: d.edits.moved.length, grouped: d.totals.grouped, inter: d.totals.intermediates, newQ: d.counts.newQuestions, names: grpNames }));
     }
 
     // (c) Ungrouping lists only the former DIRECT children.
@@ -408,14 +420,15 @@ async function digestForWeek(cid, mondayStr) {
       const A = await insQ(c.id, owner, a, 'Old goal A', r.fullPath);
       const B = await insQ(c.id, owner, a, 'Goal B', r.fullPath);
       const M = await insQ(c.id, owner, a, 'The moving question', A.fullPath);
+      const A2 = await insQ(c.id, owner, a, 'A sub', A.fullPath);
       await baselineAt(c.id, at(W0, 0));
-      // W1: group M under a new "Sub" (M's parent A → Sub). M moved, old goal = A.
-      await call(conceptsController.groupUnderNewParent, { body: { selectedEdgeIds: [M.edgeId], name: 'Sub goal' }, userId: owner }); await backdate(c.id, at(W1, 1));
+      // W1: move M into its existing sibling A2 (M's parent A → A2). A real MOVE, old goal = A.
+      await call(conceptsController.moveIntoSibling, { body: { selectedEdgeIds: [M.edgeId], targetEdgeId: A2.edgeId }, userId: owner }); await backdate(c.id, at(W1, 1));
       // W2: move A itself under B (A stays visible).
       await call(conceptsController.moveIntoSibling, { body: { selectedEdgeIds: [A.edgeId], targetEdgeId: B.edgeId }, userId: owner }); await backdate(c.id, at(W2, 1));
       const d = await digestForWeek(c.id, ymd(W1));
       const mv = d.edits.moved.find((m) => m.questionText === 'The moving question');
-      check('a question whose old goal was later moved still names that goal (not "since removed")', !!mv && mv.fromGoal === 'Old goal A' && mv.fromGoalRemoved === false && mv.toGoal === 'Sub goal', JSON.stringify(mv));
+      check('a question whose old goal was later moved still names that goal (not "since removed")', !!mv && mv.fromGoal === 'Old goal A' && mv.fromGoalRemoved === false && mv.toGoal === 'A sub', JSON.stringify(mv));
     }
 
     // (e) A past week's new goal is still listed after it is moved in a later week.

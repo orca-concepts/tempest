@@ -2212,6 +2212,9 @@ const conceptsController = {
     const dryRun = !!req.body.dryRun;
     const rawName = typeof req.body.name === 'string' ? req.body.name : '';
     const trimmed = rawName.trim();
+    // Phase 82a: an optional reason (why the goal was added), shown on the What changed
+    // page. Trimmed, at most 300 characters. Stored on the new goal's event.
+    const reasonText = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
 
     const client = await pool.connect();
     try {
@@ -2227,6 +2230,7 @@ const conceptsController = {
 
       if (!trimmed) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'A name is required.', code: 'empty_name' }); }
       if (trimmed.length > 255) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'The name must be 255 characters or fewer.', code: 'name_too_long' }); }
+      if (reasonText.length > 300) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'The reason must be 300 characters or fewer.', code: 'reason_too_long' }); }
 
       const movedRows = await lockMovedSet(client, selectedEdgeIds, v.G, v.selectedChildIds);
       if (movedRows.length > RESTRUCTURE_EDGE_CAP) {
@@ -2334,8 +2338,8 @@ const conceptsController = {
         const goalName = (await client.query('SELECT name FROM concepts WHERE id = $1', [N])).rows[0].name;
         const goalPath = [...v.G, N];
         rec.add(parentWasRestored
-          ? { kind: 'question_restored', conceptId: N, edgeId: newEdgeId, path: goalPath, questionText: goalName, after: await changeHistory.restoredPayload(client, newEdgeId, N) }
-          : { kind: 'question_added', conceptId: N, edgeId: newEdgeId, path: goalPath, questionText: goalName, after: { text: goalName, tags: [], raisedBy: [] } });
+          ? { kind: 'question_restored', conceptId: N, edgeId: newEdgeId, path: goalPath, questionText: goalName, reason: reasonText || null, after: await changeHistory.restoredPayload(client, newEdgeId, N) }
+          : { kind: 'question_added', conceptId: N, edgeId: newEdgeId, path: goalPath, questionText: goalName, reason: reasonText || null, after: { text: goalName, tags: [], raisedBy: [] } });
         // Names for the selected top questions.
         const nameRows = await client.query('SELECT id, name FROM concepts WHERE id = ANY($1::int[])', [v.selectedChildIds]);
         const nameById = new Map(nameRows.rows.map((r) => [r.id, r.name]));
@@ -2391,12 +2395,18 @@ const conceptsController = {
       : [];
     const targetEdgeId = parseInt(req.body.targetEdgeId, 10);
     const dryRun = !!req.body.dryRun;
+    // Phase 82a: an optional reason (why the questions were moved here), stored on each
+    // moved question's event. Trimmed, at most 300 characters.
+    const reasonText = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
 
     if (!targetEdgeId || isNaN(targetEdgeId)) {
       return res.status(400).json({ error: 'A target question is required.', code: 'not_siblings' });
     }
     if (selectedEdgeIds.includes(targetEdgeId)) {
       return res.status(400).json({ error: 'The target cannot be one of the selected questions.', code: 'target_selected' });
+    }
+    if (reasonText.length > 300) {
+      return res.status(400).json({ error: 'The reason must be 300 characters or fewer.', code: 'reason_too_long' });
     }
 
     const client = await pool.connect();
@@ -2490,6 +2500,7 @@ const conceptsController = {
           rec.add({
             kind: 'question_moved', conceptId: childId, edgeId: r.id, path: newFull,
             questionText: nameById.get(childId) || null,
+            reason: reasonText || null,
             before: { path: oldFull, affectedEdgeIds: descByTop.get(childId) || [] },
             after: { path: newFull },
           });

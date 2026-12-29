@@ -108,7 +108,7 @@ function replay(events, { until = null } = {}) {
 async function loadEvents(client, communityId) {
   const r = await client.query(
     `SELECT ce.id, ce.kind, ce.concept_id, ce.edge_id, ce.link_id, ce.path,
-            ce.before, ce.after, ce.created_at, ce.legal_removal_id, cb.source
+            ce.before, ce.after, ce.created_at, ce.legal_removal_id, ce.reason, ce.new_angle, cb.source
        FROM change_events ce
        JOIN change_batches cb ON cb.id = ce.batch_id
       WHERE ce.community_id = $1
@@ -297,9 +297,9 @@ function answeredSet(eff) {
 const answerFields = (ans) => ({ url: ans.url, title: ans.title, comment: ans.comment ?? null, publishedOn: ans.publishedOn ?? null, publisher: ans.publisher ?? null });
 const FIELD_LABEL = { url: 'link', title: 'title', comment: 'comment', publishedOn: 'date', publisher: '"Published in"' };
 
-function sortedTags(tags) { return JSON.stringify((tags || []).map((t) => `${t.group} ${t.value}`).sort()); }
+function sortedTags(tags) { return JSON.stringify((tags || []).map((t) => `${t.group}\u0000${t.value}`).sort()); }
 function sameRaisedBy(a, b) {
-  const norm = (x) => JSON.stringify((x || []).map((r) => `${r.url} ${r.title || ''}`).sort());
+  const norm = (x) => JSON.stringify((x || []).map((r) => `${r.url}\u0000${r.title || ''}`).sort());
   return norm(a) === norm(b);
 }
 
@@ -356,7 +356,8 @@ function emptyResult() {
     highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 },
     topChanges: [],
     topChangesAreAll: true,
-    totals: { firstAnswers: 0, disagreements: 0, moved: 0, reworded: 0, removed: 0, broughtBack: 0 },
+    totals: { firstAnswers: 0, disagreements: 0, moved: 0, grouped: 0, intermediates: 0, newAngles: 0, reworded: 0, removed: 0, broughtBack: 0 },
+    lists: { disagreements: [], firstAnswers: [], newAngles: [], newQuestions: { papers: [], other: [] }, grouped: [], moved: [], byParent: [] },
     groups: [],
     edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 },
     sinceRemoved: 0,
@@ -486,8 +487,35 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     }
   }
 
-  // ── Moved, reworded, tag/raised-by changed (questions present in both, visible) ──
+  // Phase 82b helpers for the grouped/moved split. A question is "new in the period"
+  // when it appears only in the end state. parentEdgeInTo gives a node's parent edge id
+  // in the end state. reasonOf reads the stored reason off a change_event (NULL or the
+  // erased '' count as none).
+  const newInPeriod = (eid) => stateTo.has(eid) && !stateFrom.has(eid);
+  const parentEdgeInTo = (eid) => { const n = stateTo.get(eid); if (!n || n.path.length <= 1) return null; return toEdgeByPath.get(key(n.path.slice(0, -1))) ?? null; };
+  // A reason (or new_angle) on a legally-held event is never shown — same rule as the
+  // event's text. (legal_removal_id is loaded alongside the event.)
+  const reasonOf = (ev) => (ev && ev.legal_removal_id == null && typeof ev.reason === 'string' && ev.reason.length ? ev.reason : null);
+  const latestReasonInPeriod = (eid, kinds) => {
+    const per = inPeriod(eid).filter((ev) => kinds.includes(ev.kind));
+    for (let i = per.length - 1; i >= 0; i--) { const r = reasonOf(per[i]); if (r) return r; }
+    return null;
+  };
+  const addedReasonOf = (eid) => {
+    const evs = (eventsByEdge.get(eid) || []).filter((ev) => ev.kind === 'question_added');
+    for (let i = evs.length - 1; i >= 0; i--) { const r = reasonOf(evs[i]); if (r) return r; }
+    return null;
+  };
+  // The reason stored on an intermediate question's added/restored event (82b).
+  const groupReasonOf = (eid) => {
+    const evs = (eventsByEdge.get(eid) || []).filter((ev) => ev.kind === 'question_added' || ev.kind === 'question_restored');
+    for (let i = evs.length - 1; i >= 0; i--) { const r = reasonOf(evs[i]); if (r) return r; }
+    return null;
+  };
+
+  // ── Moved / grouped, reworded, tag/raised-by changed (present in both, visible) ──
   const moved = [];
+  const groupedRecords = []; // { edgeId, oldParent, intermediate, chain:[new edge ids] }
   const reworded = [];
   let tagsOrRaisedByChanged = 0;
   for (const [eid, toNode] of stateTo) {
@@ -500,23 +528,49 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     const parentTo = toNode.path.length > 1 ? (toEdgeByPath.get(key(toNode.path.slice(0, -1))) ?? null) : null;
     // A move is in scope when its old OR its new place is at/beneath the scope.
     if (parentFrom !== parentTo && (inScope(fromNode.path) || inScope(toNode.path))) {
-      // Resolve the old/new goal names and the old goal's current visibility from the
-      // PARENT EDGE ID, not the old path — so a goal that was itself moved later keeps
-      // its name (not "a goal since removed").
-      const oldVisibleNow = parentFrom != null && visibleEdgeIds.has(parentFrom);
-      const toGoalInfo = parentTo != null ? (edgeInfo.get(parentTo) || null) : null;
-      const toGoal = toGoalInfo ? toGoalInfo.name : null;
-      // Phase 80c: the destination goal's own link (root-to-parent), so the page and
-      // email can combine moves by destination and link the goal. Null at the top level.
-      moved.push({
-        edgeId: eid, ...questionLink(info.path), questionText: info.name,
-        fromGoal: parentFrom == null ? null : (oldVisibleNow ? edgeInfo.get(parentFrom).name : null),
-        fromGoalRemoved: parentFrom != null && !oldVisibleNow,
-        toGoal,
-        toGoalEdgeId: parentTo != null ? parentTo : null,
-        toGoalConceptId: toGoalInfo ? toGoalInfo.conceptId : null,
-        toGoalPath: toGoalInfo ? toGoalInfo.path.slice(0, -1) : null,
-      });
+      // Phase 82b: grouped vs moved. Start at the new parent; while the current node was
+      // itself new in the period, step up to its parent. Reaching the old parent that
+      // way, after at least one step, means a new intermediate was inserted between the
+      // question and its old parent — GROUPED. Anything else is a real MOVE. Edge ids
+      // are compared in the end state.
+      let cur = parentTo, steps = 0, grouped = false;
+      const seen = new Set(); const chain = [];
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+        if (cur === parentFrom && steps >= 1) { grouped = true; break; }
+        if (cur == null || seen.has(cur)) break;
+        seen.add(cur);
+        if (!newInPeriod(cur)) break;
+        chain.push(cur); // a new node between the question and its old parent
+        cur = parentEdgeInTo(cur);
+        steps++;
+      }
+      if (grouped) {
+        groupedRecords.push({ edgeId: eid, oldParent: parentFrom, intermediate: parentTo, chain });
+      } else {
+        // Resolve the old/new goal names and the old goal's current visibility from the
+        // PARENT EDGE ID, not the old path — so a goal that was itself moved later keeps
+        // its name (not "a goal since removed").
+        const oldVisibleNow = parentFrom != null && visibleEdgeIds.has(parentFrom);
+        const toGoalInfo = parentTo != null ? (edgeInfo.get(parentTo) || null) : null;
+        const toGoal = toGoalInfo ? toGoalInfo.name : null;
+        // Phase 82b reason: the latest reason on this question's move events in the
+        // period; else, if the new parent is itself new, fall back to the question's
+        // own reason or the new parent's added reason.
+        let mReason = latestReasonInPeriod(eid, ['question_moved']);
+        if (!mReason && parentTo != null && newInPeriod(parentTo)) {
+          mReason = latestReasonInPeriod(eid, ['question_added', 'question_restored', 'question_moved']) || addedReasonOf(parentTo);
+        }
+        moved.push({
+          edgeId: eid, ...questionLink(info.path), questionText: info.name, reason: mReason,
+          fromGoal: parentFrom == null ? null : (oldVisibleNow ? edgeInfo.get(parentFrom).name : null),
+          fromGoalRemoved: parentFrom != null && !oldVisibleNow,
+          toGoal,
+          toGoalEdgeId: parentTo != null ? parentTo : null,
+          toGoalConceptId: toGoalInfo ? toGoalInfo.conceptId : null,
+          toGoalPath: toGoalInfo ? toGoalInfo.path.slice(0, -1) : null,
+        });
+      }
     }
     if (liveIn && fromNode.text !== toNode.text) {
       // Phase 81a: carry the live current name so a reader can show it when `to` was
@@ -616,9 +670,18 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   const groupList = [...groups.values()].map((g) => ({ ...g, itemCount: g.items.length }))
     .sort((a, b) => b.itemCount - a.itemCount || (a.goalText || '').localeCompare(b.goalText || ''));
 
+  // Phase 82b: intermediate questions — new questions that EXISTING questions were
+  // grouped under. An answerless intermediate is scaffolding for a grouping, counted
+  // under Grouped, not as a new question.
+  const intermediateSet = new Set();
+  for (const g of groupedRecords) for (const c of g.chain) intermediateSet.add(c);
+  const ownAnswerCount = (eid) => { const n = stateTo.get(eid); if (!n) return 0; let c = 0; for (const [lid] of n.answers) if (liveLink.has(lid)) c++; return c; };
+  const answerlessIntermediate = (eid) => intermediateSet.has(eid) && ownAnswerCount(eid) === 0;
+  const countedNewQuestions = addedQuestions.filter((eid) => !answerlessIntermediate(eid));
+
   // ── Counts ──
   let newAnsweredQuestions = 0, newOpenQuestions = 0;
-  for (const eid of addedQuestions) { if (answeredTo.has(eid)) newAnsweredQuestions++; else newOpenQuestions++; }
+  for (const eid of countedNewQuestions) { if (answeredTo.has(eid)) newAnsweredQuestions++; else newOpenQuestions++; }
 
   // ── Highlights ──
   // 1. Most new work. additions = new questions + new answers on existing, located
@@ -782,15 +845,28 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   }
   sortEntries(newQuestion); sortEntries(newOpen);
 
-  // 6. Moved questions, combined by destination goal.
+  // 5b. Grouped (Phase 82b): one entry per intermediate question (a new question that
+  // existing questions were grouped under), its reason as the finding, largest first.
+  const intermediateDirectCount = new Map();
+  for (const g of groupedRecords) intermediateDirectCount.set(g.intermediate, (intermediateDirectCount.get(g.intermediate) || 0) + 1);
+  const groupedEntries = [];
+  for (const [I, n] of intermediateDirectCount) {
+    const iinfo = edgeInfo.get(I); if (!iinfo) continue;
+    const lk = questionLink(iinfo.path);
+    groupedEntries.push({ type: 'grouped', label: `${n} question${n === 1 ? '' : 's'} grouped under this new question`, conceptId: lk.conceptId, path: lk.path, edgeId: I, text: iinfo.name, finding: groupReasonOf(I), paper: null, _date: '', _paperUrl: null, _goalKey: `grp${I}`, _count: n });
+  }
+  groupedEntries.sort((x, y) => (y._count - x._count) || (x.edgeId - y.edgeId));
+
+  // 6. Moved questions, combined by destination goal. A single move shows its reason.
   const moveByDest = new Map();
   for (const m of moved) { const k = m.toGoalEdgeId == null ? 'top' : m.toGoalEdgeId; if (!moveByDest.has(k)) moveByDest.set(k, { count: 0, m }); moveByDest.get(k).count++; }
   const movedEntries = [];
   for (const [k, v] of moveByDest) {
     const n = v.count;
     const label = `${n} question${n === 1 ? '' : 's'} moved here`;
-    if (k === 'top') movedEntries.push({ type: 'moved', label, conceptId: null, path: null, edgeId: null, text: 'The top level', finding: null, paper: null, _date: '', _paperUrl: null, _goalKey: 'top', _count: n });
-    else movedEntries.push({ type: 'moved', label, conceptId: v.m.toGoalConceptId, path: v.m.toGoalPath, edgeId: v.m.toGoalEdgeId, text: v.m.toGoal, finding: null, paper: null, _date: '', _paperUrl: null, _goalKey: `g${k}`, _count: n });
+    const finding = n === 1 ? (v.m.reason || null) : null;
+    if (k === 'top') movedEntries.push({ type: 'moved', label, conceptId: null, path: null, edgeId: null, text: 'The top level', finding, paper: null, _date: '', _paperUrl: null, _goalKey: 'top', _count: n });
+    else movedEntries.push({ type: 'moved', label, conceptId: v.m.toGoalConceptId, path: v.m.toGoalPath, edgeId: v.m.toGoalEdgeId, text: v.m.toGoal, finding, paper: null, _date: '', _paperUrl: null, _goalKey: `g${k}`, _count: n });
   }
   movedEntries.sort((x, y) => (y._count - x._count) || ((x.edgeId || 0) - (y.edgeId || 0)));
 
@@ -821,8 +897,8 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     used.add(eid);
   }
 
-  // All candidates in display (kind) order.
-  const allCand = [...disagrees, ...answered, ...newAnswerExisting, ...newQuestion, ...newOpen, ...movedEntries, ...rewordedEntries, ...editedAnswerEntries, ...broughtBackEntries];
+  // All candidates in display (kind) order. Phase 82b/82d: grouped comes just before moved.
+  const allCand = [...disagrees, ...answered, ...newAnswerExisting, ...newQuestion, ...newOpen, ...groupedEntries, ...movedEntries, ...rewordedEntries, ...editedAnswerEntries, ...broughtBackEntries];
 
   // Pick entries in a FIXED priority order (one from each step in turn, skipping an empty
   // step), cap at TOP_CHANGES_MAX, and record each one's pick position as `rank`. The list
@@ -835,6 +911,7 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   const push = (en) => { if (!en || chosenSet.has(en) || chosen.length >= TOP_CHANGES_MAX) return; chosen.push(en); chosenSet.add(en); if (en._paperUrl) usedPapers.add(en._paperUrl); if (en._goalKey) usedGoals.add(en._goalKey); };
   const disagreePool = disagrees.slice();
   const firstAnswerPool = answered.slice();
+  const groupPool = groupedEntries.slice();        // largest-first already
   const movePool = movedEntries.slice();          // largest-first already
   const openPool = newOpen.slice();
   const rewordPool = [...rewordedEntries, ...editedAnswerEntries];
@@ -862,7 +939,7 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   push(takeNew());                           // 2  new answer / new question
   push(takeFrom(firstAnswerPool));           // 3  first answer
   push(takeNew());                           // 4  new
-  push(takeFrom(movePool));                  // 5  the largest move
+  push(takeFrom(groupPool) || takeFrom(movePool)); // 5  the largest grouping, else the largest move
   push(takeNew());                           // 6  new
   push(takeDisagree(firstDisagreePaper));    // 7  a second disagreement (different paper)
   push(takeFrom(openPool));                  // 8  new open question
@@ -880,10 +957,211 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     .filter((en) => rankOf.has(en))
     .map((en) => ({ type: en.type, label: en.label, conceptId: en.conceptId, path: en.path, edgeId: en.edgeId, text: en.text, finding: en.finding, paper: en.paper, rank: rankOf.get(en) }));
 
+  // ── Phase 82b: the complete lists (never cut short) + the grouped structure +
+  // "All changes by parent question". Entries have the topChanges shape (minus rank).
+  const entryFor = (eid, linkId, label, type = 'added') => {
+    const info = edgeInfo.get(eid); const lk = questionLink(info.path);
+    return {
+      type, label, conceptId: lk.conceptId, path: lk.path, edgeId: eid, text: info.name,
+      finding: linkId != null ? findingFor(linkId) : null,
+      paper: linkId != null ? paperFor(linkId) : null,
+    };
+  };
+  const entryDate = (en) => (en.paper && en.paper.publishedOn) || '';
+  const sortByPaper = (arr) => arr.sort((x, y) => {
+    const dx = entryDate(x), dy = entryDate(y);
+    if (dx !== dy) return dx === '' ? 1 : dy === '' ? -1 : (dy < dx ? -1 : 1); // newest first, undated last
+    return x.edgeId - y.edgeId;
+  });
+  const liveParentEdge = (eid) => { const info = edgeInfo.get(eid); if (!info || info.path.length <= 1) return null; return fullPathToEdge.get(key(info.path.slice(0, -1))) ?? null; };
+
+  // disagreements / firstAnswers: every one, newest paper first.
+  const listDisagreements = [];
+  for (const [eid, links] of disputeByEdge) listDisagreements.push(entryFor(eid, byDateThenId(links)[0], 'Disagrees with earlier work', 'disagrees'));
+  sortByPaper(listDisagreements);
+  const listFirstAnswers = [];
+  for (const fa of firstAnswersAll) {
+    const faPath = edgeInfo.get(fa.edgeId).path;
+    const cands = newAnswerEntries.filter((na) => { const ni = edgeInfo.get(na.edgeId); return ni && startsWith(ni.path, faPath); }).map((na) => na.linkId);
+    listFirstAnswers.push(entryFor(fa.edgeId, cands.length ? byDateThenId(cands)[0] : null, 'First answer', 'answered'));
+  }
+  sortByPaper(listFirstAnswers);
+
+  // newAngles: a new question opening a side of an existing one (its question_added
+  // event's new_angle). Group by (parent edge, text). Only for questions added in the
+  // period; leave one out if its parent is not visible now.
+  const angleByKey = new Map();
+  for (const eid of addedQuestions) {
+    // Never read new_angle off a legally-held event (same rule as its text/reason).
+    const ev = (eventsByEdge.get(eid) || []).find((e2) => e2.kind === 'question_added' && e2.new_angle && e2.legal_removal_id == null);
+    if (!ev) continue;
+    const na = ev.new_angle;
+    if (!na || na.parentEdgeId == null || !na.text) continue;
+    if (!visibleEdgeIds.has(na.parentEdgeId)) continue;
+    const k = `${na.parentEdgeId}|${na.text}`;
+    if (!angleByKey.has(k)) angleByKey.set(k, { parentEdgeId: na.parentEdgeId, text: na.text, questions: [] });
+    const links = newAnswersByEdge.get(eid) || [];
+    angleByKey.get(k).questions.push(entryFor(eid, links.length ? byDateThenId(links)[0] : null, 'New question', 'added'));
+  }
+  const listNewAngles = [];
+  for (const v of angleByKey.values()) {
+    const pinfo = edgeInfo.get(v.parentEdgeId); const plk = questionLink(pinfo.path);
+    sortByPaper(v.questions); // newest paper first within the group
+    listNewAngles.push({ parent: { conceptId: plk.conceptId, path: plk.path, text: pinfo.name }, text: v.text, questions: v.questions });
+  }
+  // Newest paper first (the group's first question is already its newest paper), then text.
+  const angleDate = (g) => (g.questions[0] && g.questions[0].paper && g.questions[0].paper.publishedOn) || '';
+  listNewAngles.sort((a, b) => {
+    const da = angleDate(a), db = angleDate(b);
+    if (da !== db) return da === '' ? 1 : db === '' ? -1 : (db < da ? -1 : 1);
+    return String(a.text).localeCompare(String(b.text));
+  });
+
+  // newQuestions: grouped by the paper that answers each (newest if several), else the
+  // first raised-by paper, else "other". New answers on existing questions sit under
+  // their paper too, marked onExisting. Answerless intermediates are left out.
+  // The title/publisher/date for a paper come from ANY visible answer in the community
+  // with the same trimmed URL (newest published date wins; ties by link id), so a new
+  // OPEN question that reaches a paper only through its raised-by list still shows that
+  // paper's real title and date instead of a bare address. The raised-by title is used
+  // only when no answer supplies one.
+  const urlMeta = new Map(); // trimmed url -> { title, publisher, publishedOn }
+  {
+    const best = new Map(); // url -> { date, linkId }
+    for (const [lid, l] of liveLink) {
+      if (!l.url) continue;
+      const u = l.url.trim();
+      const d = l.publishedOn || '';
+      const prev = best.get(u);
+      if (!prev || d > prev.date || (d === prev.date && lid < prev.linkId)) {
+        best.set(u, { date: d, linkId: lid });
+        urlMeta.set(u, { title: l.title || null, publisher: l.publisher || null, publishedOn: l.publishedOn || null });
+      }
+    }
+  }
+  const paperBuckets = new Map();
+  const listOther = [];
+  const pushToPaper = (paperMeta, entry) => {
+    const u = paperMeta && paperMeta.url ? paperMeta.url.trim() : null;
+    if (!u) { listOther.push(entry); return; }
+    if (!paperBuckets.has(u)) {
+      const meta = urlMeta.get(u);
+      // Prefer an answer's title/publisher/date; fall back to what the entry carried
+      // (e.g. a raised-by title) when the community has no answer for this URL.
+      const paper = meta
+        ? { title: meta.title || paperMeta.title || '', url: u, publisher: meta.publisher || paperMeta.publisher || null, publishedOn: meta.publishedOn || paperMeta.publishedOn || null }
+        : { title: paperMeta.title || '', url: u, publisher: paperMeta.publisher || null, publishedOn: paperMeta.publishedOn || null };
+      paperBuckets.set(u, { paper, entries: [] });
+    }
+    paperBuckets.get(u).entries.push(entry);
+  };
+  for (const eid of countedNewQuestions) {
+    const links = newAnswersByEdge.get(eid) || [];
+    if (links.length) {
+      const lid = byDateThenId(links)[0];
+      pushToPaper(paperFor(lid), entryFor(eid, lid, answeredTo.has(eid) ? 'New question' : 'New question, no answer yet', 'added'));
+    } else {
+      const info = edgeInfo.get(eid); const lk = questionLink(info.path);
+      const entry = { type: 'added', label: 'New question, no answer yet', conceptId: lk.conceptId, path: lk.path, edgeId: eid, text: info.name, finding: null, paper: null };
+      const rb = (stateTo.get(eid) || {}).raisedBy || [];
+      if (rb.length && rb[0].url) { entry.paper = { title: rb[0].title || '', url: rb[0].url, publisher: null, publishedOn: null }; pushToPaper(entry.paper, entry); }
+      else listOther.push(entry);
+    }
+  }
+  for (const { edgeId, linkId } of newAnswersOnExisting) {
+    const entry = entryFor(edgeId, linkId, 'New answer', 'added'); entry.onExisting = true;
+    pushToPaper(paperFor(linkId), entry);
+  }
+  const papersSorted = [...paperBuckets.values()].sort((a, b) => {
+    const da = a.paper.publishedOn || '', db = b.paper.publishedOn || '';
+    if (da !== db) return da === '' ? 1 : db === '' ? -1 : (db < da ? -1 : 1);
+    return String(a.paper.title || '').localeCompare(String(b.paper.title || ''));
+  });
+  const listNewQuestions = {
+    papers: papersSorted.map((p) => ({ title: p.paper.title, url: p.paper.url, publisher: p.paper.publisher, publishedOn: p.paper.publishedOn, entries: p.entries })),
+    other: listOther,
+  };
+
+  // grouped: by old parent, largest first; intermediates (new questions existing ones
+  // were grouped under) largest first, each with its reason and its direct questions.
+  const byOldParent = new Map();
+  for (const g of groupedRecords) {
+    const k = g.oldParent == null ? 'top' : g.oldParent;
+    if (!byOldParent.has(k)) byOldParent.set(k, { parentEdgeId: g.oldParent, questions: new Set(), intermediateQs: new Map(), intermediates: new Set() });
+    const grp = byOldParent.get(k);
+    grp.questions.add(g.edgeId);
+    if (!grp.intermediateQs.has(g.intermediate)) grp.intermediateQs.set(g.intermediate, []);
+    grp.intermediateQs.get(g.intermediate).push(g.edgeId);
+    for (const c of g.chain) grp.intermediates.add(c);
+  }
+  const listGrouped = [];
+  for (const grp of byOldParent.values()) {
+    const intermediates = [];
+    for (const I of grp.intermediates) {
+      const iinfo = edgeInfo.get(I); if (!iinfo) continue;
+      const ilk = questionLink(iinfo.path);
+      const directQs = (grp.intermediateQs.get(I) || []).map((qe) => { const qi = edgeInfo.get(qe); const qlk = questionLink(qi.path); return { conceptId: qlk.conceptId, path: qlk.path, text: qi.name }; });
+      intermediates.push({ conceptId: ilk.conceptId, path: ilk.path, text: iinfo.name, reason: groupReasonOf(I), questions: directQs });
+    }
+    intermediates.sort((a, b) => (b.questions.length - a.questions.length) || String(a.text).localeCompare(String(b.text)));
+    let parent = null;
+    if (grp.parentEdgeId != null) { const pinfo = edgeInfo.get(grp.parentEdgeId); if (pinfo) { const plk = questionLink(pinfo.path); parent = { conceptId: plk.conceptId, path: plk.path, text: pinfo.name }; } }
+    listGrouped.push({ parent, count: grp.questions.size, intermediates });
+  }
+  listGrouped.sort((a, b) => (b.count - a.count) || String((a.parent && a.parent.text) || '').localeCompare(String((b.parent && b.parent.text) || '')));
+
+  // moved list: those with a reason first, then by question text.
+  const listMoved = moved.slice().sort((a, b) => {
+    const ra = a.reason ? 0 : 1, rb = b.reason ? 0 : 1;
+    if (ra !== rb) return ra - rb;
+    return String(a.questionText || '').localeCompare(String(b.questionText || ''));
+  });
+
+  // byParent: one row per question something changed directly beneath. `added` leaves
+  // out disagreements (a question counted once). Grouped counts the questions but lists
+  // the intermediates as items. Sorted by (added+disagrees), then the rest, then text.
+  const bp = new Map();
+  const bpGet = (pe) => { const k = pe == null ? 'top' : pe; if (!bp.has(k)) bp.set(k, { parentEdgeId: pe, addedQ: new Set(), disagreeQ: new Set(), groupedCount: 0, intermediates: new Set(), movedQ: new Set(), rewordedQ: new Set() }); return bp.get(k); };
+  const affectedQs = new Set([...countedNewQuestions, ...newAnswersOnExisting.map((x) => x.edgeId)]);
+  for (const eid of affectedQs) {
+    const row = bpGet(liveParentEdge(eid));
+    if (disputeByEdge.has(eid)) row.disagreeQ.add(eid); else row.addedQ.add(eid);
+  }
+  for (const grp of byOldParent.values()) { const row = bpGet(grp.parentEdgeId); row.groupedCount += grp.questions.size; for (const I of grp.intermediates) row.intermediates.add(I); }
+  for (const m of moved) bpGet(m.toGoalEdgeId == null ? null : m.toGoalEdgeId).movedQ.add(m.edgeId);
+  for (const r of reworded) bpGet(liveParentEdge(r.edgeId)).rewordedQ.add(r.edgeId);
+  for (const ea of editedAnswers) bpGet(liveParentEdge(ea.edgeId)).rewordedQ.add(ea.edgeId);
+  const itemFor = (eid, kind) => { const info = edgeInfo.get(eid); if (!info) return null; const lk = questionLink(info.path); return { kind, edgeId: eid, conceptId: lk.conceptId, path: lk.path, text: info.name }; };
+  const byParent = [];
+  for (const row of bp.values()) {
+    const items = [];
+    for (const eid of row.addedQ) { const it = itemFor(eid, 'added'); if (it) items.push(it); }
+    for (const eid of row.disagreeQ) { const it = itemFor(eid, 'disagrees'); if (it) items.push(it); }
+    for (const I of row.intermediates) { const it = itemFor(I, 'grouped'); if (it) items.push(it); }
+    for (const eid of row.movedQ) { const it = itemFor(eid, 'moved'); if (it) items.push(it); }
+    for (const eid of row.rewordedQ) { const it = itemFor(eid, 'reworded'); if (it) items.push(it); }
+    let parent = null;
+    if (row.parentEdgeId != null) { const pinfo = edgeInfo.get(row.parentEdgeId); if (pinfo) { const plk = questionLink(pinfo.path); parent = { edgeId: row.parentEdgeId, conceptId: plk.conceptId, path: plk.path, text: pinfo.name }; } }
+    byParent.push({
+      parent, added: row.addedQ.size, disagrees: row.disagreeQ.size,
+      grouped: row.groupedCount, moved: row.movedQ.size, reworded: row.rewordedQ.size, items,
+    });
+  }
+  byParent.sort((a, b) => {
+    const pa = a.added + a.disagrees, pb = b.added + b.disagrees;
+    if (pa !== pb) return pb - pa;
+    const ra = a.grouped + a.moved + a.reworded, rb = b.grouped + b.moved + b.reworded;
+    if (ra !== rb) return rb - ra;
+    return String((a.parent && a.parent.text) || '').localeCompare(String((b.parent && b.parent.text) || ''));
+  });
+
   const totals = {
     firstAnswers: firstAnswersAll.length,
     disagreements: disputeByEdge.size,
     moved: moved.length,
+    grouped: groupedRecords.length,
+    intermediates: intermediateSet.size,
+    newAngles: listNewAngles.length,
     reworded: reworded.length + editedAnswers.length,
     removed: questionsRemoved + answersRemoved,
     broughtBack: questionsBroughtBack,
@@ -892,7 +1170,7 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   const result = {
     counts: {
       papers: { recent: papersRecent, older: papersOlder, undated: papersUndated, total: papersRecent + papersOlder + papersUndated },
-      newQuestions: addedQuestions.length,
+      newQuestions: countedNewQuestions.length,
       newAnsweredQuestions,
       newOpenQuestions,
       newAnswersOnExisting: newAnswersOnExisting.length,
@@ -906,6 +1184,16 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     topChanges,
     topChangesAreAll,
     totals,
+    // Phase 82b: the complete lists the dashboard opens, each never cut short.
+    lists: {
+      disagreements: listDisagreements,
+      firstAnswers: listFirstAnswers,
+      newAngles: listNewAngles,
+      newQuestions: listNewQuestions,
+      grouped: listGrouped,
+      moved: listMoved,
+      byParent,
+    },
     groups: groupList,
     edits: {
       moved,

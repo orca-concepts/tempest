@@ -25,6 +25,7 @@ export default function RestructureBar({
   const selSize = selectedEdgeIds ? selectedEdgeIds.size : 0;
   const [phase, setPhase] = useState('menu'); // 'menu' | 'group' | 'move'
   const [name, setName] = useState('');
+  const [reason, setReason] = useState(''); // Phase 82a: optional "why", shown on What changed
   const [moveTarget, setMoveTarget] = useState(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -39,7 +40,7 @@ export default function RestructureBar({
   // Reset the selection-flow form whenever the selection empties.
   useEffect(() => {
     if (selSize === 0) {
-      setPhase('menu'); setName(''); setMoveTarget(null); setPickerOpen(false);
+      setPhase('menu'); setName(''); setReason(''); setMoveTarget(null); setPickerOpen(false);
       setPreview(null); setPreviewErr(null); setActionErr(null);
     }
   }, [selSize]);
@@ -110,7 +111,7 @@ export default function RestructureBar({
     if (submitting) return;
     setSubmitting(true); setActionErr(null);
     try {
-      const res = await conceptsAPI.groupUnderNewParent({ selectedEdgeIds: selectedArr, name: name.trim(), dryRun: false });
+      const res = await conceptsAPI.groupUnderNewParent({ selectedEdgeIds: selectedArr, name: name.trim(), reason: reason.trim() || undefined, dryRun: false });
       onDone({ highlightEdgeId: res.data.newEdgeId });
     } catch (e) {
       setActionErr(e?.response?.data?.error || 'Could not group the selected questions.');
@@ -122,7 +123,7 @@ export default function RestructureBar({
     if (submitting || !moveTarget) return;
     setSubmitting(true); setActionErr(null);
     try {
-      await conceptsAPI.moveIntoSibling({ selectedEdgeIds: selectedArr, targetEdgeId: moveTarget, dryRun: false });
+      await conceptsAPI.moveIntoSibling({ selectedEdgeIds: selectedArr, targetEdgeId: moveTarget, reason: reason.trim() || undefined, dryRun: false });
       onDone({ highlightEdgeId: moveTarget });
     } catch (e) {
       setActionErr(e?.response?.data?.error || 'Could not move the selected questions.');
@@ -178,10 +179,18 @@ export default function RestructureBar({
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="New goal question…"
+          placeholder="New parent question…"
           style={styles.input}
           autoFocus
           maxLength={255}
+        />
+        <input
+          type="text"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder="Why? (optional, shown on the What changed page)"
+          style={styles.reasonInput}
+          maxLength={300}
         />
         <button
           type="button"
@@ -189,7 +198,7 @@ export default function RestructureBar({
           onClick={confirmGroup}
           disabled={submitting || !preview || !name.trim()}
         >{submitting ? 'Grouping…' : 'Confirm'}</button>
-        <button type="button" style={styles.cancel} onClick={() => { setPhase('menu'); setName(''); setPreview(null); setPreviewErr(null); setActionErr(null); }} disabled={submitting}>Cancel</button>
+        <button type="button" style={styles.cancel} onClick={() => { setPhase('menu'); setName(''); setReason(''); setPreview(null); setPreviewErr(null); setActionErr(null); }} disabled={submitting}>Cancel</button>
         {line && <span style={styles.previewLine}>{line}</span>}
         {loadingPreview && !line && <span style={styles.text}>Checking…</span>}
         {(previewErr || actionErr) && <span style={styles.err}>{previewErr || actionErr}</span>}
@@ -233,13 +242,21 @@ export default function RestructureBar({
             </div>
           )}
         </div>
+        <input
+          type="text"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder="Why? (optional, shown on the What changed page)"
+          style={styles.reasonInput}
+          maxLength={300}
+        />
         <button
           type="button"
           style={{ ...styles.confirm, ...((submitting || !preview || !moveTarget) ? styles.disabled : {}) }}
           onClick={confirmMove}
           disabled={submitting || !preview || !moveTarget}
         >{submitting ? 'Moving…' : 'Confirm'}</button>
-        <button type="button" style={styles.cancel} onClick={() => { setPhase('menu'); setMoveTarget(null); setPreview(null); setPreviewErr(null); setActionErr(null); }} disabled={submitting}>Cancel</button>
+        <button type="button" style={styles.cancel} onClick={() => { setPhase('menu'); setMoveTarget(null); setReason(''); setPreview(null); setPreviewErr(null); setActionErr(null); }} disabled={submitting}>Cancel</button>
         {line && <span style={styles.previewLine}>{line}</span>}
         {loadingPreview && !line && <span style={styles.text}>Checking…</span>}
         {(previewErr || actionErr) && <span style={styles.err}>{previewErr || actionErr}</span>}
@@ -252,9 +269,9 @@ export default function RestructureBar({
     <div style={styles.bar}>
       <span style={styles.text}>{selSize} selected</span>
       <span style={styles.sep}>·</span>
-      <button type="button" style={styles.menuButton} onClick={() => { setPhase('group'); setPreview(null); setPreviewErr(null); setActionErr(null); }}>Group under a new question</button>
+      <button type="button" style={styles.menuButton} onClick={() => { setPhase('group'); setReason(''); setPreview(null); setPreviewErr(null); setActionErr(null); }}>Group under a new question</button>
       <span style={styles.sep}>·</span>
-      <button type="button" style={styles.menuButton} onClick={() => { setPhase('move'); setMoveTarget(null); setPreview(null); setPreviewErr(null); setActionErr(null); }}>Move into…</button>
+      <button type="button" style={styles.menuButton} onClick={() => { setPhase('move'); setMoveTarget(null); setReason(''); setPreview(null); setPreviewErr(null); setActionErr(null); }}>Move into…</button>
       <span style={styles.sep}>·</span>
       <button type="button" style={styles.menuButton} onClick={onClearSelection}>Clear</button>
     </div>
@@ -301,6 +318,15 @@ const styles = {
     color: '#333',
     fontFamily: '"EB Garamond", Georgia, serif',
     minWidth: '220px',
+  },
+  reasonInput: {
+    padding: '7px 10px',
+    border: '1px solid #ccc',
+    borderRadius: '4px',
+    fontSize: '14px',
+    color: '#333',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    minWidth: '260px',
   },
   pickerButton: {
     padding: '8px 14px',

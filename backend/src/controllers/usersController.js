@@ -457,7 +457,14 @@ const usersController = {
         // record, not the user's personal data, so only the batch summary is exported.
         pool.query(
           `SELECT cb.id, comm.name AS community_name, cb.action, cb.source, cb.created_at,
-                  (SELECT COUNT(*)::int FROM change_events ce WHERE ce.batch_id = cb.id) AS event_count
+                  (SELECT COUNT(*)::int FROM change_events ce WHERE ce.batch_id = cb.id) AS event_count,
+                  -- Phase 82a: reasons the user typed (grouping/moving), source 'user'
+                  -- only, leaving out erased ('') and legally-held ones.
+                  (SELECT COALESCE(array_agg(DISTINCT ce2.reason), '{}')
+                     FROM change_events ce2
+                    WHERE ce2.batch_id = cb.id AND cb.source = 'user'
+                      AND ce2.reason IS NOT NULL AND ce2.reason <> ''
+                      AND ce2.legal_removal_id IS NULL) AS reasons
              FROM change_batches cb
              LEFT JOIN communities comm ON comm.id = cb.community_id
             WHERE cb.user_id = $1
@@ -545,6 +552,7 @@ const usersController = {
             source: b.source,
             created_at: b.created_at,
             event_count: b.event_count,
+            reasons: b.reasons || [],
           })),
         },
         votes_and_subscriptions: {

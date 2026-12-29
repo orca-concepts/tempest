@@ -111,6 +111,19 @@ Each question:
   ]
   ```
 
+- `reason` (optional, string, 1–300 characters after trimming; Phase 82): why this
+  question is where it is — for a question that groups others, why it was added;
+  otherwise, why it was moved there. Shown on the "What changed" dashboard. On import it
+  is stored on the question's `question_added` / `question_restored` / `question_moved`
+  event. Re-importing a file with reasons **fills them in** on questions already
+  recorded by a prior import from the same source, but never replaces a reason already
+  present (or one an owner/admin erased), and never touches a person-made event.
+- `new_angle` (optional, object `{ "parent": <question id>, "text": <string, 1–200
+  chars> }`; Phase 82): a side of an **existing** question (`parent`, which must be
+  another question in the same file) that this newly-added question opens. Stored on the
+  created question's `question_added` event, with `parent` resolved to its edge id (if
+  that question is not available in Orca, no angle is stored).
+
 The questions form a tree: parents must be acyclic. A question that is its own
 ancestor through the `parent` chain is a validation error.
 

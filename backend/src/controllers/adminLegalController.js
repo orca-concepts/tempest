@@ -359,20 +359,27 @@ const adminLegalController = {
       if (!isAdmin(req)) {
         return res.status(403).json({ error: 'Only administrators can erase change history' });
       }
-      const { targetType, linkId, conceptId, wording, reason, notes, dryRun } = req.body || {};
-      if (!['answer', 'question_wording'].includes(targetType)) {
-        return res.status(400).json({ error: 'targetType must be "answer" or "question_wording"' });
+      const { targetType, linkId, conceptId, wording, batchId, reason, notes, dryRun } = req.body || {};
+      if (!['answer', 'question_wording', 'change_reason'].includes(targetType)) {
+        return res.status(400).json({ error: 'targetType must be "answer", "question_wording" or "change_reason"' });
       }
       if (!['user_request', 'legal'].includes(reason)) {
         return res.status(400).json({ error: 'reason must be "user_request" or "legal"' });
       }
-      let parsedLinkId = null, parsedConceptId = null;
+      let parsedLinkId = null, parsedConceptId = null, parsedBatchId = null;
       if (targetType === 'answer') {
         parsedLinkId = parseInt(linkId, 10);
         if (isNaN(parsedLinkId)) return res.status(400).json({ error: 'linkId must be an integer' });
-      } else {
+      } else if (targetType === 'question_wording') {
         parsedConceptId = parseInt(conceptId, 10);
         if (isNaN(parsedConceptId)) return res.status(400).json({ error: 'conceptId must be an integer' });
+        if (typeof wording !== 'string' || !wording.length) {
+          return res.status(400).json({ error: 'wording is required' });
+        }
+      } else {
+        // change_reason (Phase 82a): a reason typed across a batch, identified by batchId + text.
+        parsedBatchId = parseInt(batchId, 10);
+        if (isNaN(parsedBatchId)) return res.status(400).json({ error: 'batchId must be an integer' });
         if (typeof wording !== 'string' || !wording.length) {
           return res.status(400).json({ error: 'wording is required' });
         }
@@ -384,8 +391,10 @@ const adminLegalController = {
         let result;
         if (targetType === 'answer') {
           result = await changeHistory.eraseAnswer(client, { linkId: parsedLinkId, removedByUserId: req.user.userId });
-        } else {
+        } else if (targetType === 'question_wording') {
           result = await changeHistory.eraseQuestionWording(client, { conceptId: parsedConceptId, wording });
+        } else {
+          result = await changeHistory.eraseChangeReason(client, { batchId: parsedBatchId, reasonText: wording });
         }
         if (!result.ok) {
           await client.query('ROLLBACK');

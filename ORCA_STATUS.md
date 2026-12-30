@@ -639,7 +639,7 @@ The reference lists of four surveys are kept aside and show what is still missin
 7. `qx discover search --round 2`, then screen again.
 8. `qx structure-check --dry-run`, then for real (paid, about $10, approved): would older papers have created structure the graph lacks? The rule for reading the result is fixed in the spec.
 9. Decide with Miles which papers to add. The first update cost about $0.77 a paper.
-10. **Before this step, settle To-Do List tasks 1, 2, 3b, 3c, 4c, 4d, 8b, 9 and 11** (new fields, tags, and importer changes), so the new papers are read once and imported once. Then a later phase: the step that adds them, and making `qx update` use the new sources. Then `qx consolidate` once, one import to the live site, and new screenshots for outreach.
+10. **Before this step, settle To-Do List tasks 1, 2, 3b, 3c, 4c, 4d, 4f, 8b, 9 and 11** (new fields, tags, and importer changes), so the new papers are read once and imported once. Then a later phase: the step that adds them, and making `qx update` use the new sources. Then `qx consolidate` once, the check for later work that changes earlier answers (To-Do List task 4f), one import to the live site, and new screenshots for outreach.
 
 **What it touches, for planning other work.**
 - *Wait for it, or plan together:* anything that changes the run `mechinterp-decomposition` (`qx update`, `qx consolidate`, `graph.json`, `papers.json`); imports into the live community; the import format; the "Accept" button for feedback, if it changes the importer or has the extractor read the community's current state; outreach and its screenshots.
@@ -666,11 +666,11 @@ Miles's list of new features, checked against the code, the live run's files and
 | When | Tasks | Why |
 |---|---|---|
 | **Now**, beside the Phase V search | ~~4a and 4b (links inside the graph)~~ done, ~~5a to 5c (method field, related communities, copy fix)~~ done, 3a and 3d (page description, download) | They only touch `orca-public`, and need no import and no extractor run |
-| **Decide now, build before Phase V step 10** | 1 (what we take from papers), 2 (tags), 3b and 3c (cause of a change, section summaries), 4c and 4d (links to disputed work, "Drawn from"), 8b (importer fixes), 9 (other sources), 11 (approaches in color; its trial comes next) | Phase V step 10 reads many new papers and ends in one import. New fields and tags should be in that reading and that import, or both are paid for twice |
+| **Decide now, build before Phase V step 10** | 1 (what we take from papers), 2 (tags), 3b and 3c (cause of a change, section summaries), 4c, 4d and 4f (links to disputed work, "Drawn from", later work that changes how an answer reads), 8b (importer fixes), 9 (other sources), 11 (approaches in color; its trial comes next) | Phase V step 10 reads many new papers and ends in one import. New fields and tags should be in that reading and that import, or both are paid for twice |
 | **Design now, numbers after step 10** | 6 (allocation) | Lab and forum work is still missing, so a "quiet" question may only be one our search does not see |
 | **After step 10** | 7 (arguments across fields), 8c (scheduled runs), outreach | They need the fuller graph, the cause of each change, and a second field |
 
-**One import rule.** Tasks 1, 2, 3b, 3c, 4c, 4d, 9 and 11 all add fields to `orca-import/1`. Specify them together as one change to `docs/IMPORT_FORMAT.md`, one Orca phase and one extractor phase, so the live community gets one import and one set of new screenshots.
+**One import rule.** Tasks 1, 2, 3b, 3c, 4c, 4d, 4f, 9 and 11 all add fields to `orca-import/1`. Specify them together as one change to `docs/IMPORT_FORMAT.md`, one Orca phase and one extractor phase, so the live community gets one import and one set of new screenshots.
 
 **The Phase V search is not affected by anything here.** Checked in the code on December 29: extra details about papers already in the graph (authors, funders, citation links) can be looked up later for those papers alone, and stage 1 already saves every reference list. The search would only have to change if the run's topic or its dates changed.
 
@@ -680,7 +680,7 @@ Miles's list of new features, checked against the code, the live run's files and
 
 **Already extracted, but never shown in Orca:**
 - *What each answer measured* (`compare_tags.json`): 12 kinds, such as causal effect, reconstruction, stability. Covers 2,091 of 2,255 answered questions, and is already paid for.
-- *Relations between answers in different branches:* 165 pairs (one qualifies the other, or their scopes leave a gap). Held back by `export.include_relations: false`.
+- *Relations between answers in different branches:* 165 pairs (one qualifies the other, or their scopes leave a gap). Held back by `export.include_relations: false`. Planned as links: task 4f.
 - *What each AI-written question was drawn from* (`grounds`): 2 to 8 questions for each of the 260 live ones.
 - *The setting of each answer* (`scope`: models, data, modality), the paper's stated motivation, and the questions that ask whether a result holds more widely (`scope_extension`). All only in `stage1/`.
 - *Which study a dispute or replication names:* 44 answers carry it as plain text, not a link.
@@ -751,7 +751,18 @@ Miles's list of new features, checked against the code, the live run's files and
 
 **4d. AI-written questions: "Drawn from". Needs the import.** Yes, they can have sources: the extractor records the questions behind every one of them, and 82% of those are siblings, so most links would only scroll. Call it "Drawn from", not "Raised by", because no paper raised them. Needs a new field (`drawn_from`, a list of question ids).
 
-**4e. Smaller ones:** relations between branches ("qualifies"), if task 1 exports them; "Also asked in" shown on cards (task 5e). The second matters more after Phase 83, because fewer readers will open a question's own page, the only place it shows now.
+**4e. Smaller one:** "Also asked in" shown on cards (task 5e). It matters more after Phase 83, because fewer readers will open a question's own page, the only place it shows now.
+
+**4f. Later work that changes how an answer reads. Needs the import, and a better check.** Added December 30, 2026, from Gonçalo Paulo's reply to our first emails.
+- *The case.* His paper (arXiv 2501.18823, question `c45`) finds transcoders easier to interpret than sparse autoencoders. He pointed to a later one (2610.24521, `c1908` and `c1906`), which finds that many transcoder features are single neurons in disguise. Both are in the graph, each in a sensible place, in different branches (under `o1109` and `o1081`). Nothing tells a reader of the first that the second exists.
+- *What we have.* 165 such relations between branches (102 "qualifies", 63 "scope gap"), each with one sentence saying what the later result changes. Five read on December 30 were useful. None are on the live site.
+- *Why his pair is missing.* `c45` **was** compared with both `c1908` and `c1906` (`conflicts_done.json`), and judged unrelated both times. So the fix is in how the question is put to the model, not in finding candidates. `qx update` does not run this check at all, so new papers get no such links.
+- *How it fits here.* It is the third kind of link after 4a (raised by) and 4b (same paper), and uses the same parts: `showCardInPlace`, and an expander like `SamePaperExpander`. On the earlier answer: "Later work bears on this (2)", with the sentence, and a click opens the other card in place. On the later one: "Bears on 3 earlier answers".
+- *Not the same as 4c or 11.* 4c is what a paper itself says it disputes or repeats. 11 shows rivals on one page. This is what nobody has written down, across pages.
+- *Before the import:* (1) separate the relations from the 81 AI-written questions, because `export.include_relations` now turns both on or off together, and those questions are paused; (2) a field of its own in the import format (`bears_on`: question, answer, kind, sentence), not text added to the answer's note; (3) label the sentence as written by AI, as decided for 3c.
+- *The test.* The check must find Gonçalo's pair without being told about it. Then read 30 relations by hand, a mix of both kinds, before any are published. Suggested bar: at least 9 in 10 are right and worth a reader's time.
+- *When to run it.* After Phase V step 10 has placed the new papers and `qx consolidate` has run, and before the one export. New papers bring many new pairs. The last full check cost about $69, including the AI-written questions; pairs already compared are skipped unless the prompt changes, and changing the prompt means comparing them again.
+- *One step further:* a card on "What changed" ("Earlier answers that read differently now") and a line in the update email. For authors this may be the best reason to follow a question: "a later result changes how yours reads". It also feeds the Commit decision in task 6, and gives a person's own paper something to show them in outreach.
 
 ### 5. Related communities, and copying as forking
 
@@ -920,6 +931,7 @@ Miles's list of new features, checked against the code, the live run's files and
 | An address at orcaconcepts.org | Any time; useful before outreach |
 | Emails to owners about new feedback | After 8b |
 | "Goal" wording left in the app | Any time; small |
+| Relations between branches (165 found, held back), and the check that missed Gonçalo's pair | 4f |
 | Extractor: possible duplicate goals, 82 wide goals, questions one level too deep | Before or during step 10's `qx consolidate` |
 | Extractor: list of its key decisions for authors, example outputs | Before outreach; the method field (5a) can reuse the text |
 | Large imports are slow; "Remove owner" has no confirmation; no phone layout for editing tools | Before other owners arrive |

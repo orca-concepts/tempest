@@ -1,6 +1,6 @@
 # ORCA — Project Status & Technical Reference
 
-**Last Updated:** December 29, 2026 (Extractor Phase V, the search for missing sources, is ready for its first full stage; see "Missing sources (extractor Phase V)". **Phase 82, live:** the "What changed" page is a dashboard with reasons, grouped and moved questions, and new angles; extractor Phase U writes the reasons; the Privacy Policy covers them. Earlier the same day, Phase 80c: simpler update emails with icons, and a "What changed" button; the first update is imported on the live site; graph view shows up to 10,000 questions instead of 2,000; the extractor's first tidy-up run is finished and reviewed. December 27: **Phases 78 to 81, the phone layout and the December 27 Terms and Privacy Policy are live**; old question links now open where the question sits now, deployed ahead of Phases 78 to 80; first real extractor update finished: 35 papers added to the mechanistic interpretability graph for $26.79, not yet imported into Orca. December 26: extractor update command built and tested; phone layout, with a menu drawer in place of the sidebar; security review and fixes, deployed separately from Phases 78 to 80; Phase 80b: the update emails, off until switched on; Phase 80a: following a curated community or question; Phase 79a: the weekly "What changed" page; Phase 78: change history for curated communities and lead owners; all deployed December 27; plan for change digests, public change data and owner-run updates. December 21: guest deep links adopt the question's community; question-page Share copies the question link; author outreach drafts started. December 20: Phase 77: contributor role in curated communities, deployed the same evening; Phases 72–75 deployed to production; the mechanistic interpretability run imported into the live curated community "Mechanistic Interpretability: Network Decomposition" (`/c/mechanistic-interpretability-network-decomposition`); Phase 76: collapsible tag filters, "most recent paper" dates and sort label, whole-word search, titled raised-by entries in imports; December 19 Terms and Privacy Policy published; extractor export: plain-text titles, "No sub-goal yet" placement tag, the seed review as raised-by on its goals, trimmed Kind tags. Earlier, December 19: Phase 75 complete (75a search placements, 75b raised-by links, 75c copying a community; spec `PHASE_75_SEARCH_RAISED_BY_COPY.md`). December 17: Phase 74 complete (74a sub-questions and descendant counts, 74b tags, 74c import); spec `PHASE_74_EXTRACTOR_SUPPORT.md`, format `docs/IMPORT_FORMAT.md`)
+**Last Updated:** December 29, 2026 (**To-Do List added:** new features and everything planned earlier, with options and order; see "To-Do List". Extractor Phase V, the search for missing sources, is ready for its first full stage; see "Missing sources (extractor Phase V)". **Phase 82, live:** the "What changed" page is a dashboard with reasons, grouped and moved questions, and new angles; extractor Phase U writes the reasons; the Privacy Policy covers them. Earlier the same day, Phase 80c: simpler update emails with icons, and a "What changed" button; the first update is imported on the live site; graph view shows up to 10,000 questions instead of 2,000; the extractor's first tidy-up run is finished and reviewed. December 27: **Phases 78 to 81, the phone layout and the December 27 Terms and Privacy Policy are live**; old question links now open where the question sits now, deployed ahead of Phases 78 to 80; first real extractor update finished: 35 papers added to the mechanistic interpretability graph for $26.79, not yet imported into Orca. December 26: extractor update command built and tested; phone layout, with a menu drawer in place of the sidebar; security review and fixes, deployed separately from Phases 78 to 80; Phase 80b: the update emails, off until switched on; Phase 80a: following a curated community or question; Phase 79a: the weekly "What changed" page; Phase 78: change history for curated communities and lead owners; all deployed December 27; plan for change digests, public change data and owner-run updates. December 21: guest deep links adopt the question's community; question-page Share copies the question link; author outreach drafts started. December 20: Phase 77: contributor role in curated communities, deployed the same evening; Phases 72–75 deployed to production; the mechanistic interpretability run imported into the live curated community "Mechanistic Interpretability: Network Decomposition" (`/c/mechanistic-interpretability-network-decomposition`); Phase 76: collapsible tag filters, "most recent paper" dates and sort label, whole-word search, titled raised-by entries in imports; December 19 Terms and Privacy Policy published; extractor export: plain-text titles, "No sub-goal yet" placement tag, the seed review as raised-by on its goals, trimmed Kind tags. Earlier, December 19: Phase 75 complete (75a search placements, 75b raised-by links, 75c copying a community; spec `PHASE_75_SEARCH_RAISED_BY_COPY.md`). December 17: Phase 74 complete (74a sub-questions and descendant counts, 74b tags, 74c import); spec `PHASE_74_EXTRACTOR_SUPPORT.md`, format `docs/IMPORT_FORMAT.md`)
 
 This file is the canonical technical reference for Orca. It describes the system **as it is now**. Completed-phase narratives, commit lists, and the design history of removed features live in `ORCA_HISTORY.md`. `CLAUDE.md` holds the conventions loaded into every Claude Code session. `ORCA_TESTS.md` is the testing checklist.
 
@@ -57,7 +57,7 @@ What is live:
 
 **The same 4 conflicts appear at every import into the live community, and are harmless:** c166 (deleted on the live site) and its answer, and o219 and o261 (reworded there). The owner's versions are kept. This is also why the file has 3,311 questions and the live site 3,310.
 
-**Phase 80c, simpler update emails (December 28, 2026):** built, reviewed in code and in the browser, and live. What is next, before researcher outreach: **finding the papers and posts our sources miss** ("Missing sources (extractor Phase V)", in progress; not about older papers), public change data (79b, now allowed by the live Terms), and an "Accept" action on reader feedback. Later ideas for the "What changed" page: a category for questions raised by a disagreement, and labels for replications and null results. Turning on update emails waits for the PO box: follow "Before turning it on in production" in `PHASE_80_EMAIL_UPDATES.md`. See "Plan after Phase 78" in the Forward Roadmap. The AI-written gaps work and its backtest are paused. Other candidate: Crossref auto-fill for DOIs.
+**Phase 80c, simpler update emails (December 28, 2026):** built, reviewed in code and in the browser, and live. What is next, before researcher outreach: **finding the papers and posts our sources miss** ("Missing sources (extractor Phase V)", in progress; not about older papers), public change data (79b, now allowed by the live Terms), and an "Accept" action on reader feedback. Later ideas for the "What changed" page (now To-Do List task 2): a category for questions raised by a disagreement, and labels for replications and null results. Turning on update emails waits for the PO box: follow "Before turning it on in production" in `PHASE_80_EMAIL_UPDATES.md`. See "To-Do List" for the order of all planned work, and "Plan after Phase 78" in the Forward Roadmap for the background. The AI-written gaps work and its backtest are paused. Other candidate: Crossref auto-fill for DOIs.
 
 ### Retired / dead code — do NOT surface as live or propose using
 Backend code for some of these remains intact and must not be "fixed up" into use:
@@ -612,11 +612,12 @@ The reference lists of four surveys are kept aside and show what is still missin
 **State.**
 - Built and reviewed in six rounds; 582 tests pass. Committed in `question-extraction` as work in progress ("wip: Phase V" commits). One search serves both the full run and `--sample`. Every answer is saved, so a stopped search resumes.
 - The full search has not finished any stage yet. **Stage 1 (citations) is ready to run.** Tested on the real graph with stand-in services, both answering and refusing.
-- **One fix is waiting before stage 2** (`extractor-site-list-prompt.md`, handed over December 29): two Transformer Circuits articles (`tc-2025-progress-on-attention`, `tc-2025-interference-weights-toy-model`) count a shared bibliography of about 530 works as their own, which would turn unrelated hosts such as microsoft.com into sites to read; very large sites need a limit; and a new command, `qx discover sites`, shows the list of websites before any is read. If `node src/cli.js discover sites` is not a known command, this fix has not been made.
+- **Checked from the planning chat, December 29, about 9 pm.** The fix below is in the code: 586 tests pass. Stage 1 was run with it on the real graph with stand-in services, refusing and then answering: it finished, resumed, asked nothing twice, and the shared bibliography no longer makes microsoft.com a site. **Stage 1 can start as soon as Claude Code reports it is finished** (do not start while it is still editing files). Not reviewed in that check: the limit for very large sites, which matters only for stage 2.
+- **The fix, needed before stage 2** (`extractor-site-list-prompt.md`, handed over December 29): two Transformer Circuits articles (`tc-2025-progress-on-attention`, `tc-2025-interference-weights-toy-model`) count a shared bibliography of about 530 works as their own, which would turn unrelated hosts such as microsoft.com into sites to read; very large sites need a limit; and a new command, `qx discover sites`, shows the list of websites before any is read.
 
 **Remaining steps, in order.**
 1. Stage 1, free, several hours, in Miles's own Command Prompt with the OpenAlex key set there: `node src/cli.js discover search mechinterp-decomposition --only citations --yes`. Running it again asks only for what is missing.
-2. The waiting fix, then review it in code.
+2. Review the rest of the fix in code (the limit for very large sites).
 3. `qx discover sites`: look through the list with Miles; put irrelevant hosts in `skip_hosts`.
 4. The rest of the search, free, probably overnight: the same command without `--only citations`.
 5. Review `runs/mechinterp-decomposition/discovery/report.md`: share of the surveys' works found, venues that could not be read, sites to list by hand.
@@ -624,11 +625,11 @@ The reference lists of four surveys are kept aside and show what is still missin
 7. `qx discover search --round 2`, then screen again.
 8. `qx structure-check --dry-run`, then for real (paid, about $10, approved): would older papers have created structure the graph lacks? The rule for reading the result is fixed in the spec.
 9. Decide with Miles which papers to add. The first update cost about $0.77 a paper.
-10. A later phase: the step that adds them, and making `qx update` use the new sources. Then `qx consolidate` once, one import to the live site, and new screenshots for outreach.
+10. **Before this step, settle To-Do List tasks 1, 2, 3b, 3c, 4d, 8b and 9** (new fields, tags, and importer changes), so the new papers are read once and imported once. Then a later phase: the step that adds them, and making `qx update` use the new sources. Then `qx consolidate` once, one import to the live site, and new screenshots for outreach.
 
 **What it touches, for planning other work.**
 - *Wait for it, or plan together:* anything that changes the run `mechinterp-decomposition` (`qx update`, `qx consolidate`, `graph.json`, `papers.json`); imports into the live community; the import format; the "Accept" button for feedback, if it changes the importer or has the extractor read the community's current state; outreach and its screenshots.
-- *Independent:* the public data download (79b), pages and design, email updates and the PO box, the address at orcaconcepts.org, legal documents, other communities.
+- *Independent:* the public data download (79b), links inside the graph, the method field and related communities, other pages and design, email updates and the PO box, the address at orcaconcepts.org, legal documents, other communities.
 - *Avoid until step 10:* re-importing the mechanistic interpretability graph. If tags are renamed on the live site ("Goal from the review", "No sub-goal yet"), first check that the export does not bring the old names back.
 
 **Good to know.**
@@ -639,6 +640,242 @@ The reference lists of four surveys are kept aside and show what is still missin
 - *The search changes nothing in the graph.* Results are in `runs/mechinterp-decomposition/discovery/`; saved answers are in `cache/`, which is not committed.
 - *Reviewing Claude Code's reports for this phase:* read the code and look at the sample's results as well. Several reports said something worked when it did not.
 - Work on it happens in `question-extraction`, not `orca-public`. Pushing that repository deploys nothing.
+
+## To-Do List (planned December 29, 2026)
+
+Miles's list of new features, checked against the code, the live run's files and eight of its papers, and combined with everything planned earlier but not built. **Nothing in tasks 1 to 9 has been built or approved yet.** Each task gives what we know, the options, a suggestion, what to investigate, and what to talk through with Miles before building. When a task starts, write its spec as usual, and shorten its entry here to a pointer.
+
+**The idea behind the list.** Questions are categories, and Orca shows them moving. Tasks 1 to 3 decide what we can see move. Tasks 4 and 5 let people move through it and compare methods. Tasks 6 and 7 turn movement into decisions and arguments. Task 8 keeps it running without Miles.
+
+### Order of work
+
+| When | Tasks | Why |
+|---|---|---|
+| **Now**, beside the Phase V search | 4 (links inside the graph), 5a to 5c (method field, related communities, copy fix), 3a and 3d (page description, download) | They only touch `orca-public`, and need no import and no extractor run |
+| **Decide now, build before Phase V step 10** | 1 (what we take from papers), 2 (tags), 3b and 3c (cause of a change, section summaries), 4d ("Drawn from"), 8b (importer fixes), 9 (other sources) | Phase V step 10 reads many new papers and ends in one import. New fields and tags should be in that reading and that import, or both are paid for twice |
+| **Design now, numbers after step 10** | 6 (allocation) | Lab and forum work is still missing, so a "quiet" question may only be one our search does not see |
+| **After step 10** | 7 (arguments across fields), 8c (scheduled runs), outreach | They need the fuller graph, the cause of each change, and a second field |
+
+**One import rule.** Tasks 1, 2, 3b, 3c, 4d and 9 all add fields to `orca-import/1`. Specify them together as one change to `docs/IMPORT_FORMAT.md`, one Orca phase and one extractor phase, so the live community gets one import and one set of new screenshots.
+
+**The Phase V search is not affected by anything here.** Checked in the code on December 29: extra details about papers already in the graph (authors, funders, citation links) can be looked up later for those papers alone, and stage 1 already saves every reference list. The search would only have to change if the run's topic or its dates changed.
+
+### 1. What we take from papers
+
+**Timing:** decide before Phase V step 10. **Asked:** are we using everything we can extract to support the graph and how it changes?
+
+**Already extracted, but never shown in Orca:**
+- *What each answer measured* (`compare_tags.json`): 12 kinds, such as causal effect, reconstruction, stability. Covers 2,091 of 2,255 answered questions, and is already paid for.
+- *Relations between answers in different branches:* 165 pairs (one qualifies the other, or their scopes leave a gap). Held back by `export.include_relations: false`.
+- *What each AI-written question was drawn from* (`grounds`): 2 to 8 questions for each of the 260 live ones.
+- *The setting of each answer* (`scope`: models, data, modality), the paper's stated motivation, and the questions that ask whether a result holds more widely (`scope_extension`). All only in `stage1/`.
+- *Which study a dispute or replication names:* 44 answers carry it as plain text, not a link.
+
+**Not extracted, seen while reading eight papers:**
+- *What the authors expected.* arXiv 2502.16681 says it expected sparse autoencoders to help probing in hard cases, then found they did not. Result against expectation is prediction error, stated by the authors.
+- *Decisions about direction.* The Google DeepMind post on negative results says the team is "deprioritising" sparse autoencoder research. It is in the title, and nothing in our extraction records it.
+- *What the work took:* hardware and time (arXiv 2605.31183: one H100 node, under 24 hours for most of its datasets), funders, team.
+- *How strong the evidence is:* number of seeds, models and datasets ("one training run only").
+- *Code, data or models released:* 4 of the 8 link to code.
+- *Which papers in the graph it builds on:* free once Phase V stage 1 has saved the reference lists.
+
+**Options:** (A) export what we already have, no new reading; (B) also add new fields to the reading prompt for papers added from now on; (C) also read the existing 595 papers again for those fields, about $45 to $55 (the first reading cost $41 for 561 papers; the first update, $0.09 a paper).
+
+**Suggestion:** A now. Then a pilot to decide B, and C only for fields that pass it. **Rule: a field is added only if we can name the place on screen it feeds** (a tag, a "What changed" card, a link, or an allocation signal).
+
+**One step further:** a "Surprises" card on "What changed": results that went against what their own authors expected.
+
+**Investigate:** a pilot on 30 papers (all answer types, at least 5 not from arXiv, some outside language models). For each candidate field, record how many papers state it, and check 10 papers by hand for accuracy. Suggested bar: stated in at least a third of papers, and right at least 9 times in 10. A few dollars.
+
+**Talk through with Miles:** the pilot's results, and which fields to keep. Direction decisions name organisations, so agree on the wording and always link the source.
+
+### 2. Tags
+
+**Timing:** decide with task 1; export in the one import. **Asked:** where else can tags help, and how do we use them fully in "What changed", the email and the graph?
+
+**What we know:** there are five tag groups, mostly marking exceptions. "What changed" and the emails read one tag value, Dispute. Graph view, search and follows use none.
+
+**A trial that worked.** Sorting the "what was measured" data by paper date shows the field shifting, with no AI writing: causal effect rose from 9% of answered questions (first half of 2025) to 15% (second half of 2026), while reconstruction went from 15% to 12%, though not steadily. The counts are small, so check it again after Phase V.
+
+**Options for new tags:** (A) *What was measured*, from the data we have; first shrink "other" (20%) and merge thin values. (B) *Tested on* (language, vision, biology, toy models), from `scope`, which needs tidying into a short list. (C) *Strength of evidence*, if the task 1 pilot supports it. (D) *Status tags worked out by Orca*, such as Contested or Waiting for an answer; these belong with task 6.
+
+**Options for where tags appear:** a tag filter on "What changed" that applies to every card; cards for "No effect found" and "Replications" (already on our later list); a line on what this period's work measured compared with the period before; filter or dim by tag in graph view; follow a tag ("email me when a result finds no effect").
+
+**Suggestion:** A and B, not shown on cards, to avoid clutter. Then the filter and the two cards on "What changed", then graph view, then follows and email.
+
+**One step further:** a table of parent questions against what was measured. Empty cells are combinations nobody has tested: gaps found by counting, not written by AI. It feeds task 6.
+
+**Investigate:** read 50 "other" items to see what they are. Check how large a tag change looks on "What changed": adding a group to 2,000 answers must not read as 2,000 edits.
+
+**Also here:** rename two tags on the live site ("Goal from the review" to "From the review", "No sub-goal yet" to "Not grouped yet"). The December 28 export file already uses the new names; check with a dry run that an import does not add them as second values.
+
+### 3. "What changed": description, cause, summaries, download
+
+**3a. A description for each page. Timing: now.** A space for the owner to explain the period, such as how the tool was adjusted. Suggestion: one note for each week, up to about 1,000 characters, edited on the page by owners, shown under the title, and quoted in short at the top of the email. It is text a person typed, so it needs the same export, erasure and Privacy Policy treatment as the "Why?" box (Phases 81 and 82).
+
+**3b. The cause of each change. Timing: with the one import.** *One step further than 3a, and tasks 6 and 7 depend on it.* The page mixes two things: the field moving, and us adjusting the tool. The first live week shows 443 questions grouped and 70 moved. Some of that came from new papers and some from our own tidy-up, and a reader cannot tell which. Suggestion: the export marks each change `new_paper`, `tidy_up` or `tool_change`; Orca marks owner edits itself. The page can then say "moved by new work" and "moved by our tidy-up" separately.
+
+**3c. A short summary for each section. Timing: with the one import.** A hook of one or two sentences for each kind of change, linking to one or two questions, included on every run.
+- *The difficulty:* the extractor writes the file, but Orca works out the week. A week can hold two imports and some owner edits, so numbers written by the extractor can be wrong on the page.
+- *Options:* (A) Orca writes a sentence from rules; (B) the extractor writes it with AI, as `qx reasons` does; (C) both.
+- *Suggestion:* C. Orca supplies every number. The extractor supplies the hook, with no counts, at most about 240 characters, linking only to questions in the same file, and checked by a second model call against the answers it draws on. No hook if the check fails twice.
+- *One step further:* write the hook as a change in expectation: what a reader would have said before this period, and what they would say now. The goal notes from before and after an update hold this (the earlier version is in git).
+- *Investigate:* write hooks for the December 28 update by hand first, two or three versions for each section, and choose the style with Miles before writing a prompt.
+- *Talk through with Miles:* the page has so far avoided AI-written text beyond reasons and angles. Agree on a label. Check the Privacy Policy and Terms wording.
+
+**3d. Download the changes (79b). Timing: now; the GitHub copy after step 10.** Buttons for this period and for the whole history, as JSON and CSV. The rules are under "Legal documents" in Known Tech Debt: no usernames, no earlier wording, nothing removed or legally held, nothing from open communities, CC BY 4.0. Give the format a version (`orca-changes/1`) and leave room for cause, tags and summaries. Published copies cannot be withdrawn, so start the weekly GitHub copy only after step 10, so that the first public copy is the fuller graph.
+
+### 4. Links inside the graph
+
+**Timing:** now. **Asked:** do these links stay on the same level, scroll to the card and highlight it? Is any link missing?
+
+**What the code does today: no.** "Raised by" opens the closed question's own page, one level down. "Raised N open questions" opens the raised question's own page. Search, "What changed", graph view and "Also asked in" do the same. Scrolling to a card with a highlight exists (`highlightCard` in `Root.jsx` and `Concept.jsx`, cards have the id `qcard-<edgeId>`), but is used only after grouping or moving.
+
+**4a. Stay on the level.** Rule: *a link to a question shows its card among its siblings, scrolled to and highlighted.* If the card is on this page, only scroll. If not, open its parent's page and scroll there. Clicking the card itself still goes in. Of the 439 questions raised by papers, 196 (45%) have the paper's own card on the same page; for the other 243 the link must open another parent's page.
+- *Details:* a card hidden by a tag filter must be shown, with a notice; a link to an answer also opens that card's answers and highlights the right one; a top-level question opens the community page; the browser's Back button must return to the same scroll position; check at phone width.
+- *Talk through with Miles:* should links from search, "What changed" and emails do this too? Suggestion: yes for "What changed", no for search and emails, where the reader wants that one question.
+
+**4b. From a paper to its other questions. The largest missing link.** 593 of the 595 papers answer more than one question, and for 517 of them the answers sit under different parents. Nothing on an answer leads to the others. Suggestion: "This paper answers 3 other questions here", opening like "Raised N open questions". `GET /api/votes/web-links/by-url` already finds them, but across every community: limit it to this one, and check that it leaves out hidden and legally held items. It matters most to the authors we email. *One step further:* a page for each paper: what it answers, what it raised, what it disputes, and what happened to the questions it raised.
+
+**4c. From a dispute or replication to the work it names.** 44 answers name it only as text. Link it when that work is in the graph.
+
+**4d. AI-written questions: "Drawn from". Needs the import.** Yes, they can have sources: the extractor records the questions behind every one of them, and 82% of those are siblings, so most links would only scroll. Call it "Drawn from", not "Raised by", because no paper raised them. Needs a new field (`drawn_from`, a list of question ids).
+
+**4e. Smaller ones:** relations between branches ("qualifies"), if task 1 exports them; a new angle on "What changed" to its card; "Also asked in" shown on cards, not only on the question's own page (task 5).
+
+**Next step:** list every place that opens a question in one table (from, to, scroll, highlight, back), agree on it with Miles, then one Claude Code prompt for 4a to 4c.
+
+### 5. Related communities, and copying as forking
+
+**Asked:** link similar communities, show those with many shared questions, and encourage owners to try different methods with a field that describes theirs.
+
+**What we know:** "Also asked in" exists, matches exact wording only, and shows only on a question's own page.
+
+**Main point: match on papers as well as questions.** A fresh copy shares every question's wording. A community built from the same papers with a *different* method, which is what we want to encourage, will share few exact wordings but most papers. Matching on wording alone would hide the most interesting relatives.
+
+**5a. Method field. Timing: now.** "How this graph is made", on the community page, separate from the description. Suggested parts: where the papers come from and the dates; who or what places questions; what counts as an answer; what a person checks; tool and version, with a link; and, for a copy, **what is different from the original**. The extractor can fill in most of it later. On copying, ask "What will you do differently?".
+
+**5b. Related communities. Timing: now.** On the community page: name, papers in common, questions in common, whether it is a copy, and its "what is different" line. Suggested threshold: 10% of the smaller community's papers, or 25 questions. On cards: "Also asked in" with a link. On an answer: "In [community], this paper answers ...", which shows two methods side by side.
+
+**5c. A copy cannot take updates today. Fix now.** A copy does not carry the record of what was imported. If its owner then imports an extractor file, questions still in the same place are recognised, but **every answer is added a second time** (`importController.js` creates any answer it has no import record for). Options: carry the import record over when copying, or recognise an answer by its link on the same question. Suggestion: both, the first now and the second with 8b, because it changes the importer. Test: copy, import the same file, and expect no changes. Also document how a new owner takes the run folder from GitHub and gives it a new `source.key`.
+
+**5d. Compare two communities. Later.** *One step further:* a page showing where a copy and its original agree and differ on the same papers. A grouping that appears under different methods is more likely to reflect the field; one that appears under a single method may come from that method. Task 7 needs this evidence.
+
+**Investigate:** for 5b, test the thresholds on the live community and a copy; measure the query time on 3,300 questions; decide how often to recalculate. **Talk through with Miles:** the parts of the method field, and whether it is required for a copy.
+
+### 6. Decisions about where to put resources
+
+**Timing:** design now, numbers after Phase V step 10. **Asked:** is there a graph measure that helps someone allocate resources in a field, including promising areas based on change?
+
+**The nuances:**
+- *Who decides.* A funder balances a portfolio, a lab lead places a team, a student picks one question, a journal picks a special issue. Choose one to design for first.
+- *Importance is not in the graph.* The graph can show how open, active, contested or neglected a question is. How much it matters belongs to the person deciding, so let them set it.
+- *Value of information.* A study is worth more when its answer could change a decision (PLOS Medicine 2015, pmc.ncbi.nlm.nih.gov/articles/PMC4587808). For each open question, ask what each possible answer would lead someone to do.
+- *Neglect is only a signal for the next person,* not advice for a whole field; if everyone follows it, it stops being true (arXiv 2206.05862, appendix D).
+- *Published work is not all work.* Results that found no effect are under-reported, and our search has blind spots.
+- *Precedent:* Rzhetsky and others (PNAS 2015, pmc.ncbi.nlm.nih.gov/articles/PMC4664375) modelled research choices as moves on a network and found that cautious choices slow discovery in mature fields. They used links between molecules; ours would use questions.
+
+**Signals we could show for each parent question.** A trial on the current graph shows that they differ between questions:
+
+| Signal | What the trial showed |
+|---|---|
+| Pace: papers in the last 6 months against the 6 before | How valid evaluation measures are: 5, then 13 |
+| New angles for each new paper: opening up, or filling in | 1.5 for geometric relations among features, 0.3 for the linear representation hypothesis |
+| Contested: share of disputes and no-effect results | 22% for steering, 3% overall |
+| Waiting: questions raised by papers with no answer yet | 323 of 439; 79 of them since before July 2025 |
+| Spread of evidence: different teams, models, data | Needs task 1 |
+| Cost of an answer | Needs task 1 |
+| What waits on it: questions that depend on this one | Only 4 recorded in a usable form |
+
+**A flaw to fix first:** parent questions made by splitting have no record of earlier angles, so they wrongly show none. Work the signals out by replaying papers in date order through today's structure, not from the notes.
+
+**Options:** (A) a "Where things stand" table of parent questions, sortable by each signal, where the reader marks what matters to them; (B) short status words on cards: opening up, filling in, contested, quiet; (C) a one-page brief for chosen questions, with links to the evidence. **Suggestion:** A, then C. No single score: it would hide the reasons, and people would aim at it.
+
+**One step further: test the signals before showing them.** Replay the graph to June 2025, work out the signals, and check whether they pointed to the questions that later opened up or were disputed. Show only those that did better than simply "most active". This gives the paused backtest (extractor Phase Q4) a clearer purpose.
+
+**Talk through with Miles:** which reader comes first, and what their decision looks like. Best done with one real person, perhaps from the outreach list, before anything is built.
+
+### 7. Arguments for future research, and lessons from one field for another
+
+**Timing:** after tasks 3b and 6. **Asked:** help people argue for an approach using Orca data, including from one field to another through structure and movement alone.
+
+**A way to keep it tied to the graph.** An argument is: a pattern, where it appears, what usually followed, and what it suggests here. A *pattern* is described only by shape and movement, with no subject words, so it can be looked up in any graph. First candidates:
+- *Evaluation catches up:* work on a method grows, then a question about whether its measures are valid grows faster.
+- *The simple baseline returns:* a no-effect or disputing result arrives, then a question about when the method does help.
+- *Splitting:* many papers under one question fall into groups that then grow at different speeds.
+- *Stall after a dispute:* a disagreement with no later paper under it.
+
+**What it needs:** (1) history by *publication* date. Orca's record starts December 27, 2026, but the extractor recorded every placement, so earlier movement can be replayed. (2) The cause of each change (3b), or our own tidying will look like science. (3) A second field, built the same way. (4) A check that a pattern is not just a habit of our tool (5d).
+
+**Steps:** first see whether the patterns repeat across the 20 parent questions from the review in this one graph; if they do not, stop there. Then build a second, small graph of about 100 papers, roughly $50, in a field where we already know how the story ended, so a pattern can be checked against what happened. Then a "Build an argument" page: pick a question, and it gathers what is settled, contested and waiting, and similar patterns elsewhere, each linked. The person writes the claim.
+
+**Precedent:** Krenn and others forecast research topics from evolving graphs of concepts (Science4Cast, nature.com/articles/s42256-023-00735-0; high-impact topics, arXiv 2402.08640). Those graphs link words that appear together. Ours are questions with answers and disagreements, so the difference to test is whether that says more.
+
+**Investigate:** a short literature review on analogies between fields and on how fields grow, before designing patterns. **Talk through with Miles:** which second field. Useful: one he can judge, open papers, a good review to start from, and a known turning point.
+
+### 8. How updates run, and the feedback "Accept" button
+
+**8a. The question, answered.** "Daily" is only how often a follower gets an *email*. It covers whatever changed that day, by import or by hand. **Nothing runs the extractor on a schedule.** A person runs `qx update`, confirms the cost, and imports the file by hand. Emails default to weekly for a community and every change for a single question.
+
+**How often should it run?** Estimates for 35 papers, a little more than a month of this field (about 29 a month since July):
+
+| Runs | Cost | Why it differs |
+|---|---|---|
+| Monthly | about $27 (measured) | |
+| Weekly | about $34 | Loads the graph 4 to 5 times (about $0.65 each) and refreshes more notes |
+| Daily | about $50 | The same, 30 times |
+
+**Suggestion: weekly,** to match the weekly page and email, with about 7 papers each time. A daily run would add one paper on most days, which gives a reader little to see. The search alone is free (`qx update --search-only`), so it could run daily and suggest an early update when many papers arrive.
+
+**8b. Importer fixes and "Accept". Timing: with the one import.** Proposed December 26, not decided. The Inbox becomes one place for everything that waits for an owner:
+- *Accept* on feedback applies the change at once. Three of the four kinds are already stored in a form Orca can apply; for free-text comments, AI drafts a change that the owner confirms.
+- *Update ready:* a finished update waits for one confirmation, with a plain summary.
+- The importer stops reporting a conflict when the file and Orca already agree (the same 4 conflicts appear at every import), and warns when a file was not built from the latest import.
+- The extractor reads the community's current state, so the next update builds on accepted changes.
+- *One step further:* count accepted and declined feedback by the step that made the decision (placing, grouping, wording). That shows which part of the method to improve next, and gives forks (task 5) something to compare.
+
+**8c. Scheduled runs. Timing: after 8b.** Options: Windows Task Scheduler on the owner's computer; a scheduled GitHub Action in the owner's copy of the run folder; or Orca's server, which would mean holding other people's API keys and paying for their runs. **Suggestion:** GitHub Actions, with a spending limit for each run (`--yes` and `--max-cost` exist), delivering to "Update ready" with an import key that can do nothing else.
+
+**Talk through with Miles:** weekly as the default, and how much the owner confirms.
+
+### 9. Answers from sources other than papers
+
+**Timing:** decide before Phase V step 10; look at the evidence after stage 1. **Asked:** can answers come from elsewhere, while staying valuable?
+
+**What we know:** lab posts and forum posts are already covered by Phase V. What it leaves out on purpose are code and model sites (GitHub, Hugging Face and similar): they are not listed as sites.
+
+**Suggested test for any source:** it reports its own evidence, has a named author or team, a date, and a link that will last. By that test:
+- *Yes, as answers:* reproductions, technical reports, benchmark reports with a method.
+- *Yes, but attached to an existing answer:* code, data and model releases.
+- *No:* news, talks, social posts, and leaderboards that change without a record.
+
+**Suggestion:** start with code and data attached to existing answers (it fits task 1), then reproductions. Mark anything that is not a paper with a "Source type" tag (task 2).
+
+**Investigate, free, after stage 1:** in the saved reference lists, count how many of the graph's papers cite each code or model site, and read the 20 most-cited entries. `qx discover sites` does not show these hosts, so count them separately. **Talk through with Miles:** the test above, with those 20 as examples.
+
+### 10. Everything planned earlier, and where it now sits
+
+| Item | Where |
+|---|---|
+| Phase V steps 1 to 10 | "Missing sources (extractor Phase V)" |
+| Public change data (79b) | 3d |
+| Feedback "Accept", "Update ready", conflict fix, current state for the extractor | 8b |
+| Cards for no effect, replications, and questions raised by a disagreement | 2 |
+| Renaming two live tags | 2 |
+| AI-written gaps: the 81 held back, expansion (Q3), backtest (Q4) | Paused; the backtest returns in 6 |
+| Comparing the graph's groupings with a blind test, and a bottom-up rebuild | Paused; 5d and 7 are the nearest |
+| Results reshaping the graph (predicted answers, weakening routes, pruning) | Later; "Question extraction framework" under Other. The expectation field in 1 is a first step |
+| Author outreach, with new screenshots | After step 10. The method field (5a) and copy fix (5c) should be live first, because the email invites authors to run their own |
+| Turning on update emails | Waits for the PO box (`UPDATE_EMAILS_POSTAL_ADDRESS`); see `PHASE_80_EMAIL_UPDATES.md` |
+| An address at orcaconcepts.org | Any time; useful before outreach |
+| Emails to owners about new feedback | After 8b |
+| "Goal" wording left in the app | Any time; small |
+| Extractor: possible duplicate goals, 82 wide goals, questions one level too deep | Before or during step 10's `qx consolidate` |
+| Extractor: list of its key decisions for authors, example outputs | Before outreach; the method field (5a) can reuse the text |
+| Large imports are slow; "Remove owner" has no confirmation; no phone layout for editing tools | Before other owners arrive |
+| Crossref titles for DOIs, preview cards for `/c/:slug`, restoring deleted questions, Leave on question pages, `robots.txt` and `sitemap.xml`, welcome banner, "submit your paper here", retiring old vote routes, public API, joining communities across fields | Unscheduled; in the roadmap below |
+
+---
 
 ## Forward Roadmap
 
@@ -694,7 +931,7 @@ Purpose: the recommended journal method is bottom-up — collect leaf questions 
        - **Gonçalo Paulo's reply:** the "stronger evidence" paper he meant is arXiv 2610.24521 (Shabalin and Piotrowski). It is already in the graph, in a different branch from his own, so it was not a missing source. Do not ask him again.
      - Import to production only after Phase 78 is deployed, so the changes are recorded.
   5. **Outreach** inviting authors to become owners who run regular updates, stating the cost (about $20 to $25 a month, from the first real update).
-  6. **Connecting updates and reader feedback in Orca** (proposed December 26, 2026, not decided). Three of the four feedback kinds (`edit_question`, `edit_answer`, `new_child`) are already stored in a form Orca could apply, but **Mark incorporated** only changes a label. Proposal: an Accept button in the Inbox that applies the change at once; the extractor reading the community's current state, so its next update builds on it; finished updates waiting in the Inbox for one confirmation; and AI-drafted changes for free-text comments. The importer must also stop reporting a conflict when the file and Orca already agree (today a renamed question is skipped on every import), and warn when a file was not built from the latest import.
+  6. **Connecting updates and reader feedback in Orca** (proposed December 26, 2026, not decided; now To-Do List task 8b). Three of the four feedback kinds (`edit_question`, `edit_answer`, `new_child`) are already stored in a form Orca could apply, but **Mark incorporated** only changes a label. Proposal: an Accept button in the Inbox that applies the change at once; the extractor reading the community's current state, so its next update builds on it; finished updates waiting in the Inbox for one confirmation; and AI-drafted changes for free-text comments. The importer must also stop reporting a conflict when the file and Orca already agree (today a renamed question is skipped on every import), and warn when a file was not built from the latest import.
 - Question extraction framework: the author email (with the Model Decisions list); publish example outputs. **Later SPEC direction (first noted as v0.11, a number since used for late papers; December 20, 2026, from reading Active Inference and The Experience Machine against the extractor):** give goal notes predicted answers per aspect and route and show answer text to the check, so results produce prediction error; keep per-route counts of supporting, null and conflicting results (replications weighted more) so a route can be marked weakening and the evidence needed scales with how settled a goal is; route surprise by type (new aspect → structure proposal; conflict → a disambiguating question; repeated nulls → weakening route; a contradicted ideal → a reword proposal for people); score generated gaps by expected information gain about the goal; add a periodic pruning pass; correct the SPEC sentence contrasting brains and communities (active inference agents also seek expected surprise). Also the four structural fixes listed under the first run. Possible later: a restructure pass on the over-full goals (about $15–30; the run cap of $370 has about $12 left), a fresh smaller run to test v0.10, the AI-gap backtest.
 - **An email address at orcaconcepts.org** (for example `miles@orcaconcepts.org`), forwarded to Gmail with Cloudflare's email forwarding. For author outreach, and for services that refuse Gmail addresses, such as Semantic Scholar's request form for an API key. Check first that it does not disturb the DNS records Resend uses to send email.
 - Welcome banner / verification reminder for unverified users.

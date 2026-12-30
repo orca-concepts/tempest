@@ -666,8 +666,7 @@ Miles's list of new features, checked against the code, the live run's files and
 | When | Tasks | Why |
 |---|---|---|
 | **Now**, beside the Phase V search | ~~4a and 4b (links inside the graph)~~ done, ~~5a to 5c (method field, related communities, copy fix)~~ done, 3a and 3d (page description, download) | They only touch `orca-public`, and need no import and no extractor run |
-| **Decide now, build before Phase V step 10** | 1 (what we take from papers), 2 (tags), 3b and 3c (cause of a change, section summaries), 4c and 4d (links to disputed work, "Drawn from"), 8b (importer fixes), 9 (other sources), 11 second part (the extractor proposes approaches) | Phase V step 10 reads many new papers and ends in one import. New fields and tags should be in that reading and that import, or both are paid for twice |
-| **Next in Orca, no import needed** | 11, first part (approaches in color, made by owners) | Try it by hand on two real pages before the extractor fills in the rest |
+| **Decide now, build before Phase V step 10** | 1 (what we take from papers), 2 (tags), 3b and 3c (cause of a change, section summaries), 4c and 4d (links to disputed work, "Drawn from"), 8b (importer fixes), 9 (other sources), 11 (approaches in color; its trial comes next) | Phase V step 10 reads many new papers and ends in one import. New fields and tags should be in that reading and that import, or both are paid for twice |
 | **Design now, numbers after step 10** | 6 (allocation) | Lab and forum work is still missing, so a "quiet" question may only be one our search does not see |
 | **After step 10** | 7 (arguments across fields), 8c (scheduled runs), outreach | They need the fuller graph, the cause of each change, and a second field |
 
@@ -893,14 +892,16 @@ Miles's list of new features, checked against the code, the live run's files and
 
 **Suggested design** (mockup shown in chat, December 30): above the cards, one row for each approach with dot, name, one-sentence description, and questions, papers and newest paper. Clicking a row filters. "Group by approach" replaces the tiers and puts the alternatives in sections. At most 8 approaches on a page, new colors that stay distinct, and the name always beside or behind the dot, so that color is never the only sign. When a question moves to another page, it loses its approach on the old one.
 
-**Who makes them:** (A) owners by hand in Edit mode: select cards, name the approach, describe it. (B) The extractor proposes them, one question to the model for each parent with 4 or more sub-questions (346), which may answer "no rivals here". About $13 at this run's average cost for a call. Owner edits win at the next import. (C) Readers suggest them through feedback. **Suggestion:** A first, as its own Orca phase, because it needs no import. Then a trial of B on 20 pages, then B with the one import. C later.
+**Decided (Miles, December 30):** the extractor makes them, automatically. No sorting by hand, by him or by owners, so the result must be good enough to publish as it is, and "no rivals here" is a normal answer. Rival claims use the same dots, with the heading "Positions" instead of "Approaches". This comes before the "What changed" work (3a, 3d).
+
+**Next: a trial (extractor Phase W, `docs/APPROACHES.md` there; spec and prompt written, not built yet).** 20 pages, asked twice with each of two models, about $1.30. The graph holds a free answer key: 92 AI-written "never compared" questions name their alternatives, and the model does not see them. Then read the 20 pages. If they are good: the import field and Orca's side as one phase, and the full run (about $4 to $8, not the $13 first estimated) once, after the missing papers are added.
 
 **One step further:**
 - *Approaches as the unit of "Compare" (task 6).* Pace, disputes and waiting questions for each approach, side by side on one page, answer "which route is moving?" better than a list of parent questions.
 - *On "What changed":* a new approach, or the first answer for one.
 - *Follow the color down:* the approach's dot beside the breadcrumb and in graph view, so that a reader knows which path they are on.
 
-**Talk through with Miles:** whether rival claims (two answers that cannot both be right) use the same colors as rival methods, or need their own look; and whether AI-written descriptions carry the "AI-written" label, as decided for summaries (3c).
+**Still open:** whether the AI-written names and descriptions carry the "AI-written" label, as decided for summaries (3c). Suggestion: yes, once, beside the heading.
 
 ### 10. Everything planned earlier, and where it now sits
 

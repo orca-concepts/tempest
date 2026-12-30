@@ -429,6 +429,10 @@ export const votesAPI = {
 
   getWebLinkLocation: (linkId) =>
     api.get(`/votes/web-links/${linkId}/location`),
+
+  // Phase 83b: the other questions this paper answers in the community.
+  getSamePaper: (linkId) =>
+    api.get(`/votes/web-links/${linkId}/same-paper`),
 };
 
 // Moderation endpoints (Phase 16a)

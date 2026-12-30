@@ -3,6 +3,7 @@ const communityAccess = require('../utils/communityAccess');
 const { orcidForDisplay } = require('../utils/orcidValidator');
 const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
+const { loadSamePaperCounts } = require('../utils/samePaperReads');
 const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
 const changeHistory = require('../utils/changeHistory');
 const { findLegallySuppressedConceptIds, isConceptLegallySuppressed, namesForIds } = require('../utils/legalVisibility');
@@ -33,12 +34,15 @@ async function attachCuratedRaisedBy(rows, communityId) {
   const answerIds = [];
   for (const r of rows) for (const a of (r.answers || [])) answerIds.push(a.id);
   const rqByLink = await loadRaisedQuestionsForLinks(answerIds, communityId);
+  // Phase 83b: per-answer count of OTHER questions this paper answers.
+  const spByLink = await loadSamePaperCounts(answerIds, communityId);
   for (const r of rows) {
     r.raisedBy = rbByEdge.get(r.edge_id) || [];
     for (const a of (r.answers || [])) {
       const rq = rqByLink.get(a.id) || { questions: [], count: 0 };
       a.raisedQuestions = rq.questions;
       a.raisedCount = rq.count;
+      a.samePaperCount = spByLink.get(a.id) || 0;
     }
   }
 }
@@ -501,10 +505,33 @@ const conceptsController = {
     }
 
     try {
-      const conceptResult = await pool.query('SELECT 1 FROM concepts WHERE id = $1', [conceptId]);
+      const conceptResult = await pool.query(
+        `SELECT co.mode
+           FROM concepts c
+           JOIN communities co ON co.id = c.community_id
+          WHERE c.id = $1`,
+        [conceptId]
+      );
       if (conceptResult.rows.length === 0) {
         return res.status(404).json({ error: 'Concept not found' });
       }
+      // Phase 83: the community mode and, for a resolvable placement, the number of
+      // visible sub-questions directly beneath the question at the returned path,
+      // counted with the same conditions as the child_count on that question's card
+      // (direct child edges, is_hidden = false). AppShell uses this to decide rule 2
+      // (a question with sub-questions opens its own page). 0 for removed/none.
+      const communityMode = conceptResult.rows[0].mode || null;
+      const countSubQuestions = async (parentPath) => {
+        // The sub-question edges sit at graph_path = <question's own path> || conceptId,
+        // with parent_id = conceptId. (parentPath || conceptId is never empty.)
+        const r = await pool.query(
+          `SELECT COUNT(*)::int AS n
+             FROM edges
+            WHERE parent_id = $1 AND graph_path = $2::int[] AND is_hidden = false`,
+          [conceptId, [...parentPath, conceptId]]
+        );
+        return r.rows[0].n;
+      };
       // A legally-removed question is not placeable; 404 exactly as
       // getConceptWithChildren does (so the link leaks nothing).
       if (await isConceptLegallySuppressed(conceptId)) {
@@ -599,7 +626,7 @@ const conceptsController = {
       }
 
       if (exactEdge !== null) {
-        return res.json({ path: exactEdge, status: 'exact' });
+        return res.json({ path: exactEdge, status: 'exact', communityMode, subQuestionCount: await countSubQuestions(exactEdge) });
       }
       // Tie-break: most ids shared with the requested path, then same direct
       // parent, then the lowest edge id.
@@ -611,7 +638,8 @@ const conceptsController = {
         return a.edgeId - b.edgeId;
       };
       if (visible.length > 0) {
-        return res.json({ path: visible.slice().sort(byBest)[0].graphPath, status: 'moved' });
+        const movedPath = visible.slice().sort(byBest)[0].graphPath;
+        return res.json({ path: movedPath, status: 'moved', communityMode, subQuestionCount: await countSubQuestions(movedPath) });
       }
       if (removed.length > 0) {
         // Prefer a soft-deleted edge at exactly the requested path, then the same
@@ -622,9 +650,9 @@ const conceptsController = {
           if (ea !== eb) return ea - eb;
           return byBest(a, b);
         })[0];
-        return res.json({ path: best.graphPath, status: 'removed' });
+        return res.json({ path: best.graphPath, status: 'removed', communityMode, subQuestionCount: 0 });
       }
-      return res.json({ path: requested, status: 'none' });
+      return res.json({ path: requested, status: 'none', communityMode, subQuestionCount: 0 });
     } catch (error) {
       console.error('Error resolving concept placement:', error);
       res.status(500).json({ error: 'Internal server error' });
@@ -945,10 +973,13 @@ const conceptsController = {
         const rbByEdge = await loadRaisedByForEdges([currentEdgeId], concept.community_id);
         currentRaisedBy = rbByEdge.get(currentEdgeId) || [];
         const rqByLink = await loadRaisedQuestionsForLinks(currentAnswers.map((a) => a.id), concept.community_id);
+        // Phase 83b: per-answer count of OTHER questions this paper answers.
+        const spByLink = await loadSamePaperCounts(currentAnswers.map((a) => a.id), concept.community_id);
         for (const a of currentAnswers) {
           const rq = rqByLink.get(a.id) || { questions: [], count: 0 };
           a.raisedQuestions = rq.questions;
           a.raisedCount = rq.count;
+          a.samePaperCount = spByLink.get(a.id) || 0;
         }
         // Phase 77: "Added by <username>" for the page's own question and answers
         // when added by a contributor (not an owner).

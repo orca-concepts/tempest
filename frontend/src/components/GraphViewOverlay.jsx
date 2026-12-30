@@ -182,7 +182,12 @@ const GraphViewOverlay = ({
   const collapseAll = () => setCollapsedNodes(new Set(collapsible));
 
   const handleQuestionClick = (node) => {
-    if (onNavigate) onNavigate(node.conceptId, node.graphPath || [], node.name);
+    // Phase 83: curated graph view obeys rule 2 — AppShell opens the card in place
+    // when the question has no sub-questions. Open communities are unchanged.
+    if (onNavigate) onNavigate(node.conceptId, node.graphPath || [], node.name, {
+      curated,
+      subQuestionCount: Number(node.childCount || 0),
+    });
     onBack();
   };
 

@@ -2022,4 +2022,115 @@ build` in `frontend/` passes.
 - [ ] `InfoPage.jsx` Using Orca intro: "An open question holds together …"; 
   `QuestionExtractionPage.jsx`: "the open questions they serve"; the essay is unchanged
 
+## Phase 83 — Links open a question's card in place (curated communities only)
+
+Scripted API coverage lives in `backend/phase83-test.js` (22 checks, all passing),
+which spawns its OWN backend on PORT 5088 and the shared dev database, builds
+throwaway users / communities / graphs, drives the real HTTP endpoints, then cleans
+up every row. Re-run: `node phase83-test.js`. The placement (38), 75a (8), 75b (22),
+77 (46) and guest-deeplink (6) suites still pass; `frontend/ npm run build` passes.
+
+**Browser verification (83c, December 30, 2026).** Driven headless in Microsoft Edge
+(`playwright-core`, `channel: 'msedge'`) against a production build served from a
+local backend on PORT 5097 (DATABASE_URL blank → the local dev database), as a guest,
+at 1280×768 and 375×812, measuring positions 4 s after each action. The temporary
+driver folder was outside the repo and deleted afterwards; only that server (5097) was
+started and stopped. Results (both sizes): (1) `/concept/9439?path=8119,8122,8206`
+opens `qcard-9490` centred in the band between the header and the search bar; (2)
+`/link/3251` puts `#answer-3251`'s title in the band; (3) from that answer, "This paper
+answers 3 other questions here" → the second question opens `qcard-9490` in the band;
+(4) on `/concept/8135?path=8119`, card 9735's "Raised by" jumps to `qcard-9733` (in the
+band) and Back returns to 9735; repeating the jump/Back several times within 2 s leaves
+**no** card yellow after 4 s; (5) `/concept/35789` opens the community "Erase screen
+test" with `qcard-35972` in the band (highlighted ~0.2–2.4 s, then faded — confirmed by
+a separate highlight poll) and no "No community selected"; (6) a tag filter hiding the
+target is cleared and the "Filter cleared to show this question." notice renders inside
+the window; (7) a mouse-wheel scroll right after arriving is honoured (the page does not
+snap back); (8) nothing scrolls sideways (`scrollWidth == clientWidth`).
+
+### 83a — Backend: placement fields + raised-by target
+- [ ] `GET /concepts/:id/placement` also returns `communityMode` and `subQuestionCount`:
+  the visible sub-questions directly beneath the question at the returned path
+  (same conditions as the card `child_count`, `is_hidden = false`), a fixed number of
+  queries. Checked: an answered leaf (curated, count 0, status `exact`); a question
+  with two visible sub-questions where a hidden and a soft-deleted sub-question are NOT
+  counted (count 2); a root question (empty path, count 1); a moved question (status
+  `moved`, count of the NEW placement); a removed (soft-deleted) question (status
+  `removed`, count 0); an open community (`communityMode: "open"`)
+- [ ] `loadRaisedByForEdges` items carry `conceptId` and `graphPath` of the question
+  whose answer `linkId` points at; both null (with `linkId`) when there is no answer
+  in the community. Verified via `GET /concepts/root` raised-by rows
+
+### 83a — AppShell / pages (build + endpoints)
+- [ ] One AppShell function decides rule 2 (`openQuestionByRule2`) and one opens a card
+  in place (`showCardInPlace`); every table row routes through them. A target is
+  `{ conceptId, path, answerId }`; pendingShowCard is passed only to the active tab and
+  consumed once (the `pendingFeedback` pattern)
+- [ ] `utils/showCard.js` replaces both `highlightCard` copies: looks the card up inside
+  the tab's own container (not a bare `document.getElementById`, so a hidden tab's card
+  is never matched), centres it (top-aligned when taller than the viewport), brings an
+  `answerId` answer row into view, highlights `#fffbcc` for ~2.5s, moves focus without a
+  second scroll, and animates only on the same page / not under prefers-reduced-motion
+- [ ] Concept and Root consume pendingShowCard only when the loaded page is the target's
+  page (comparing the response path, not just the loading flag); a card hidden by a tag
+  filter clears the filter (keeping the sort) and shows "Filter cleared to show this
+  question."; a card not on the page opens the question's own page once
+- [ ] Going back: a link inside a card records that card in the current history entry
+  (`replaceState`) and pushes a new entry carrying the target card (also when the page
+  stays the same); `popstate` re-shows an entry's card. The card is never persisted to
+  the server with the tab
+- [ ] Rows wired: Raised by (`RaisedByLine` → in place, same tab, no longer
+  `navigate('/link/…')`); Raised N open questions (`RaisedByExpander` → in place);
+  Search result / placement row (`SearchField`, curated only → rule 2); graph view
+  (`GraphViewOverlay`, curated only → rule 2); `/concept/<id>?path=` (curated, resolvable,
+  no sub-questions → in place; else today's own page); `/link/<id>` (curated → card in
+  place scrolled to the answer; open community unchanged); Also asked in (bridge → rule 2
+  at the question's real place, in its community). Open communities, the breadcrumb, card
+  clicks and the Inbox are unchanged
+
+### 83b — A paper's other questions
+- [ ] Each curated answer carries `samePaperCount` (other visible questions in the
+  community whose answer URL, trimmed, matches), on `GET /votes/web-links/:edgeId`,
+  `GET /concepts/root` and `GET /concepts/:id` answers/`currentAnswers`, via
+  `utils/samePaperReads.js` (one query per page)
+- [ ] `GET /votes/web-links/:linkId/same-paper` (`optionalAuth`): `{ count, questions:
+  [{ linkId, edgeId, conceptId, name, graphPath, parentName, sameParent }] }`, ≤ 50,
+  same-parent first then by path; `parentName` via `namesForIds`. Checked: count equals
+  list length; the answer's own question is excluded (incl. a second same-URL answer on
+  it); hidden / deleted / legally-held questions, placements and answers are in neither;
+  another community with the same URL is never included; guest and logged-in get the
+  same answer; 404 for an unknown or not-visible answer; an open community →
+  `{ count: 0, questions: [] }`
+- [ ] `SamePaperExpander.jsx`: a collapsed `<button>` "This paper answers N other
+  questions here" ("1 other question"), above "Raised N open questions", hidden when the
+  count is 0; opened, it loads the list and each question opens its card in place (scrolled
+  to the answer), each with "on this page" or "under: <parent question>"; on failure
+  "Could not load these. Try again". Not in graph view or search. Inline styles with an
+  explicit `fontFamily`, `<button>` controls, no colored buttons / emoji / italics
+
+### 83c — Corrections after the first review
+- [ ] `showCard.js` keeps the card in view as the page settles: after arriving it
+  re-corrects the position until the card's document position is still for ~0.5 s (3 s
+  max), stopping at once on a wheel/touch/pointer/key; after a same-page smooth scroll it
+  corrects once when the scroll ends. The visible area is measured between the header and
+  the fixed search bar (`data-orca-searchbar`), at phone width too; the card is centred,
+  or top-aligned when taller, and an `answerId` row is brought into the band
+- [ ] Only one card is highlighted at a time: showing another card (or the same one again)
+  first restores the colour the card had before any highlight, so the yellow is never
+  stored as the original and two cards are never yellow at once (checked in a browser:
+  rapid Raised-by/Back leaves no card yellow after 4 s)
+- [ ] A top-level question (no parent) adopts its community like `/c/:slug`
+  (`adoptCommunityForConcept` + `handleSelectCommunity`, reusing the root tab) and shows
+  the card on the root list — for `/concept`, `/link` and "Also asked in", guests included;
+  no "No community selected" and no extra tab. In search, a top-level question with a
+  visible placement follows rule 2
+- [ ] The "Filter cleared to show this question." notice is a fixed toast (style of the
+  unavailable-link notice), inside the window, not beside the scrolled-away filter bar
+- [ ] The card gets no focus outline when shown this way (focus with `outline: none`,
+  `preventScroll`)
+- [ ] A pending card is dropped on a plain navigation (`handleGraphTabNavigate`, nav change
+  with no `navCardRef`) and when the target page fails to load (`error` in the consume
+  effect), so it cannot scroll later
+- [ ] `openCardInPlace` and the `SamePaperExpander` import were removed from `Concept.jsx`
+
 **END OF TESTING CHECKLIST**

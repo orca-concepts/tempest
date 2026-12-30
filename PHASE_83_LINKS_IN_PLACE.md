@@ -42,7 +42,7 @@ Also missing: 593 of the 595 papers answer more than one question, usually under
 
 ### The page (`Concept.jsx`, `Root.jsx`)
 - Act only when the loaded page is the target's page. Right after navigating, `children` still holds the previous page, so compare with the path in the response, not only the loading flag.
-- If a tag filter hides the card, clear the filter, keep the sort, and show "Filter cleared to show this question." for a few seconds beside the filter bar.
+- If a tag filter hides the card, clear the filter, keep the sort, and show "Filter cleared to show this question." for a few seconds (where: see 83c).
 - If the card is not on the page (moved or removed since), open the question's own page, once. That page already has the notices.
 - Highlight and scroll live in one shared helper, `utils/showCard.js`, which replaces the two copies of `highlightCard`.
   - Look for the card **inside this tab's own container**. All open tabs are in the document at once, hidden ones included, so `document.getElementById('qcard-…')` can find a card in a hidden tab.
@@ -69,6 +69,21 @@ A jump can take the reader far away, so Back must return them to the card they l
 - Existing tests that compare these responses exactly are updated, not loosened.
 
 In a browser, if a driver is available, at 1280 and 375 px wide, as a guest and logged in: every row of the table; the same page and another page; a hidden second tab holding the same card; an active tag filter; a root question; a removed question; Back after a jump on the same page and after a jump to another page; `/concept` and `/link` addresses in a fresh window; nothing scrolls sideways.
+
+## 83c. Corrections after the first review (December 29, 2026)
+
+Found by using the links in a browser, logged in, on the 3,311-question local community.
+
+1. **The card must end up in view.** The page scrolls to the card about 0.2 s after the click. The tag chips then arrive, make every card above it taller, and push it down. On the page with 69 sub-questions (`/concept/8206?path=8119,8122`), the card was placed at 169 px and ended at 660 px in a 768 px window. On `/link/3251` the answer ended up behind the search bar.
+   - After arriving on a page, keep the card in position until the layout has been still for about half a second with the tag groups loaded, for 3 seconds at most. Stop at once if the reader scrolls, taps, clicks or presses a key.
+   - After a smooth scroll on the same page, check the position when it ends, and correct it.
+   - The visible area is what lies between the header and the search bar, at phone width too. Center the card in it, or put its top at the top if it is taller. With an `answerId`, that answer's title and first lines must be inside it.
+2. **A question with no parent.** `/concept/35789` opens "No community selected", in a new tab named "Question". A top-level tab has no community of its own, so nothing adopts one. For a target with no parent, find the question's community and select it as `/c/:slug` does, which also reuses the root tab, then show the card. This covers `/concept`, `/link` and "Also asked in", for guests too. In search, a top-level question that has a visible placement follows rule 2 like any other.
+3. **The highlight can stay for good.** Showing the same card twice within 2.5 seconds stores the yellow as its original colour. Two cards can also be yellow at once after Back. Only one card is highlighted at a time; showing another, or the same one again, first restores the colour the card had before any highlight.
+4. **"Filter cleared to show this question."** appears beside the filter bar, which the page has just scrolled away from. Show it where the reader is looking, in the style of the existing notice for unavailable links.
+5. **No outline on the card** when it gets keyboard focus this way. After a search typed on the keyboard, an orange outline stays until the next click. The highlight already marks the card.
+6. **A pending card is dropped** when the reader goes somewhere else first, or its page fails to load, so that it cannot cause a scroll later.
+7. Remove what is not used: `openCardInPlace` and the `SamePaperExpander` import in `Concept.jsx`.
 
 ## Not in this phase
 

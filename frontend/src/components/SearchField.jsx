@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { conceptsAPI } from '../services/api';
 import useIsPhone from '../utils/useIsPhone';
 
-const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, graphTabId, onNavigate, isGuest = false, communityId, canCreate, curated = false }) => {
+const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, graphTabId, onNavigate, isGuest = false, communityId, canCreate, curated = false, onOpenQuestion }) => {
   // Phase 72a: whether add/create affordances show. Defaults to the pre-72a
   // rule (any logged-in user) when the caller doesn't pass canCreate; curated
   // communities pass false for non-owners.
@@ -119,8 +119,22 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
   // Phase 75a: open the question at a specific visible placement (its real place
   // in the graph). `graphPath` is root-to-parent inclusive; an empty path opens
   // it as a root (the pre-75a behaviour, used when there is no visible placement).
-  const openAtPath = (concept, graphPath) => {
+  const openAtPath = (concept, graphPath, childCount, hasPlacement) => {
     const resolvedPath = Array.isArray(graphPath) ? graphPath : [];
+    // Phase 83: in a curated community a chosen VISIBLE placement obeys rule 2 — a
+    // question with no sub-questions opens its card in place (83c point 2: this holds
+    // for a top-level question too, whose placement path is empty). A result with no
+    // visible placement keeps the pre-83 behaviour (opens as a root). Open communities
+    // are unchanged.
+    if (curated && onOpenQuestion && hasPlacement) {
+      onOpenQuestion(concept.id, resolvedPath, { subQuestionCount: Number(childCount || 0), label: concept.name });
+      setQuery('');
+      setShowDropdown(false);
+      setShowAttributePicker(false);
+      setPendingAction(null);
+      setExpandedResultId(null);
+      return;
+    }
     if (graphTabId && onNavigate) {
       // Tab mode: navigate the current tab to the concept's children view.
       onNavigate(graphTabId, {
@@ -151,7 +165,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
       setExpandedResultId(prev => (prev === concept.id ? null : concept.id));
       return;
     }
-    openAtPath(concept, placements[0] ? placements[0].graphPath : []);
+    openAtPath(concept, placements[0] ? placements[0].graphPath : [], placements[0] ? placements[0].childCount : 0, !!placements[0]);
   };
 
   // Step 1a: Add as child — no attribute picker needed; backend derives attribute from graph root
@@ -250,7 +264,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
   const showAddOption = showAddChildOption || showCreateRootOption;
 
   return (
-    <div style={wrapperStyle}>
+    <div style={wrapperStyle} data-orca-searchbar="1">
       {/* Dropdown appears above the input */}
       {showDropdown && (results.length > 0 || showAddOption) && (
         <div ref={dropdownRef} style={dropdownStyle}>
@@ -369,7 +383,7 @@ const SearchField = ({ parentId, path, viewMode, onConceptAdded, isRootPage, gra
                         key={placement.edgeId}
                         type="button"
                         style={styles.placementRow}
-                        onClick={() => openAtPath(result, placement.graphPath)}
+                        onClick={() => openAtPath(result, placement.graphPath, placement.childCount, true)}
                       >
                         <span style={styles.placementCrumb}>
                           {formatBreadcrumb(placement.ancestorNames)}

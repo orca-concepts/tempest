@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { conceptsAPI, votesAPI, moderationAPI, communitiesAPI, tagsAPI } from '../services/api';
+import showCard from '../utils/showCard';
 import { useAuth } from '../contexts/AuthContext';
 import ConceptGrid from '../components/ConceptGrid';
 import SearchField from '../components/SearchField';
@@ -42,7 +43,12 @@ const Root = ({
   pendingFeedback = null, onPendingFeedbackConsumed,
   // Phase 75c: copy provenance (attribution line) + switch to a fresh copy.
   copiedFromName = null, copiedAt = null, copiedFromSlug = null, onCommunityCopied,
+  // Phase 83: open a root card in place / rule 2 from the root search bar.
+  pendingShowCard = null, onPendingShowCardConsumed, onOpenInPlace, onOpenQuestionInPlace,
 }) => {
+  const containerRef = useRef(null);
+  // Phase 83: notice shown briefly when a tag filter was cleared to reveal a card.
+  const [filterClearedNotice, setFilterClearedNotice] = useState(false);
   // Phase 72e-2: inbox navigation can target a card on the root list, or the
   // root-list page branch panel (pageEdgeId === null).
   const autoOpenCardEdgeId = pendingFeedback && pendingFeedback.cardEdgeId != null ? pendingFeedback.cardEdgeId : null;
@@ -316,24 +322,51 @@ const Root = ({
   };
   const clearRestructureSelection = () => setRestructureSel(new Set());
   const handleUngroup = (child) => { setRestructureSel(new Set()); setUngroupConcept(child); };
-  const highlightCard = (edgeId) => {
-    if (edgeId == null) return;
-    const el = document.getElementById(`qcard-${edgeId}`);
-    if (!el) return;
-    setTimeout(() => {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const prev = el.style.backgroundColor;
-      el.style.backgroundColor = '#fffbcc';
-      setTimeout(() => { el.style.backgroundColor = prev || ''; }, 2000);
-    }, 300);
-  };
   const handleRestructureDone = async ({ highlightEdgeId } = {}) => {
     setRestructureSel(new Set());
     setUngroupConcept(null);
     await loadRootConcepts();
     if (onStructureChanged) onStructureChanged();
-    highlightCard(highlightEdgeId);
+    // Phase 83: shared scroll/highlight. Delay so the reloaded cards are in the DOM.
+    if (highlightEdgeId != null) {
+      setTimeout(() => showCard(containerRef.current, { edgeId: highlightEdgeId }), 300);
+    }
   };
+
+  // Phase 83: consume a pending "show this card in place" request on the root list.
+  // Only a root target (empty path) belongs here; deeper targets are Concept's.
+  useEffect(() => {
+    if (!pendingShowCard || loading) return;
+    const target = pendingShowCard;
+    if ((target.path || []).length !== 0) return; // not a root card
+    const consume = () => { if (onPendingShowCardConsumed) onPendingShowCardConsumed(); };
+    // 83c point 6: the root list failed to load — drop the pending card.
+    if (error) { consume(); return; }
+    const concept = (concepts || []).find((c) => c.id === target.conceptId);
+    // Not here yet: the right community's roots may still be loading (a top-level
+    // target has no path to match on, unlike Concept). Wait for a later `concepts`
+    // change rather than consuming — a plain navigation (point 6) drops it otherwise.
+    if (!concept) return;
+    const container = containerRef.current;
+    const el = container && container.querySelector(`#qcard-${concept.edge_id}`);
+    if (!el) {
+      if (tagFilter && tagFilter.size > 0) {
+        setTagFilter(new Map());
+        setFilterClearedNotice(true);
+        return;
+      }
+      consume();
+      return;
+    }
+    showCard(container, { edgeId: concept.edge_id, answerId: target.answerId != null ? target.answerId : null, smooth: target.smooth !== false });
+    consume();
+  }, [pendingShowCard, loading, error, concepts, tagFilter]);
+
+  useEffect(() => {
+    if (!filterClearedNotice) return undefined;
+    const t = setTimeout(() => setFilterClearedNotice(false), 4000);
+    return () => clearTimeout(t);
+  }, [filterClearedNotice]);
 
   // Clear restructure selection on leaving edit mode or switching community.
   useEffect(() => {
@@ -423,7 +456,7 @@ const Root = ({
   };
 
   return (
-    <div style={styles.container}>
+    <div style={styles.container} ref={containerRef}>
       <main style={{
         ...styles.main,
         ...(isPhone ? { padding: '20px 16px 120px' } : {}),
@@ -611,6 +644,9 @@ const Root = ({
                   totalCount={filtered.length}
                 />
               )}
+              {filterClearedNotice && (
+                <div style={styles.filterClearedNotice}>Filter cleared to show this question.</div>
+              )}
               {editing && showNewCard && (
                 <div style={styles.newCardWrap}>
                   <NewQuestionCard onCreate={handleCreateRoot} onCancel={() => setShowNewCard(false)} placeholder="New root question…" />
@@ -625,6 +661,7 @@ const Root = ({
                 onFlag={(votingAllowed && !isGuest) ? handleFlag : undefined}
                 onUnflag={(votingAllowed && !isGuest) ? handleUnflag : undefined}
                 onNavigateNested={handleNavigateNested}
+                onOpenInPlace={onOpenInPlace}
                 communityId={communityId}
                 nestMode={nestMode}
                 restructureMode={restructuring}
@@ -677,6 +714,7 @@ const Root = ({
           isGuest={isGuest}
           communityId={communityId}
           curated={isCurated}
+          onOpenQuestion={onOpenQuestionInPlace}
         />
       )}
 
@@ -921,6 +959,25 @@ const styles = {
     textAlign: 'center',
     padding: '60px 20px',
     color: '#666',
+  },
+  // 83c point 4: a fixed toast where the reader is looking (the page has scrolled
+  // away from the filter bar), in the style of the unavailable-link notice.
+  filterClearedNotice: {
+    position: 'fixed',
+    top: '72px',
+    left: '50%',
+    transform: 'translateX(-50%)',
+    zIndex: 10055,
+    padding: '10px 20px',
+    backgroundColor: '#f5f0ea',
+    border: '1px solid #d4d0c8',
+    borderRadius: '4px',
+    fontSize: '14px',
+    color: '#555',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    boxShadow: '0 1px 4px rgba(0,0,0,0.12)',
+    maxWidth: '90vw',
+    textAlign: 'center',
   },
   nudgeHeading: {
     fontSize: '20px',

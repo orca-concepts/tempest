@@ -6,6 +6,7 @@ const { orcidForDisplay } = require('../utils/orcidValidator');
 const communityAccess = require('../utils/communityAccess');
 const { loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
+const { loadSamePaperCounts, loadSamePaperQuestions } = require('../utils/samePaperReads');
 const changeHistory = require('../utils/changeHistory');
 const { namesForIds } = require('../utils/legalVisibility');
 
@@ -1499,11 +1500,14 @@ const votesController = {
       // (the visible questions this paper raised). Both omitted in open communities.
       let linkTags = new Map();
       let raisedByLink = new Map();
+      let samePaper = new Map();
       if (linkIds.length > 0) {
         const community = await communityAccess.getCommunityForEdge(parseInt(edgeId, 10));
         if (community && community.mode === 'curated') {
           linkTags = await loadLinkTagValueIds(linkIds);
           raisedByLink = await loadRaisedQuestionsForLinks(linkIds, community.id);
+          // Phase 83b: how many OTHER questions this paper answers in the community.
+          samePaper = await loadSamePaperCounts(linkIds, community.id);
         }
       }
 
@@ -1529,6 +1533,7 @@ const votesController = {
           ...(raisedByLink.has(row.id)
             ? { raisedQuestions: raisedByLink.get(row.id).questions, raisedCount: raisedByLink.get(row.id).count }
             : {}),
+          ...(samePaper.has(row.id) ? { samePaperCount: samePaper.get(row.id) } : {}),
         }))
       });
     } catch (error) {
@@ -2796,6 +2801,74 @@ const votesController = {
       });
     } catch (err) {
       console.error('getWebLinkLocation error:', err);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 83b: the OTHER visible questions in this curated community that the same
+  // paper answers (matched by the answer's trimmed URL). Read only when the
+  // reader opens the control. { count, questions: [{ linkId, edgeId, conceptId,
+  // name, graphPath, parentName }] }, at most 50, same-parent first then by path.
+  // 404 when the answer itself is unknown or not visible. Open community → empty.
+  getSamePaper: async (req, res) => {
+    const linkId = parseInt(req.params.linkId, 10);
+    if (!Number.isFinite(linkId)) return res.status(404).json({ error: 'Not found' });
+    try {
+      // The target answer, with the same VISIBLE rule the lists use. A held/hidden/
+      // deleted answer, edge or question is treated as unknown (opaque 404).
+      const t = await pool.query(
+        `SELECT t.id, btrim(t.url) AS url, t.edge_id, e.graph_path,
+                comm.id AS community_id, comm.mode
+           FROM concept_links t
+           JOIN edges e ON e.id = t.edge_id
+           JOIN concepts c ON c.id = e.child_id
+           JOIN communities comm ON comm.id = c.community_id
+          WHERE t.id = $1
+            AND t.legal_hold = false
+            AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+            AND c.legal_hold = false`,
+        [linkId]
+      );
+      if (t.rowCount === 0) return res.status(404).json({ error: 'Not found' });
+      const row = t.rows[0];
+      if (row.mode !== 'curated') return res.json({ count: 0, questions: [] });
+
+      const rows = await loadSamePaperQuestions(row.url, row.edge_id, row.community_id);
+      const targetParent = (row.graph_path && row.graph_path.length)
+        ? row.graph_path[row.graph_path.length - 1] : null;
+      // parentName via namesForIds so a legally-removed parent reads "Removed question".
+      const parentIds = rows
+        .map((r) => (r.graph_path && r.graph_path.length ? r.graph_path[r.graph_path.length - 1] : null))
+        .filter((n) => n != null);
+      const nameMap = await namesForIds(parentIds);
+      const questions = rows.map((r) => {
+        const gp = (r.graph_path || []).map(Number);
+        const parentId = gp.length ? gp[gp.length - 1] : null;
+        return {
+          linkId: r.link_id,
+          edgeId: r.edge_id,
+          conceptId: r.concept_id,
+          name: r.name,
+          graphPath: gp,
+          parentName: parentId != null ? (nameMap.get(parentId) || null) : null,
+          // sameParent drives the "on this page" line on the client.
+          sameParent: parentId === targetParent,
+        };
+      });
+      // Same parent as the target first, then by path (lexicographic on ids).
+      questions.sort((a, b) => {
+        const sa = a.sameParent ? 0 : 1;
+        const sb = b.sameParent ? 0 : 1;
+        if (sa !== sb) return sa - sb;
+        const pa = a.graphPath, pb = b.graphPath;
+        const n = Math.min(pa.length, pb.length);
+        for (let i = 0; i < n; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+        return pa.length - pb.length;
+      });
+      const count = questions.length;
+      return res.json({ count, questions: questions.slice(0, 50) });
+    } catch (err) {
+      console.error('getSamePaper error:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   },

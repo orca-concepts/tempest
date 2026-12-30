@@ -11,7 +11,10 @@ function hostOf(url) {
   try { return new URL(url).host.replace(/^www\./, ''); } catch { return url; }
 }
 
-const RaisedByLine = ({ items = [] }) => {
+// Phase 83: a paper with a linkId opens its answer's question CARD in place
+// (same tab) via onOpenPaper(item); without onOpenPaper it falls back to the old
+// /link navigation. A paper with no linkId opens its external URL in a new tab.
+const RaisedByLine = ({ items = [], onOpenPaper }) => {
   const navigate = useNavigate();
   if (!items || items.length === 0) return null;
 
@@ -27,7 +30,11 @@ const RaisedByLine = ({ items = [] }) => {
               <button
                 type="button"
                 style={styles.inLink}
-                onClick={(e) => { e.stopPropagation(); navigate(`/link/${it.linkId}`); }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onOpenPaper) onOpenPaper(it);
+                  else navigate(`/link/${it.linkId}`);
+                }}
               >
                 {label}
               </button>

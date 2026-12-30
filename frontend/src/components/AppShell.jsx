@@ -389,6 +389,19 @@ const AppShell = () => {
   // has been replaced with '/').
   const conceptDeepLinkInFlightRef = useRef(null);
 
+  // Phase 83: a card to scroll to and highlight once its page is loaded (same
+  // one-shot, active-tab-only pattern as pendingFeedback). { conceptId, path,
+  // answerId, smooth }. navCardRef carries the card into the next pushed history
+  // entry (handleGraphTabNavigate reads it), so Back/Forward re-show the card.
+  const [pendingShowCard, setPendingShowCard] = useState(null);
+  const navCardRef = useRef(null);
+  const arraysEqual = (a, b) => {
+    const x = a || [], y = b || [];
+    if (x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  };
+
   // Load all tabs + groups on mount (skip for guests)
   useEffect(() => {
     document.title = 'orca';
@@ -472,8 +485,25 @@ const AppShell = () => {
         if (!tab) { fallBack('This question could not be opened.'); return; }
         if (tab.community_id != null) setActiveCommunityId(tab.community_id);
       };
+      // Phase 83: in a curated community a resolvable question with NO sub-questions
+      // opens its card in place (its card already shows its papers). A question with
+      // sub-questions, an open community, or a removed/unresolved link keep today's
+      // behaviour (its own page).
+      const openInPlaceAddr = async (openPath) => {
+        navigate('/', { replace: true });
+        // showCardInPlace adopts the community (a top-level question included) and
+        // sets the pending card; fall back if it cannot be opened.
+        const tab = await showCardInPlace({ conceptId, path: openPath, answerId: null }, { fromAddress: true });
+        if (!tab) { fallBack('This question could not be opened.'); return; }
+      };
       conceptsAPI.getConceptPlacement(conceptId, pathStr || undefined)
-        .then(({ data }) => open(Array.isArray(data?.path) ? data.path.map(Number) : linkPath))
+        .then(({ data }) => {
+          const resolved = Array.isArray(data?.path) ? data.path.map(Number) : linkPath;
+          const curated = data?.communityMode === 'curated';
+          const placed = data?.status === 'exact' || data?.status === 'moved';
+          if (curated && placed && (data.subQuestionCount || 0) === 0) openInPlaceAddr(resolved);
+          else open(resolved);
+        })
         .catch((err) => {
           // 404 → the question is gone (unknown or legally removed). Any other error is
           // a transient placement failure, so still try the link's own path.
@@ -531,19 +561,23 @@ const AppShell = () => {
       };
       votesAPI.getWebLinkLocation(linkId)
         .then(async ({ data }) => {
+          const openPath = (data.parentPath || []).map(Number);
+          if (data.communityMode === 'curated') {
+            // Phase 83: a /link in a curated community opens the answer's question
+            // CARD in place (on its parent's page), scrolled to that answer. Top-level
+            // answers adopt the community via showCardInPlace (83c point 2).
+            navigate('/', { replace: true });
+            const tab = await showCardInPlace(
+              { conceptId: Number(data.conceptId), path: openPath, answerId: linkId },
+              { fromAddress: true }
+            );
+            if (!tab) { linkFallBack('This question could not be opened.'); return; }
+            return;
+          }
+          // Open community (unchanged): open the link's OWN question page and let the
+          // own-page links section expand and highlight the link (pendingScrollLinkId).
           setPendingScrollLinkId(linkId);
-          // Phase 72f: in both modes a /link/:id opens the link's OWN question page
-          // (conceptId + parentPath = the link's edge path) and the own-page
-          // section expands and highlights the link. This also covers answers on
-          // root questions (parentPath = []). The 72b cardConceptId/cardPath
-          // parent-page branch is retired.
-          // handleOpenConceptTab reuses an existing tab by concept_id (via
-          // graphTabsRef), so pass the concept id as a Number and the path as an
-          // array of ids — the same form tabs store — so the reuse match succeeds
-          // instead of spawning a duplicate tab.
-          const tab = await handleOpenConceptTab(Number(data.conceptId), (data.parentPath || []).map(Number));
-          // Phase 72e-1 fix 2: adopt the link's community so a /link to a curated
-          // question doesn't get reconciled back to the stored community.
+          const tab = await handleOpenConceptTab(Number(data.conceptId), openPath);
           if (!tab) { linkFallBack('This question could not be opened.'); return; }
           if (tab.community_id != null) setActiveCommunityId(tab.community_id);
           navigate('/', { replace: true });
@@ -626,6 +660,9 @@ const AppShell = () => {
       }
 
       document.title = 'orca';
+      // Phase 83: an entry carrying a card re-shows it (the active tab was restored
+      // above, so the right page loads and then the component scrolls to the card).
+      if (state.card) setPendingShowCard({ ...state.card, smooth: false });
       popstateInProgressRef.current = false;
     };
 
@@ -1034,6 +1071,12 @@ const AppShell = () => {
     const isNavChange = updates.conceptId !== undefined || updates.path !== undefined ||
                         updates.viewMode !== undefined || updates.tabType !== undefined;
 
+    // 83c point 6: a plain navigation (a card click, breadcrumb, an own-page open)
+    // drops any pending "show this card" request so it can't scroll later. A
+    // show-in-place navigation sets navCardRef first, so it is kept. Label-only
+    // updates (not a nav change) must NOT clear it.
+    if (isNavChange && !navCardRef.current) setPendingShowCard(null);
+
     setGraphTabs(prev => {
       const updated = prev.map(t =>
         t.id === tabId ? { ...t, ...normalized } : t
@@ -1051,6 +1094,8 @@ const AppShell = () => {
             path: tab.path || [],
             viewMode: tab.view_mode || 'children',
           };
+          // Phase 83: carry the target card into this entry so Forward/Back re-show it.
+          if (navCardRef.current) { state.card = navCardRef.current; navCardRef.current = null; }
           const url = buildGraphTabUrl(tab.id, tab.tab_type, tab.concept_id, tab.path, tab.view_mode);
           window.history.pushState(state, '', url);
           document.title = 'orca';
@@ -1208,10 +1253,139 @@ const AppShell = () => {
     }
   }, [handleOpenConceptTab, graphTabs, activeCommunityId]);
 
+  // ─── Phase 83: open a question's card in place ────────────
+  // Record the card the reader is leaving in the CURRENT history entry, so Back
+  // returns to it. `sourceCard` is { conceptId, path } or null (a page, not a card).
+  const recordSourceCard = useCallback((sourceCard) => {
+    const st = window.history.state;
+    if (st && st.orcaNav && sourceCard) {
+      try { window.history.replaceState({ ...st, card: sourceCard }, ''); } catch (e) { /* ignore */ }
+    }
+  }, []);
+
+  // 83c point 2: a target with no parent (a top-level question) has no community of
+  // its own — a root tab carries none. Resolve the question's community and select it
+  // exactly as /c/:slug does (which reuses the root tab), so the card can be shown on
+  // the root list. Works for guests. Returns false when the community can't be found.
+  const adoptCommunityForConcept = useCallback(async (conceptId) => {
+    const resp = await conceptsAPI.getConceptCommunity(conceptId).catch(() => null);
+    const cid = resp && resp.data ? resp.data.communityId : null;
+    if (cid == null) return false;
+    const community = (communitiesRef.current || []).find((c) => c.id === cid);
+    if (community) { await handleSelectCommunity(community); return true; }
+    setActiveCommunityId(cid);
+    return true;
+  }, [handleSelectCommunity]);
+
+  // The one function that opens a card in place. target = { conceptId, path,
+  // answerId }, where path is the question's graph_path (root to parent). From an
+  // address it reuses/creates the parent page's tab; from inside a tab it uses the
+  // active tab. Either way the target page's Concept/Root consumes pendingShowCard.
+  const showCardInPlace = useCallback(async (target, { sourceCard = null, fromAddress = false } = {}) => {
+    const path = target.path || [];
+    const parentConceptId = path.length ? path[path.length - 1] : null;
+    const parentPath = path.slice(0, -1);
+    const card = { conceptId: target.conceptId, path, answerId: target.answerId != null ? target.answerId : null };
+
+    if (fromAddress) {
+      if (parentConceptId == null) {
+        // Top-level question: adopt its community (reuses/opens the root tab), then
+        // show the card on the root list (83c point 2).
+        const ok = await adoptCommunityForConcept(target.conceptId);
+        if (!ok) return null;
+        setPendingShowCard({ ...card, smooth: false });
+        return { adopted: true };
+      }
+      const tab = await handleOpenConceptTab(parentConceptId, parentPath);
+      if (!tab) return null;
+      if (tab.community_id != null) setActiveCommunityId(tab.community_id);
+      setPendingShowCard({ ...card, smooth: false });
+      return tab;
+    }
+
+    const cur = activeTabRef.current;
+    if (!cur || cur.type !== 'graph') return null;
+    const tab = graphTabsRef.current.find((t) => t.id === cur.id);
+    const samePage = tab && (tab.concept_id == null ? null : tab.concept_id) === parentConceptId
+      && arraysEqual(tab.path || [], parentPath);
+    recordSourceCard(sourceCard);
+    if (samePage) {
+      // The page does not change — push a fresh entry carrying the target card.
+      const state = {
+        orcaNav: true, tabId: tab.id, tabType: tab.tab_type, conceptId: tab.concept_id,
+        path: tab.path || [], viewMode: tab.view_mode || 'children', card,
+      };
+      const url = buildGraphTabUrl(tab.id, tab.tab_type, tab.concept_id, tab.path, tab.view_mode);
+      try { window.history.pushState(state, '', url); } catch (e) { /* ignore */ }
+      setPendingShowCard({ ...card, smooth: true });
+    } else {
+      navCardRef.current = card;
+      handleGraphTabNavigate(cur.id, {
+        tabType: parentConceptId ? 'concept' : 'root',
+        conceptId: parentConceptId,
+        path: parentPath,
+        viewMode: 'children',
+        ...(parentConceptId ? {} : { label: 'Root' }),
+      });
+      setPendingShowCard({ ...card, smooth: false });
+    }
+    return tab;
+  }, [handleOpenConceptTab, handleGraphTabNavigate, recordSourceCard, adoptCommunityForConcept]);
+
+  // The one function that decides rule 2: a question with sub-questions opens its
+  // own page; otherwise its card opens in place. `subQuestionCount` comes from the
+  // caller (placement lookup, search placement, graph node).
+  const openQuestionByRule2 = useCallback(async (conceptId, path, opts = {}) => {
+    const { answerId = null, subQuestionCount = 0, sourceCard = null, fromAddress = false, label } = opts;
+    if (subQuestionCount > 0) {
+      if (fromAddress) {
+        const tab = await handleOpenConceptTab(conceptId, path || [], label);
+        if (tab && tab.community_id != null) setActiveCommunityId(tab.community_id);
+        return tab;
+      }
+      const cur = activeTabRef.current;
+      recordSourceCard(sourceCard);
+      if (cur && cur.type === 'graph') {
+        handleGraphTabNavigate(cur.id, {
+          tabType: 'concept', conceptId, path: path || [], viewMode: 'children',
+          ...(label ? { label } : {}),
+        });
+        return null;
+      }
+      return handleOpenConceptTab(conceptId, path || [], label);
+    }
+    return showCardInPlace({ conceptId, path: path || [], answerId }, { sourceCard, fromAddress });
+  }, [handleOpenConceptTab, handleGraphTabNavigate, showCardInPlace, recordSourceCard]);
+
+  // Rule 2 from a bare concept id (the "Also asked in" bridge, possibly in another
+  // community): ask the server where the question sits now, then apply rule 2 from
+  // an address (reuse/create a tab, adopt the community).
+  const openQuestionFromConceptId = useCallback(async (conceptId) => {
+    try {
+      const { data } = await conceptsAPI.getConceptPlacement(conceptId);
+      const path = Array.isArray(data?.path) ? data.path.map(Number) : [];
+      const curated = data?.communityMode === 'curated';
+      const placed = data?.status === 'exact' || data?.status === 'moved';
+      if (curated && placed) {
+        await openQuestionByRule2(conceptId, path, { subQuestionCount: data.subQuestionCount || 0, fromAddress: true });
+        return;
+      }
+    } catch (e) { /* fall through to today's behaviour */ }
+    // Open community, unresolved, or failure: open the question's own page as before.
+    const tab = await handleOpenConceptTab(conceptId, []);
+    if (tab && tab.community_id != null) setActiveCommunityId(tab.community_id);
+  }, [openQuestionByRule2, handleOpenConceptTab]);
+
   // Navigate the current tab to a question from the graph overlay. Mirrors a
   // card click: a graph tab is navigated in place (a root-list tab becomes a
   // concept view); otherwise a concept tab is opened/reused.
-  const handleGraphNavigate = useCallback((conceptId, path, name) => {
+  const handleGraphNavigate = useCallback((conceptId, path, name, opts = {}) => {
+    // Phase 83: curated graph view obeys rule 2 — a question with no sub-questions
+    // opens its card in place. Open communities are unchanged.
+    if (opts.curated) {
+      openQuestionByRule2(conceptId, path || [], { subQuestionCount: opts.subQuestionCount || 0, label: name || 'Question' });
+      return;
+    }
     if (activeTab?.type === 'graph') {
       handleGraphTabNavigate(activeTab.id, {
         tabType: 'concept',
@@ -1223,7 +1397,7 @@ const AppShell = () => {
     } else {
       handleOpenConceptTab(conceptId, path || [], name, undefined, undefined, 'children');
     }
-  }, [activeTab, handleGraphTabNavigate, handleOpenConceptTab]);
+  }, [activeTab, handleGraphTabNavigate, handleOpenConceptTab, openQuestionByRule2]);
 
   // ─── Combo Subscribe/Unsubscribe (Phase 39b) ──────────────
 
@@ -2216,6 +2390,10 @@ const AppShell = () => {
                         inboxRefreshKey={inboxRefreshKey}
                         pendingFeedback={isActive ? pendingFeedback : null}
                         onPendingFeedbackConsumed={() => setPendingFeedback(null)}
+                        pendingShowCard={isActive ? pendingShowCard : null}
+                        onPendingShowCardConsumed={() => setPendingShowCard(null)}
+                        onOpenInPlace={(target, sourceCard) => showCardInPlace(target, { sourceCard })}
+                        onOpenQuestionInPlace={(conceptId, path, opts) => openQuestionByRule2(conceptId, path, opts)}
                       />
                     ) : (
                       <Concept
@@ -2246,6 +2424,11 @@ const AppShell = () => {
                         inboxRefreshKey={inboxRefreshKey}
                         pendingFeedback={isActive ? pendingFeedback : null}
                         onPendingFeedbackConsumed={() => setPendingFeedback(null)}
+                        pendingShowCard={isActive ? pendingShowCard : null}
+                        onPendingShowCardConsumed={() => setPendingShowCard(null)}
+                        onOpenInPlace={(target, sourceCard) => showCardInPlace(target, { sourceCard })}
+                        onOpenQuestionInPlace={(conceptId, path, opts) => openQuestionByRule2(conceptId, path, opts)}
+                        onOpenBridge={openQuestionFromConceptId}
                         onCloseTab={() => handleCloseGraphTab(tab.id)}
                       />
                     )}

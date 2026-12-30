@@ -31,6 +31,8 @@ const ConceptGrid = ({
   onFlag,
   onUnflag,
   onNavigateNested,
+  // Phase 83: open a question's card in place. onOpenInPlace(target, sourceCard).
+  onOpenInPlace,
   nestMode = false,
   // Phase 73: curated restructure selection (edit mode). Reuses selectedEdgeIds /
   // onToggleSelect; onUngroup(concept) opens the ungroup confirm for a card.
@@ -382,7 +384,13 @@ const ConceptGrid = ({
                 {/* Phase 75b: raised-by line (everyone) + owner editor (edit mode). */}
                 {showAnswers && ((concept.raisedBy && concept.raisedBy.length > 0) || (canEditTags && communityId && canManageCard(concept))) && (
                   <div style={styles.raisedByRow} onClick={(e) => e.stopPropagation()}>
-                    <RaisedByLine items={concept.raisedBy || []} />
+                    <RaisedByLine
+                      items={concept.raisedBy || []}
+                      onOpenPaper={(it) => onOpenInPlace && onOpenInPlace(
+                        { conceptId: it.conceptId, path: it.graphPath || [], answerId: it.linkId != null ? it.linkId : null },
+                        { conceptId: concept.id, path: concept.graph_path || [] }
+                      )}
+                    />
                     {canEditTags && communityId && canManageCard(concept) && (
                       <RaisedByPanel
                         edgeId={concept.edge_id}
@@ -440,7 +448,8 @@ const ConceptGrid = ({
                   tagGroups={tagGroups}
                   canEditTags={canEditTags}
                   onTagsChanged={onTagsChanged}
-                  onOpenQuestion={onNavigateNested}
+                  onOpenInPlace={onOpenInPlace}
+                  sourceCard={{ conceptId: concept.id, path: concept.graph_path || [] }}
                   isContributor={isContributor}
                   currentUserId={currentUserId}
                 />

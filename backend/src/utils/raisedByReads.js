@@ -37,7 +37,8 @@ async function loadRaisedByForEdges(edgeIds, communityId) {
   // All visible answers in the community whose trimmed url matches, oldest first
   // (so the first candidate at a given prefix length is the oldest — the tiebreak).
   const ansRes = await pool.query(
-    `SELECT cl.id AS link_id, btrim(cl.url) AS url, cl.title, e.graph_path
+    `SELECT cl.id AS link_id, btrim(cl.url) AS url, cl.title, e.graph_path,
+            e.child_id AS concept_id
        FROM concept_links cl
        JOIN edges e ON e.id = cl.edge_id
        JOIN concepts c ON c.id = e.child_id
@@ -70,6 +71,10 @@ async function loadRaisedByForEdges(edgeIds, communityId) {
       url: row.url,
       title: row.title || recentTitleByUrl.get(row.url) || null,
       linkId: best ? best.link_id : null,
+      // Phase 83: the question whose answer linkId points at, so "Raised by" can
+      // open that question's card in place. Both null when there is no answer.
+      conceptId: best ? best.concept_id : null,
+      graphPath: best ? best.graph_path : null,
     });
   }
   return byEdge;

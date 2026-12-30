@@ -22,6 +22,7 @@ import FollowButton from '../components/FollowButton';
 import TagPicker from '../components/TagPicker';
 import TagFilterBar, { applyTagFilterSort } from '../components/TagFilterBar';
 import useIsPhone from '../utils/useIsPhone';
+import showCard from '../utils/showCard';
 
 import TunnelView from '../components/TunnelView';
 
@@ -55,6 +56,12 @@ const Concept = ({
   onPendingFeedbackConsumed,
   // Phase 80c: close this graph tab (for the "question no longer exists" state).
   onCloseTab,
+  // Phase 83: open a card in place / rule 2 / the "Also asked in" bridge.
+  pendingShowCard = null,
+  onPendingShowCardConsumed,
+  onOpenInPlace,
+  onOpenQuestionInPlace,
+  onOpenBridge,
 }) => {
   // Determine if we're in "tab mode" (inside AppShell) or "standalone mode" (URL-routed)
   const isTabMode = !!graphTabId;
@@ -117,6 +124,9 @@ const Concept = ({
   const [tagFilter, setTagFilter] = useState(() => new Map());
   const [tagSort, setTagSort] = useState(null);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  // Phase 83: shown for a few seconds beside the filter bar when a tag filter was
+  // cleared automatically to reveal a card a link jumped to.
+  const [filterClearedNotice, setFilterClearedNotice] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -284,17 +294,13 @@ const Concept = ({
     return () => window.removeEventListener('click', h);
   }, [tagPickerOpen]);
 
-  // Phase 71: open the matched question in another community.
+  // Phase 71 / 83: open the matched question in another community. Phase 83 routes
+  // it through rule 2 (open the question's real place; its card in place when it has
+  // no sub-questions), falling back to opening it as a root if that is unavailable.
   const handleBridgeClick = (bridge) => {
+    if (onOpenBridge) { onOpenBridge(bridge.conceptId); return; }
     if (!onOpenConceptTab) return;
-    onOpenConceptTab(
-      bridge.conceptId,
-      [],
-      undefined,
-      undefined,
-      undefined,
-      'children'
-    );
+    onOpenConceptTab(bridge.conceptId, [], undefined, undefined, undefined, 'children');
   };
 
   const loadVoteSets = async (pathParam) => {
@@ -367,6 +373,53 @@ const Concept = ({
     return () => clearTimeout(timer);
   }, [pendingScrollLinkId, loading, children, currentAnswers, communityMode, effectiveViewMode]);
 
+  // Phase 83: consume a pending "show this card in place" request once this tab's
+  // page has loaded. Act only when the loaded page is the target's page — compare
+  // the response path, not just the loading flag, because right after navigating
+  // `children` still holds the previous page. A root target (empty path) is handled
+  // by Root, not here.
+  useEffect(() => {
+    if (!pendingShowCard || loading) return;
+    const target = pendingShowCard;
+    const tpath = target.path || [];
+    if (tpath.length === 0) return; // a root card → Root consumes it
+    const consume = () => { if (onPendingShowCardConsumed) onPendingShowCardConsumed(); };
+    // 83c point 6: the target page failed to load — drop the pending card.
+    if (error) { consume(); return; }
+    const eq = (a, b) => (a || []).length === (b || []).length && (a || []).every((x, i) => x === b[i]);
+    if (!eq(path, tpath)) return; // not this tab's current page yet
+    const child = (children || []).find((c) => c.id === target.conceptId);
+    if (!child) {
+      // Moved or removed since the link was made: open the question's own page once
+      // (it already carries the removed/moved notices).
+      navigateInTab(target.conceptId, tpath, 'children');
+      consume();
+      return;
+    }
+    const container = containerRef.current;
+    const el = container && container.querySelector(`#qcard-${child.edge_id}`);
+    if (!el) {
+      // A tag filter is hiding the card: clear the filter (keep the sort) and let
+      // this effect run again once the card renders.
+      if (tagFilter && tagFilter.size > 0) {
+        setTagFilter(new Map());
+        setFilterClearedNotice(true);
+        return;
+      }
+      navigateInTab(target.conceptId, tpath, 'children');
+      consume();
+      return;
+    }
+    showCard(container, { edgeId: child.edge_id, answerId: target.answerId != null ? target.answerId : null, smooth: target.smooth !== false });
+    consume();
+  }, [pendingShowCard, loading, error, children, path, tagFilter]);
+
+  useEffect(() => {
+    if (!filterClearedNotice) return undefined;
+    const t = setTimeout(() => setFilterClearedNotice(false), 4000);
+    return () => clearTimeout(t);
+  }, [filterClearedNotice]);
+
   // ─── Navigation helpers ──────────────────────────────────
 
   // Navigate within this tab to a new concept
@@ -428,6 +481,16 @@ const Concept = ({
   // location's graph_path IS that occurrence's path-to-parent.
   const handleNavigateNested = (childId, nestedGraphPath) => {
     navigateInTab(childId, nestedGraphPath, 'children');
+  };
+
+  // Phase 83: open a paper's answered question CARD in place (from a "Raised by"
+  // line). `sourceCard` is the card the link sits in (null on the page's own line).
+  const openRaisedByPaper = (item, sourceCard) => {
+    if (!onOpenInPlace || item.conceptId == null) return;
+    onOpenInPlace(
+      { conceptId: item.conceptId, path: item.graphPath || [], answerId: item.linkId != null ? item.linkId : null },
+      sourceCard || null
+    );
   };
 
   const handleAddConcept = async (name) => {
@@ -701,23 +764,15 @@ const Concept = ({
   };
   const clearRestructureSelection = () => setRestructureSel(new Set());
   const handleUngroup = (child) => { setRestructureSel(new Set()); setUngroupConcept(child); };
-  const highlightCard = (edgeId) => {
-    if (edgeId == null) return;
-    const el = document.getElementById(`qcard-${edgeId}`);
-    if (!el) return;
-    setTimeout(() => {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const prev = el.style.backgroundColor;
-      el.style.backgroundColor = '#fffbcc';
-      setTimeout(() => { el.style.backgroundColor = prev || ''; }, 2000);
-    }, 300);
-  };
   const handleRestructureDone = async ({ highlightEdgeId } = {}) => {
     setRestructureSel(new Set());
     setUngroupConcept(null);
     await loadConcept();
     if (onStructureChanged) onStructureChanged();
-    highlightCard(highlightEdgeId);
+    // Phase 83: shared scroll/highlight. Delay so the reloaded cards are in the DOM.
+    if (highlightEdgeId != null) {
+      setTimeout(() => showCard(containerRef.current, { edgeId: highlightEdgeId }), 300);
+    }
   };
 
   // Phase 16c: Flag a child concept as spam
@@ -1089,7 +1144,7 @@ const Concept = ({
                 {communityMode === 'curated' && currentEdgeId
                   && ((currentRaisedBy && currentRaisedBy.length > 0) || (editing && canEditCurrentOwn)) && (
                   <div style={styles.ownTagRow} onClick={(e) => e.stopPropagation()}>
-                    <RaisedByLine items={currentRaisedBy || []} />
+                    <RaisedByLine items={currentRaisedBy || []} onOpenPaper={(it) => openRaisedByPaper(it, null)} />
                     {editing && canEditCurrentOwn && (
                       <RaisedByPanel
                         edgeId={currentEdgeId}
@@ -1118,7 +1173,8 @@ const Concept = ({
                       tagGroups={tagGroups}
                       canEditTags={editing}
                       onTagsChanged={handleTagsChanged}
-                      onOpenQuestion={handleNavigateNested}
+                      onOpenInPlace={onOpenInPlace}
+                      sourceCard={null}
                       isContributor={isContributorRole}
                       currentUserId={user?.id || null}
                     />
@@ -1190,6 +1246,9 @@ const Concept = ({
                     totalCount={displayChildren.length}
                   />
                 )}
+                {filterClearedNotice && (
+                  <div style={styles.filterClearedNotice}>Filter cleared to show this question.</div>
+                )}
 
                 {editing && showNewCard && (
                   <div style={styles.newCardWrap}>
@@ -1213,6 +1272,7 @@ const Concept = ({
                       onFlag={(votingAllowed && !isGuest) ? handleFlag : undefined}
                       onUnflag={(votingAllowed && !isGuest) ? handleUnflag : undefined}
                       onNavigateNested={handleNavigateNested}
+                      onOpenInPlace={onOpenInPlace}
                       communityId={concept?.community_id}
                       nestMode={nestMode}
                       selectedEdgeIds={selectedEdgeIds}
@@ -1248,6 +1308,7 @@ const Concept = ({
                     onFlag={(votingAllowed && !isGuest) ? handleFlag : undefined}
                     onUnflag={(votingAllowed && !isGuest) ? handleUnflag : undefined}
                     onNavigateNested={handleNavigateNested}
+                    onOpenInPlace={onOpenInPlace}
                     communityId={concept?.community_id}
                     nestMode={nestMode}
                     restructureMode={restructuring}
@@ -1310,6 +1371,7 @@ const Concept = ({
         canCreate={canCreate && !currentEdgeDeleted}
         communityId={concept?.community_id}
         curated={communityMode === 'curated'}
+        onOpenQuestion={onOpenQuestionInPlace}
       />
 
       {/* Phase 72c-1: edit-mode add-child button (curated owners, children view) */}
@@ -1716,6 +1778,25 @@ const styles = {
     fontStyle: 'normal',
     marginBottom: '16px',
     fontFamily: '"EB Garamond", Georgia, serif',
+  },
+  // 83c point 4: shown where the reader is looking (fixed), in the style of the
+  // unavailable-link notice — the page has just scrolled away from the filter bar.
+  filterClearedNotice: {
+    position: 'fixed',
+    top: '72px',
+    left: '50%',
+    transform: 'translateX(-50%)',
+    zIndex: 10055,
+    padding: '10px 20px',
+    backgroundColor: '#f5f0ea',
+    border: '1px solid #d4d0c8',
+    borderRadius: '4px',
+    fontSize: '14px',
+    color: '#555',
+    fontFamily: '"EB Garamond", Georgia, serif',
+    boxShadow: '0 1px 4px rgba(0,0,0,0.12)',
+    maxWidth: '90vw',
+    textAlign: 'center',
   },
   loading: {
     textAlign: 'center',

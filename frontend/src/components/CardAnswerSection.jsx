@@ -5,6 +5,7 @@ import EditableField from './EditableField';
 import TagChips from './TagChips';
 import TagPicker from './TagPicker';
 import RaisedByExpander from './RaisedByExpander';
+import SamePaperExpander from './SamePaperExpander';
 
 // Phase 72b: the answer section rendered inside a question card in curated
 // communities. Reader view shows each answer's title (external link), publication
@@ -23,8 +24,11 @@ const CardAnswerSection = ({
   tagGroups = [],
   canEditTags = false,
   onTagsChanged,
-  // Phase 75b: open a raised question at its placement. onOpenQuestion(conceptId, graphPath).
-  onOpenQuestion,
+  // Phase 83: open a question's card in place. onOpenInPlace(target, sourceCard).
+  // sourceCard is the card this answer section belongs to (null on an own page), so
+  // Back returns to it.
+  onOpenInPlace,
+  sourceCard = null,
   // Phase 77: a contributor (non-owner) may ADD answers to any question and
   // edit/delete/tag only answers they added. currentUserId is the viewer's id.
   isContributor = false,
@@ -248,12 +252,26 @@ const CardAnswerSection = ({
                   )}
                 </div>
               )}
+              {/* Phase 83b: the other questions this paper answers (everyone). */}
+              {a.samePaperCount > 0 && (
+                <SamePaperExpander
+                  linkId={a.id}
+                  count={a.samePaperCount}
+                  onOpenQuestion={(q) => onOpenInPlace && onOpenInPlace(
+                    { conceptId: q.conceptId, path: q.graphPath || [], answerId: q.linkId != null ? q.linkId : null },
+                    sourceCard
+                  )}
+                />
+              )}
               {/* Phase 75b: the open questions this answer raised (everyone). */}
               {a.raisedCount > 0 && (
                 <RaisedByExpander
                   count={a.raisedCount}
                   questions={a.raisedQuestions || []}
-                  onOpenQuestion={onOpenQuestion}
+                  onOpenQuestion={(cid, gp) => onOpenInPlace && onOpenInPlace(
+                    { conceptId: cid, path: gp || [], answerId: null },
+                    sourceCard
+                  )}
                 />
               )}
               {canEditAnswer(a) && (

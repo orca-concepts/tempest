@@ -7,6 +7,8 @@ import SearchField from '../components/SearchField';
 import HiddenConceptsView from '../components/HiddenConceptsView';
 import SwapModal from '../components/SwapModal';
 import CommunityHeaderControls from '../components/CommunityHeaderControls';
+import CommunityMethod from '../components/CommunityMethod';
+import RelatedCommunities from '../components/RelatedCommunities';
 import NewQuestionCard from '../components/NewQuestionCard';
 import PageFeedbackLauncher from '../components/PageFeedbackLauncher';
 import RestructureBar from '../components/RestructureBar';
@@ -72,13 +74,28 @@ const Root = ({
   // "Last updated · What changed" line). Fetched by slug because the community list
   // does not carry it. Null (line hidden) for open communities or no changes yet.
   const [lastChangedAt, setLastChangedAt] = useState(null);
+  // Phase 84b: "How this graph is made". Loaded with the same by-slug fetch. Phase
+  // 84d-1: methodLoaded is true only after a SUCCESSFUL load for this community, so the
+  // owner's Describe/Edit button never appears over not-yet-loaded (or failed) text.
+  const [method, setMethod] = useState(null);
+  const [methodUpdatedAt, setMethodUpdatedAt] = useState(null);
+  const [methodLoaded, setMethodLoaded] = useState(false);
   useEffect(() => {
     let cancelled = false;
     setLastChangedAt(null);
+    setMethod(null);
+    setMethodUpdatedAt(null);
+    setMethodLoaded(false);
     if (communityMode !== 'curated' || !communitySlug) return undefined;
     communitiesAPI.getCommunityBySlug(communitySlug)
-      .then((res) => { if (!cancelled) setLastChangedAt(res.data.community.last_changed_at || null); })
-      .catch(() => { if (!cancelled) setLastChangedAt(null); });
+      .then((res) => {
+        if (cancelled) return;
+        setLastChangedAt(res.data.community.last_changed_at || null);
+        setMethod(res.data.community.method || null);
+        setMethodUpdatedAt(res.data.community.method_updated_at || null);
+        setMethodLoaded(true);
+      })
+      .catch(() => { if (!cancelled) { setLastChangedAt(null); setMethod(null); setMethodUpdatedAt(null); setMethodLoaded(false); } });
     return () => { cancelled = true; };
   }, [communityMode, communitySlug]);
   const [concepts, setConcepts] = useState([]);
@@ -108,11 +125,21 @@ const Root = ({
   const [tagFilter, setTagFilter] = useState(() => new Map()); // groupId -> Set(valueId)
   const [tagSort, setTagSort] = useState(null);
 
+  // Phase 84a-1: the community whose tag groups have finished loading (or failed), so
+  // showCard waits for the card's real height before judging it "still".
+  const tagsReadyForRef = useRef(null);
+  // Phase 84d-7: a generation guard so a tag-groups answer for a community that is no
+  // longer current is ignored — for both tagGroups and tagsReadyForRef.
+  const tagReqRef = useRef(0);
   const loadTagGroups = () => {
-    if (!communityId || communityMode !== 'curated') { setTagGroups([]); return; }
-    tagsAPI.getCommunity(communityId)
-      .then((r) => setTagGroups(r.data.groups || []))
-      .catch(() => setTagGroups([]));
+    const myReq = ++tagReqRef.current;
+    if (!communityId || communityMode !== 'curated') { setTagGroups([]); tagsReadyForRef.current = communityId || 'open'; return; }
+    const cid = communityId;
+    tagsReadyForRef.current = null;
+    tagsAPI.getCommunity(cid)
+      .then((r) => { if (tagReqRef.current === myReq) setTagGroups(r.data.groups || []); })
+      .catch(() => { if (tagReqRef.current === myReq) setTagGroups([]); })
+      .finally(() => { if (tagReqRef.current === myReq) tagsReadyForRef.current = cid; });
   };
   useEffect(() => {
     loadTagGroups();
@@ -358,7 +385,13 @@ const Root = ({
       consume();
       return;
     }
-    showCard(container, { edgeId: concept.edge_id, answerId: target.answerId != null ? target.answerId : null, smooth: target.smooth !== false });
+    showCard(container, {
+      edgeId: concept.edge_id,
+      answerId: target.answerId != null ? target.answerId : null,
+      smooth: target.smooth !== false,
+      // Phase 84a-1: hold the card until this community's tag groups have loaded/failed.
+      isReady: () => communityMode !== 'curated' || tagsReadyForRef.current === communityId,
+    });
     consume();
   }, [pendingShowCard, loading, error, concepts, tagFilter]);
 
@@ -535,6 +568,31 @@ const Root = ({
             )}
             {copiedAt ? ` on ${fmtCopiedDate(copiedAt)}` : ''}
           </div>
+        )}
+        {/* Phase 84b: "How this graph is made"; Phase 84c: related communities.
+            Curated communities only (the components guard on mode). */}
+        {communityName && communityMode === 'curated' && communityId && (
+          <>
+            {/* Phase 84d-3: key by community so an open editor/section never carries
+                its text or open state across a community change (Root stays mounted). */}
+            <CommunityMethod
+              key={communityId}
+              communityId={communityId}
+              communityMode={communityMode}
+              isOwner={communityIsOwner}
+              isCopy={!!copiedFromName}
+              method={method}
+              methodUpdatedAt={methodUpdatedAt}
+              methodLoaded={methodLoaded}
+              onMethodSaved={(newMethod, newUpdatedAt) => { setMethod(newMethod); setMethodUpdatedAt(newUpdatedAt); setMethodLoaded(true); }}
+            />
+            <RelatedCommunities
+              key={communityId}
+              communityId={communityId}
+              communityMode={communityMode}
+              isOwner={communityIsOwner}
+            />
+          </>
         )}
         {/* Phase 72b: in curated communities the vote-only "N users" count and
             the Votes/New sort toggle are hidden (siblings sort by recency). */}

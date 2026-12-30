@@ -3,6 +3,20 @@ const { isOwner, assertCuratedOwner } = require('../utils/communityAccess');
 const communityCopy = require('../utils/communityCopy');
 const pgRateLimitStore = require('../utils/pgRateLimitStore');
 const changeDigest = require('../utils/changeDigest');
+const safeBrowsing = require('../utils/safeBrowsing');
+
+// Phase 84b: "How this graph is made". The allowed method parts and their character
+// limits. Any other key is refused. `differs` may be set only on a copy.
+const METHOD_PARTS = { differs: 300, papers: 1000, placement: 1000, answers: 1000, checks: 1000, tool: 200, tool_url: 2048 };
+// Order-independent comparison, so a no-op save does not bump method_updated_at.
+function normMethod(m) {
+  if (!m || typeof m !== 'object') return null;
+  const keys = Object.keys(m).sort();
+  if (keys.length === 0) return null;
+  const o = {};
+  for (const k of keys) o[k] = m[k];
+  return JSON.stringify(o);
+}
 
 // Phase 79a: a week runs Monday 00:00 UTC to the next Monday. mondayUTC returns the
 // Monday 00:00 UTC of the week containing the given Date.
@@ -72,6 +86,7 @@ const communitiesController = {
       const result = await pool.query(
         `SELECT comm.id, comm.name, comm.slug, comm.description, comm.mode, comm.created_at,
                 comm.copied_from_name, comm.copied_at, src.slug AS copied_from_slug,
+                comm.method, comm.method_updated_at,
                 EXISTS (
                   SELECT 1 FROM community_owners co
                   WHERE co.community_id = comm.id AND co.user_id = $2
@@ -89,6 +104,12 @@ const communitiesController = {
         return res.status(404).json({ error: 'Community not found' });
       }
       const community = result.rows[0];
+
+      // Phase 84b: "How this graph is made" is shown only for curated communities.
+      if (community.mode !== 'curated') {
+        community.method = null;
+        community.method_updated_at = null;
+      }
 
       // Owner and contributor usernames are a membership detail; return the rosters
       // only to owners of this community. Readers and guests get is_owner /
@@ -717,11 +738,26 @@ const communitiesController = {
   // result can never disagree. Rate-limited to 10 real copies/user/24h.
   copyCommunity: async (req, res) => {
     const sourceId = parseInt(req.params.id, 10);
-    const { name, description, dryRun } = req.body || {};
+    const { name, description, dryRun, differs } = req.body || {};
     const userId = req.user.userId;
     try {
       if (!sourceId || isNaN(sourceId)) {
         return res.status(400).json({ error: 'Invalid community id' });
+      }
+
+      // Phase 84b: an optional "What will you do differently?" stored as the copy's
+      // method.differs. A copy is always a copy, so differs is always allowed here;
+      // only its text is validated (string, ≤300 after trimming).
+      let differsText = null;
+      if (differs !== undefined && differs !== null && differs !== '') {
+        if (typeof differs !== 'string') {
+          return res.status(400).json({ error: 'What is different must be text.', code: 'invalid_method' });
+        }
+        const t = differs.trim();
+        if (t.length > 300) {
+          return res.status(400).json({ error: 'What is different must be 300 characters or fewer.', code: 'invalid_method' });
+        }
+        differsText = t || null;
       }
 
       // The source must exist (all communities are world-readable, so existence
@@ -771,6 +807,7 @@ const communitiesController = {
           description: trimmedDesc,
           userId,
           dryRun: isDry,
+          differs: differsText,
         });
 
         if (isDry) {
@@ -794,6 +831,266 @@ const communitiesController = {
       }
     } catch (error) {
       console.error('Error copying community:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 84b: POST /api/communities/:id/method (curated owners only). Body
+  // { method: { differs?, papers?, placement?, answers?, checks?, tool?, tool_url? } }.
+  // Replaces the whole set: each value is trimmed, empties are dropped, and if nothing
+  // is left the method is stored as NULL. method_updated_at advances only when the set
+  // actually changes. `differs` is allowed only on a copy; tool_url must be http/https
+  // and passes Safe Browsing. Returns { method, methodUpdatedAt }.
+  setMethod: async (req, res) => {
+    const communityId = parseInt(req.params.id, 10);
+    try {
+      if (!communityId || isNaN(communityId)) {
+        return res.status(400).json({ error: 'Invalid community id' });
+      }
+      const commRow = await pool.query('SELECT id, mode, copied_from_name, method FROM communities WHERE id = $1', [communityId]);
+      if (commRow.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+      const community = commRow.rows[0];
+      const gate = await assertCuratedOwner(community, req.user.userId);
+      if (!gate.ok) return res.status(gate.status).json({ error: gate.error, code: gate.code });
+
+      const method = req.body ? req.body.method : undefined;
+      if (method != null && (typeof method !== 'object' || Array.isArray(method))) {
+        return res.status(400).json({ error: 'method must be an object.', code: 'invalid_method' });
+      }
+
+      const cleaned = {};
+      if (method) {
+        for (const key of Object.keys(method)) {
+          if (!Object.prototype.hasOwnProperty.call(METHOD_PARTS, key)) {
+            return res.status(400).json({ error: `"${key}" is not a part of the method.`, code: 'invalid_method' });
+          }
+          const v = method[key];
+          if (v == null || v === '') continue;
+          if (typeof v !== 'string') {
+            return res.status(400).json({ error: `"${key}" must be text.`, code: 'invalid_method' });
+          }
+          const t = v.trim();
+          if (!t) continue;
+          if (t.length > METHOD_PARTS[key]) {
+            return res.status(400).json({ error: `"${key}" must be ${METHOD_PARTS[key]} characters or fewer.`, code: 'invalid_method' });
+          }
+          cleaned[key] = t;
+        }
+      }
+
+      // Phase 84d-4: "is a copy" is copied_from_name NOT NULL, which survives the
+      // original's deletion (copied_from_id becomes NULL then).
+      if (cleaned.differs && !community.copied_from_name) {
+        return res.status(400).json({ error: '"differs" can only be set on a community that is a copy.', code: 'invalid_method' });
+      }
+      if (cleaned.tool_url) {
+        if (!/^https?:\/\/.+/i.test(cleaned.tool_url)) {
+          return res.status(400).json({ error: 'The link to the tool must start with http:// or https://.', code: 'invalid_url' });
+        }
+        const unsafe = await safeBrowsing.checkUrls([cleaned.tool_url]);
+        if (unsafe.size > 0) {
+          return res.status(400).json({ error: 'The link to the tool was flagged as unsafe.', code: 'unsafe_url' });
+        }
+      }
+
+      const finalMethod = Object.keys(cleaned).length ? cleaned : null;
+      const changed = normMethod(finalMethod) !== normMethod(community.method);
+      if (changed) {
+        await pool.query(
+          'UPDATE communities SET method = $1::jsonb, method_updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+          [finalMethod ? JSON.stringify(finalMethod) : null, communityId]
+        );
+      }
+      const row = (await pool.query('SELECT method, method_updated_at FROM communities WHERE id = $1', [communityId])).rows[0];
+      return res.json({ method: row.method || null, methodUpdatedAt: row.method_updated_at || null });
+    } catch (error) {
+      console.error('Error setting community method:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 84c: GET /api/communities/:id/related (guests allowed). Communities related
+  // to this one: a copy either way, or ≥10% (and ≥3) papers in common, or ≥25 questions
+  // in common — over visible items only. A candidate that is itself a copy with no
+  // `differs` is left out (so untouched copies do not fill an original's page). At most
+  // 10 visible, copies/originals first then by papers then questions. Owners also get
+  // the ones they hid (hidden: true), which do not count towards the 10.
+  getRelated: async (req, res) => {
+    const communityId = parseInt(req.params.id, 10);
+    try {
+      if (!communityId || isNaN(communityId)) {
+        return res.status(400).json({ error: 'Invalid community id' });
+      }
+      const me = await pool.query('SELECT id, mode FROM communities WHERE id = $1', [communityId]);
+      if (me.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+      // Related is shown only on curated communities' pages.
+      if (me.rows[0].mode !== 'curated') {
+        return res.json({ related: [] });
+      }
+
+      // One query. The VISIBLE predicate matches utils/samePaperReads.js: the answer,
+      // its edge (placement) and its concept are not hidden, deleted or legally held.
+      const result = await pool.query(
+        `WITH me AS (SELECT id, copied_from_id FROM communities WHERE id = $1),
+         my_papers AS (
+           SELECT DISTINCT btrim(cl.url) AS url
+             FROM concept_links cl
+             JOIN edges e ON e.id = cl.edge_id
+             JOIN concepts c ON c.id = e.child_id
+            WHERE c.community_id = $1 AND cl.legal_hold = false
+              AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+              AND c.legal_hold = false
+         ),
+         my_questions AS (
+           SELECT DISTINCT c.normalized_name AS nn
+             FROM concepts c
+             JOIN edges e ON e.child_id = c.id
+            WHERE c.community_id = $1
+              AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+              AND c.legal_hold = false
+         ),
+         my_counts AS (SELECT (SELECT COUNT(*) FROM my_papers) AS papers),
+         other_papers AS (
+           SELECT c.community_id AS cid, btrim(cl.url) AS url
+             FROM concept_links cl
+             JOIN edges e ON e.id = cl.edge_id
+             JOIN concepts c ON c.id = e.child_id
+            WHERE c.community_id <> $1 AND cl.legal_hold = false
+              AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+              AND c.legal_hold = false
+            GROUP BY c.community_id, btrim(cl.url)
+         ),
+         other_paper_counts AS (SELECT cid, COUNT(*) AS papers FROM other_papers GROUP BY cid),
+         papers_in_common AS (
+           SELECT op.cid, COUNT(*) AS n
+             FROM other_papers op JOIN my_papers mp ON mp.url = op.url
+            GROUP BY op.cid
+         ),
+         other_questions AS (
+           SELECT c.community_id AS cid, c.normalized_name AS nn
+             FROM concepts c JOIN edges e ON e.child_id = c.id
+            WHERE c.community_id <> $1
+              AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+              AND c.legal_hold = false
+            GROUP BY c.community_id, c.normalized_name
+         ),
+         questions_in_common AS (
+           SELECT oq.cid, COUNT(*) AS n
+             FROM other_questions oq JOIN my_questions mq ON mq.nn = oq.nn
+            GROUP BY oq.cid
+         )
+         SELECT comm.id, comm.name, comm.slug, comm.mode,
+                comm.method->>'differs' AS differs,
+                CASE WHEN (SELECT copied_from_id FROM me) = comm.id THEN 'original'
+                     WHEN comm.copied_from_id = $1 THEN 'copy'
+                     ELSE NULL END AS relation,
+                COALESCE(pic.n, 0)::int AS papers_in_common,
+                COALESCE(qic.n, 0)::int AS questions_in_common,
+                EXISTS (
+                  SELECT 1 FROM community_related_hidden h
+                   WHERE h.community_id = $1 AND h.hidden_community_id = comm.id
+                ) AS hidden
+           FROM communities comm
+           LEFT JOIN papers_in_common pic ON pic.cid = comm.id
+           LEFT JOIN questions_in_common qic ON qic.cid = comm.id
+           LEFT JOIN other_paper_counts opc ON opc.cid = comm.id
+          WHERE comm.id <> $1
+            AND (
+              (SELECT copied_from_id FROM me) = comm.id
+              OR comm.copied_from_id = $1
+              OR (COALESCE(pic.n, 0) >= 3 AND COALESCE(pic.n, 0) * 10 >= LEAST((SELECT papers FROM my_counts), COALESCE(opc.papers, 0)))
+              OR COALESCE(qic.n, 0) >= 25
+            )
+            AND NOT (
+              -- Phase 84d-4/5: an untouched copy ("is a copy" = copied_from_name NOT
+              -- NULL, so it survives the original's deletion) is left out — EXCEPT the
+              -- one row that is THIS community's own original, which is always shown.
+              comm.copied_from_name IS NOT NULL
+              AND COALESCE(NULLIF(btrim(comm.method->>'differs'), ''), '') = ''
+              AND comm.id IS DISTINCT FROM (SELECT copied_from_id FROM me)
+            )
+          ORDER BY COALESCE(((SELECT copied_from_id FROM me) = comm.id OR comm.copied_from_id = $1), false) DESC,
+                   papers_in_common DESC, questions_in_common DESC, comm.id ASC`,
+        [communityId]
+      );
+
+      const toItem = (r) => ({
+        id: r.id,
+        name: r.name,
+        slug: r.slug,
+        mode: r.mode,
+        relation: r.relation,
+        papersInCommon: r.papers_in_common,
+        questionsInCommon: r.questions_in_common,
+        differs: r.differs || null,
+      });
+
+      const userId = req.user ? req.user.userId : null;
+      const owner = userId ? await isOwner(communityId, userId) : false;
+
+      const visible = result.rows.filter((r) => !r.hidden).slice(0, 10).map(toItem);
+      if (!owner) {
+        return res.json({ related: visible });
+      }
+      const hidden = result.rows.filter((r) => r.hidden).map((r) => ({ ...toItem(r), hidden: true }));
+      return res.json({ related: visible.concat(hidden) });
+    } catch (error) {
+      console.error('Error loading related communities:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 84c: POST /api/communities/:id/related/hide (curated owners only).
+  // Body { communityId, hidden }. Idempotent. 400 for a missing/non-boolean `hidden`
+  // or hiding the community itself; 404 for an unknown community to hide.
+  hideRelated: async (req, res) => {
+    const communityId = parseInt(req.params.id, 10);
+    const body = req.body || {};
+    try {
+      if (!communityId || isNaN(communityId)) {
+        return res.status(400).json({ error: 'Invalid community id' });
+      }
+      const commRow = await pool.query('SELECT id, mode FROM communities WHERE id = $1', [communityId]);
+      if (commRow.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+      const gate = await assertCuratedOwner(commRow.rows[0], req.user.userId);
+      if (!gate.ok) return res.status(gate.status).json({ error: gate.error, code: gate.code });
+
+      if (typeof body.hidden !== 'boolean') {
+        return res.status(400).json({ error: 'hidden must be true or false.' });
+      }
+      const hiddenId = parseInt(body.communityId, 10);
+      if (!hiddenId || isNaN(hiddenId)) {
+        return res.status(400).json({ error: 'communityId is required.' });
+      }
+      if (hiddenId === communityId) {
+        return res.status(400).json({ error: 'A community cannot hide itself.' });
+      }
+      const other = await pool.query('SELECT id FROM communities WHERE id = $1', [hiddenId]);
+      if (other.rows.length === 0) {
+        return res.status(404).json({ error: 'Community not found' });
+      }
+
+      if (body.hidden) {
+        await pool.query(
+          `INSERT INTO community_related_hidden (community_id, hidden_community_id, hidden_by)
+           VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+          [communityId, hiddenId, req.user.userId]
+        );
+      } else {
+        await pool.query(
+          'DELETE FROM community_related_hidden WHERE community_id = $1 AND hidden_community_id = $2',
+          [communityId, hiddenId]
+        );
+      }
+      return res.json({ ok: true, hidden: body.hidden });
+    } catch (error) {
+      console.error('Error hiding related community:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

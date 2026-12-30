@@ -159,6 +159,15 @@ const createTables = async () => {
     await client.query(`
       ALTER TABLE communities ADD COLUMN IF NOT EXISTS copied_at TIMESTAMPTZ;
     `);
+    // Phase 84b: "How this graph is made". `method` is a JSONB object of optional
+    // text parts (differs / papers / placement / answers / checks / tool / tool_url);
+    // NULL when nothing is described. `method_updated_at` records the last change.
+    await client.query(`
+      ALTER TABLE communities ADD COLUMN IF NOT EXISTS method JSONB;
+    `);
+    await client.query(`
+      ALTER TABLE communities ADD COLUMN IF NOT EXISTS method_updated_at TIMESTAMPTZ;
+    `);
     await client.query(`
       CREATE TABLE IF NOT EXISTS community_owners (
         community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
@@ -234,6 +243,21 @@ const createTables = async () => {
     `);
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_community_contributors_user ON community_contributors (user_id);
+    `);
+
+    // ============================================================
+    // Phase 84c: Related communities an owner has taken off their page. Keyed by
+    // (community_id = the page's community, hidden_community_id = the one hidden on
+    // it). hidden_by is the owner who hid it (SET NULL if their account is deleted).
+    // ============================================================
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS community_related_hidden (
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        hidden_community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        hidden_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (community_id, hidden_community_id)
+      );
     `);
 
     // Scope concepts to a community + add the normalized match key (immutable

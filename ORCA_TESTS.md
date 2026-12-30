@@ -2133,4 +2133,133 @@ snap back); (8) nothing scrolls sideways (`scrollWidth == clientWidth`).
   effect), so it cannot scroll later
 - [ ] `openCardInPlace` and the `SamePaperExpander` import were removed from `Concept.jsx`
 
+## Phase 84 — Copies that can be updated, a method field, related communities
+
+Scripted API coverage lives in `backend/phase84-test.js` (64 checks, all passing),
+which spawns its OWN backend (`phase84-launch.js`, stubbing Safe Browsing to flag
+`unsafe-sentinel` URLs) on PORT 5090, drives the real HTTP endpoints, and cleans up
+every row. 84a-1 (showCard `isReady`) is frontend-only and was checked in Microsoft
+Edge, not here. Re-run: `node phase84-test.js` (port 5090 free). The 74c (39), 75b (22),
+75c (30 — one check updated for 84a-3, below), 78a (57), 82 (68), 83 (22) and placement
+(38) suites still pass; `npm run build` passes.
+
+Browser checks (Microsoft Edge, `playwright-core`, `channel: 'msedge'`, headless,
+against a production build on PORT 5097 with `DATABASE_URL` blank, `RESEND_API_KEY=local-test-only`;
+temp folder outside the repo, deleted after). Two passes: (1) the guest 84a pass
+(32/32 at 1280×768 and 375×812); (2) the 84d owner pass (48/48 at both sizes) — a
+throwaway owner token is put in `localStorage.token` before load, with throwaway
+communities built in the local DB and removed after (never a real account; the token
+and secret are never printed). The copy-overlay checks run in their own context with
+nothing else open, because Edge fails to load the SPA in a second simultaneous context.
+
+### 84a-1 — A linked card stays in place until the tags load
+- [ ] `showCard` takes an optional `isReady`; on arrival (the non-animate branch) the
+  layout is not counted "still" until `isReady()` is true, then the present half-second
+  rule applies; caps at 3s after ready and 10s total; a wheel/touch/click/key still
+  stops it at once; the animated (same-page) branch is unchanged
+- [ ] `Concept.jsx` and `Root.jsx` pass `isReady` = true in an open community, else true
+  once this community's tag groups have loaded **or failed** (tracked by community id, so
+  tags left from a previous community never count as loaded)
+- [ ] Browser: a `/concept/<id>?path=` link and `/link/<id>` to a card far down a long
+  tagged page put the card (or the linked answer) in the band ~2s after the tags arrive,
+  normally, with the tags delayed 1.5s, and with the tags request failing; with a 4s
+  delay and a manual scroll before the tags arrive, the page does not jump back
+
+### 84a-2 — A deleted answer stays deleted on re-import
+- [ ] An answer whose `import_map` row has no `link_id` (the owner deleted it in Orca;
+  the SET NULL FK cleared `link_id`) is a conflict (`deleted in Orca since the last
+  import`), never re-created; only an answer with no row at all is new
+- [ ] An answer removed through the import's "No longer in the source" list still deletes
+  the whole row, so it is new again in a later file (unchanged)
+- [ ] `docs/IMPORT_FORMAT.md` names answers as well as questions in the owner-deleted rule
+
+### 84a-3 — A copy keeps the import record
+- [ ] `performCopy` copies `import_sources` (same `source_key`, copier as `created_by`)
+  and `import_map` rows, translating `edge_id`/`link_id`/`tag_group_id`/`tag_value_id`
+  through the copy's maps and keeping `imported_text`/`imported_parent`/`imported_hash`/
+  `imported_raised_by`; `last_run_id` NULL; `import_runs` not copied
+- [ ] A question/answer that was not copied (hidden, deleted, legally held, or beneath
+  one) keeps a row with only `source_id`/`kind`/`external_id` and NULL in every text,
+  parent, hash and raised-by column; a not-copied tag group/value gets no row
+- [ ] The importer leaves a nameless "No longer in the source" row out of the list
+- [ ] The copy dry run returns `importSources`; `CopyCommunityOverlay` says "Not copied:
+  votes, reader feedback and owners." and, when `importSources > 0`, adds the "import
+  newer files from the same source" line, and has a third "What will you do differently?"
+  box
+- [ ] Import, copy, re-import the same file into the copy → 0 new questions, 0 new
+  answers, 0 conflicts; a changed file applies one rename and one new answer once, and a
+  second import changes nothing; an owner's rename/delete in the original is still a
+  conflict in the copy; tags are matched not duplicated; a copy of a copy works
+- [ ] Real-size: copying community 142 (3,311 questions) ≈ 5 s, and the dry-run import of
+  the live file into the copy adds 0 answers
+- [ ] `phase75c-test.js` "copy: no votes/feedback copied; import source carried (Phase
+  84a-3)" asserts the copy now carries the import source (was `=== 0` before 84a-3)
+
+### 84b — "How this graph is made"
+- [ ] `communities.method` (JSONB) + `method_updated_at` (TIMESTAMPTZ); migrate runs twice
+  cleanly
+- [ ] `POST /api/communities/:id/method` (curated owners): replaces the whole set, trims
+  each value, drops empties, stores NULL when nothing is left; `method_updated_at` moves
+  only on a real change; returns `{ method, methodUpdatedAt }`. 400 `invalid_method`
+  (not an object, unknown key, non-text, too long, or `differs` on a non-copy), 400
+  `invalid_url`, 400 `unsafe_url`, 403 `curated_only` / `curated_owner_only` (contributors
+  included), 401, 404
+- [ ] `GET /api/communities/:slug` returns `method` and `method_updated_at` for curated
+  communities (null for open); `POST /:id/copy` accepts an optional `differs` stored as
+  the copy's `method.differs` (its other parts are not copied)
+- [ ] `CommunityMethod.jsx` on the community page (not question pages): "What is
+  different: …" always when filled; "▸ How this graph is made" (closed at first; hidden
+  when no other part is filled); text plain with line breaks, only `tool_url` a link;
+  owners get Edit / "Describe how this graph is made" opening a one-box-per-part overlay
+  with a counter under 100 chars left, keeping typed text on failure; readers/guests see
+  nothing when nothing is filled
+
+### 84c — Related communities
+- [ ] `community_related_hidden` table; migrate runs twice cleanly
+- [ ] `GET /api/communities/:id/related` (guests): `{ related: [{ id, name, slug, mode,
+  relation, papersInCommon, questionsInCommon, differs }] }`; related when a copy either
+  way, or ≥10% and ≥3 papers in common, or ≥25 questions in common, over visible items
+  only; a candidate that is itself a copy with no `differs` is left out; at most 10,
+  copies/originals first then papers then questions; open community → empty; 404 unknown.
+  One query, no cache (≈83 ms on the local DB with community 142 present, < 300 ms)
+- [ ] `POST /api/communities/:id/related/hide` (curated owners): `{ communityId, hidden }`,
+  idempotent; 400 missing/non-boolean `hidden` or the community itself; 404 unknown;
+  hidden ones left out for readers, given to owners with `hidden: true`, not counted
+  toward the 10; `relatedLimiter` 60/min per IP
+- [ ] `RelatedCommunities.jsx` below the method section: "▸ Related communities (N)"
+  (closed at first, not shown when none, loads without blocking the page); each row a
+  `/c/<slug>` link, the relation line, the papers/questions-in-common sentence and "What
+  is different: …"; owners get Hide per row and a "Hidden (N)" section with Show again
+
+### 84d — Corrections after the first review
+- [ ] **(1)** The owner's Describe/Edit method button appears only after this
+  community's method has loaded **successfully** (`Root.jsx` tracks `methodLoaded`;
+  `CommunityMethod` gates the owner button on it). Browser: with a method saved, delay
+  the community request 4s then fail it → no owner button before load and none after a
+  failure; a normal (delayed) load → the Edit button appears with the saved text
+- [ ] **(2)** In the method editor (`CommunityMethod`) and the copy overlay
+  (`CopyCommunityOverlay`), a backdrop click closes the box only when nothing has
+  changed; Cancel always closes; a press that starts inside the box and ends on the
+  backdrop (text selection) never closes it (tracked by `downOnBackdrop` + a `dirty`
+  flag). Browser: verified for both overlays at both sizes
+- [ ] **(3)** Nothing carries over between communities: `CommunityMethod` and
+  `RelatedCommunities` take `key={communityId}` (so an open editor/section resets on a
+  community change), and a method save that resolves after the editor has unmounted is
+  ignored (`mountedRef`). Browser: typed-but-unsaved text does not appear on the next
+  community, the editor does not reopen with it, and Back/Forward raise no console errors
+- [ ] **(4)** "Is a copy" is `copied_from_name IS NOT NULL` (survives the original's
+  deletion) in `setMethod` and `getRelated`. Test: a copy whose original was deleted can
+  still save a method with `differs`; an untouched copy whose original was deleted is not
+  listed (`phase84-test.js` H3)
+- [ ] **(5)** A copy's page always shows its original, even when that original is itself
+  an untouched copy — the `differs` exclusion skips the row that is this community's own
+  original (`comm.id IS DISTINCT FROM me.copied_from_id`). Test: `phase84-test.js` H1 (a
+  copy of an untouched copy lists its original, relation `original`)
+- [ ] **(6)** Related ordering wraps the copy/original test in `COALESCE(..., false)`, so
+  on a copy's page an independent community with more papers in common sorts before a
+  (listed) copy with fewer. Test: `phase84-test.js` H2
+- [ ] **(7)** `loadTagGroups` (`Concept.jsx`, `Root.jsx`) ignores a tag-groups answer for
+  a community that is no longer current, for both `tagGroups` and `tagsReadyForRef` (a
+  `tagReqRef` generation guard)
+
 **END OF TESTING CHECKLIST**

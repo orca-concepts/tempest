@@ -70,6 +70,11 @@ module.exports = {
     windowMs: MIN, max: 60,
     message: 'This is being requested too quickly. Please wait a moment and try again.',
   }),
+  // Phase 84c: the related-communities query (one query, no cache). Per IP.
+  relatedLimiter: createLimiter({
+    windowMs: MIN, max: 60,
+    message: 'Related communities are being requested too quickly. Please wait a moment and try again.',
+  }),
   // Public, unauthenticated POSTs.
   legalFormLimiter: createLimiter({
     windowMs: HOUR, max: 10,

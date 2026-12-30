@@ -180,9 +180,20 @@ export const communitiesAPI = {
     api.post(`/communities/${communityId}/rename`, description === undefined ? { name } : { name, description }),
 
   // Phase 75c: copy a community (any logged-in user; curated result). dryRun
-  // returns counts only.
-  copyCommunity: (communityId, { name, description, dryRun }) =>
-    api.post(`/communities/${communityId}/copy`, { name, description, dryRun: !!dryRun }),
+  // returns counts only. Phase 84b: optional `differs` (the copy's method.differs).
+  copyCommunity: (communityId, { name, description, dryRun, differs }) =>
+    api.post(`/communities/${communityId}/copy`, { name, description, dryRun: !!dryRun, differs }),
+
+  // Phase 84b: describe how a curated graph is made (curated owners only). Replaces
+  // the whole set; returns { method, methodUpdatedAt }.
+  setMethod: (communityId, method) =>
+    api.post(`/communities/${communityId}/method`, { method }),
+
+  // Phase 84c: related communities (guests) and hiding one off this page (owners).
+  getRelated: (communityId) =>
+    api.get(`/communities/${communityId}/related`),
+  hideRelated: (communityId, hiddenCommunityId, hidden) =>
+    api.post(`/communities/${communityId}/related/hide`, { communityId: hiddenCommunityId, hidden }),
 
   // Phase 72a: owner management
   addOwner: (communityId, username) =>

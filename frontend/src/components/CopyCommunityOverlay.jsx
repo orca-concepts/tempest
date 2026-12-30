@@ -8,6 +8,9 @@ const CopyCommunityOverlay = ({ communityId, sourceName, sourceMode, sourceDescr
   const prefillName = (`Copy of ${sourceName || 'community'}`).slice(0, 255);
   const [name, setName] = useState(prefillName);
   const [description, setDescription] = useState(sourceDescription || '');
+  // Phase 84b: the optional "What will you do differently?" becomes the copy's
+  // method.differs.
+  const [differs, setDiffers] = useState('');
   // Phase 75c: sourceDescription may arrive after mount (the parent loads it async).
   // Adopt it only if the user has not edited the field yet, so we never overwrite
   // anything typed.
@@ -20,8 +23,20 @@ const CopyCommunityOverlay = ({ communityId, sourceName, sourceMode, sourceDescr
   const [loadingDry, setLoadingDry] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Phase 84d-2: the user changed something (any field edit). A click outside closes
+  // the box only when nothing has been changed; Cancel always closes; a press that
+  // starts inside the box must not close it when it ends on the backdrop.
+  const [dirty, setDirty] = useState(false);
+  const downOnBackdrop = useRef(false);
   // Stale-State Guard: ignore a dry run that resolves after the overlay closed.
   const reqRef = useRef(0);
+
+  const onBackdropClick = (e) => {
+    if (e.target !== e.currentTarget) return;
+    if (!downOnBackdrop.current) return; // the press started inside the box
+    if (busy || dirty) return;           // keep the box open while busy or changed
+    onClose();
+  };
 
   useEffect(() => {
     const myReq = ++reqRef.current;
@@ -73,7 +88,7 @@ const CopyCommunityOverlay = ({ communityId, sourceName, sourceMode, sourceDescr
     setBusy(true);
     setError('');
     try {
-      const res = await communitiesAPI.copyCommunity(communityId, { name: trimmed, description: description.trim(), dryRun: false });
+      const res = await communitiesAPI.copyCommunity(communityId, { name: trimmed, description: description.trim(), dryRun: false, differs: differs.trim() || undefined });
       if (onCopied) onCopied(res.data.community);
     } catch (err) {
       const code = err.response?.data?.code;
@@ -86,8 +101,12 @@ const CopyCommunityOverlay = ({ communityId, sourceName, sourceMode, sourceDescr
   };
 
   return (
-    <div style={styles.overlay} onClick={onClose}>
-      <div style={styles.modal} onClick={(e) => e.stopPropagation()}>
+    <div
+      style={styles.overlay}
+      onMouseDown={(e) => { downOnBackdrop.current = e.target === e.currentTarget; }}
+      onClick={onBackdropClick}
+    >
+      <div style={styles.modal} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
         <div style={styles.title}>Copy “{sourceName}”</div>
 
         <div style={styles.field}>
@@ -95,7 +114,7 @@ const CopyCommunityOverlay = ({ communityId, sourceName, sourceMode, sourceDescr
           <input
             type="text"
             value={name}
-            onChange={(e) => { setName(e.target.value); setError(''); }}
+            onChange={(e) => { setName(e.target.value); setError(''); setDirty(true); }}
             maxLength={255}
             style={styles.input}
           />
@@ -104,8 +123,19 @@ const CopyCommunityOverlay = ({ communityId, sourceName, sourceMode, sourceDescr
           <span style={styles.label}>Description</span>
           <textarea
             value={description}
-            onChange={(e) => { descTouchedRef.current = true; setDescription(e.target.value); }}
+            onChange={(e) => { descTouchedRef.current = true; setDescription(e.target.value); setDirty(true); }}
             rows={3}
+            style={styles.textarea}
+          />
+        </div>
+        <div style={styles.field}>
+          <span style={styles.label}>What will you do differently? (optional)</span>
+          <span style={styles.hint}>Shown on the copy’s page. You can change it later.</span>
+          <textarea
+            value={differs}
+            onChange={(e) => { setDiffers(e.target.value.slice(0, 300)); setDirty(true); }}
+            rows={2}
+            maxLength={300}
             style={styles.textarea}
           />
         </div>
@@ -118,7 +148,10 @@ const CopyCommunityOverlay = ({ communityId, sourceName, sourceMode, sourceDescr
           <div style={styles.counts}>
             <p style={styles.sentence}>{copySentence()}</p>
             {skippedSentence() && <p style={styles.sentence}>{skippedSentence()}</p>}
-            <p style={styles.notCopied}>Not copied: votes, reader feedback, owners and import history.</p>
+            <p style={styles.notCopied}>Not copied: votes, reader feedback and owners.</p>
+            {counts.importSources > 0 && (
+              <p style={styles.notCopied}>You can import newer files from the same source into the copy.</p>
+            )}
             {sourceMode !== 'curated' && (
               <p style={styles.notCopied}>The copy will be a curated community: you will be its only owner, and links become answers.</p>
             )}
@@ -150,6 +183,7 @@ const styles = {
   title: { fontSize: '18px', color: '#222', marginBottom: '14px' },
   field: { display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '12px' },
   label: { fontSize: '13px', color: '#666', fontFamily: FONT },
+  hint: { fontSize: '12px', color: '#999', fontFamily: FONT },
   input: { padding: '8px 10px', fontSize: '14px', fontFamily: FONT, border: '1px solid #ccc', borderRadius: '4px', outline: 'none', color: '#333', backgroundColor: 'white', boxSizing: 'border-box' },
   textarea: { padding: '8px 10px', fontSize: '14px', fontFamily: FONT, border: '1px solid #ccc', borderRadius: '4px', outline: 'none', color: '#333', backgroundColor: 'white', resize: 'vertical', boxSizing: 'border-box' },
   counts: { marginBottom: '12px' },

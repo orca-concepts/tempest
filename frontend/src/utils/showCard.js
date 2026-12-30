@@ -66,7 +66,7 @@ function positionCard(el, answerId, container, behavior) {
   }
 }
 
-export default function showCard(container, { edgeId, answerId = null, smooth = true } = {}) {
+export default function showCard(container, { edgeId, answerId = null, smooth = true, isReady = null } = {}) {
   if (!container || edgeId == null) return false;
   const el = container.querySelector(`#qcard-${edgeId}`);
   if (!el) return false;
@@ -114,18 +114,27 @@ export default function showCard(container, { edgeId, answerId = null, smooth = 
     // Same page: correct once after the smooth scroll has ended.
     tid = setTimeout(() => { if (!cancelled) positionCard(el, answerId, container, 'auto'); cleanup(); }, 450);
   } else {
-    // Arrived on a page whose tag chips load ~0.2s later and grow the cards above:
-    // re-correct until the card's document position is still for ~0.5s, 3s at most.
+    // Arrived on a page whose tag chips load later and grow the cards above:
+    // re-correct until the card's document position is still for ~0.5s. Phase 84a-1:
+    // stillness does not count until isReady() is true (the community's tag groups have
+    // loaded or failed), so a late tag load no longer pushes the card out of view. Caps:
+    // 3s after isReady() first becomes true, and 10s in total.
     const start = Date.now();
-    let lastDocTop = null, stableSince = null;
+    let lastDocTop = null, stableSince = null, readySince = null;
+    const ready = () => { try { return isReady ? !!isReady() : true; } catch (e) { return true; } };
     const step = () => {
       if (cancelled) { cleanup(); return; }
-      if (Date.now() - start > 3000) { positionCard(el, answerId, container, 'auto'); cleanup(); return; }
+      const now = Date.now();
+      const isR = ready();
+      if (isR && readySince == null) readySince = now;
+      if ((now - start > 10000) || (readySince != null && now - readySince > 3000)) {
+        positionCard(el, answerId, container, 'auto'); cleanup(); return;
+      }
       const docTop = el.getBoundingClientRect().top + window.scrollY; // invariant under our own scroll
       positionCard(el, answerId, container, 'auto');
-      if (lastDocTop != null && Math.abs(docTop - lastDocTop) < 1) {
-        if (stableSince == null) stableSince = Date.now();
-        if (Date.now() - stableSince >= 500) { cleanup(); return; }
+      if (isR && lastDocTop != null && Math.abs(docTop - lastDocTop) < 1) {
+        if (stableSince == null) stableSince = now;
+        if (now - stableSince >= 500) { cleanup(); return; }
       } else {
         stableSince = null;
       }

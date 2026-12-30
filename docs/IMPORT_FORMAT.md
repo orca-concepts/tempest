@@ -201,7 +201,10 @@ behind (the `import_map` bookkeeping). Per item:
   link; tag changes are set.
 - **Changed in Orca since the last import** (an owner renamed, moved, edited, or
   deleted it): **skipped and listed as a conflict.** Owner edits always win; a question
-  an owner deleted is never re-added.
+  **or answer** an owner deleted is never re-added. (An answer removed through this
+  preview's own "No longer in the source" list, below, is a separate case: that erases
+  the bookkeeping, so such an answer is treated as new and can reappear in a later
+  file.)
 - **No longer in the source**: **listed, and kept** unless the owner ticks it for
   removal in the preview. Removal soft-deletes the question (and its subtree) or hard-
   deletes the answer.
@@ -220,3 +223,19 @@ get the source's set. Raised-by changes are counted in the dry-run preview along
 tag changes. The comparison is **URL-based**: changing only a raised-by item's `title`
 in the source (with the same set of URLs) is not treated as a change and does not
 re-apply.
+
+## Copies (Phase 84)
+
+A copied community keeps the record of its original's imports, so a newer file with
+the same `source.key` **updates** the copy instead of adding everything a second time.
+
+- Someone who takes over the extractor's run folder to update a copy should **keep the
+  same `source.key`**. With a new key, every answer is created again (the importer has
+  no record to reconcile against).
+- A question or answer that was not copied (it was hidden, soft-deleted or legally held
+  in the original, or sat beneath one of those) is carried over as a *deleted* item in
+  the copy's record: the file cannot bring it back, and the copier never receives its
+  wording.
+- Once a copy has been updated from its owner's own run, do not import the original's
+  files into it any more. Both runs hand each new item the next free id, so the same id
+  would come to mean two different questions.

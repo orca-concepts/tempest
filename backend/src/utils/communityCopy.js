@@ -70,6 +70,11 @@ async function gatherCounts(client, srcId, mode) {
   const raisedBy = (await client.query(
     `SELECT COUNT(*)::int AS c FROM edge_raised_by rb JOIN vedges v ON v.id = rb.edge_id`
   )).rows[0].c;
+  // Phase 84a-3: how many import sources the copy will carry (so it can be updated
+  // from newer files with the same source.key). Open sources never have any.
+  const importSources = (await client.query(
+    'SELECT COUNT(*)::int AS c FROM import_sources WHERE community_id = $1', [srcId]
+  )).rows[0].c;
   const skip = (await client.query(
     `SELECT
         COUNT(*) FILTER (WHERE e.legal_hold)::int AS skipped_legal,
@@ -83,6 +88,7 @@ async function gatherCounts(client, srcId, mode) {
     answers,
     tagGroups,
     raisedBy,
+    importSources,
     skippedHidden: skip.skipped_hidden,
     skippedLegalHold: skip.skipped_legal,
     sourceMode: mode,
@@ -107,7 +113,7 @@ async function uniqueSlug(client, name) {
 // created — only counts are returned (the caller rolls back). The too_large check
 // runs in both paths (the preview must refuse what the real copy would refuse).
 // Returns { counts, community? }.
-async function performCopy(client, { srcId, srcMode, name, description, userId, dryRun }) {
+async function performCopy(client, { srcId, srcMode, name, description, userId, dryRun, differs }) {
   await materialiseVisibleEdges(client, srcId);
 
   const edgeCount = (await client.query('SELECT COUNT(*)::int AS c FROM vedges')).rows[0].c;
@@ -135,6 +141,17 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
     `INSERT INTO community_owners (community_id, user_id, added_by, is_lead) VALUES ($1, $2, $2, true)`,
     [newCid, userId]
   );
+
+  // Phase 84b: an optional "What will you do differently?" becomes the copy's only
+  // method part (method.differs). The original's other method parts are NOT copied —
+  // they describe someone else's work. Validation (string, ≤300) is the controller's.
+  const differsText = differs != null ? String(differs).trim() : '';
+  if (differsText) {
+    await client.query(
+      `UPDATE communities SET method = $1::jsonb, method_updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+      [JSON.stringify({ differs: differsText }), newCid]
+    );
+  }
 
   // ── Concepts: one new concept per distinct source concept used by a visible
   // edge (same name). The copier is the creator of everything in the copy (Phase 75c
@@ -275,6 +292,59 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
          JOIN emap em ON em.old_edge = rb.edge_id
        ON CONFLICT (edge_id, url) DO NOTHING`,
       [userId]
+    );
+
+    // ── Phase 84a-3: carry the import record, so a newer file with the same
+    // source.key UPDATES the copy instead of adding everything again. Done inside the
+    // curated block because only curated sources are ever imported into (open
+    // communities have no import_sources), and because the import_map copy references
+    // gmap/vmap, which exist only here. import_runs is NOT copied; last_run_id is NULL.
+    await client.query(
+      `INSERT INTO import_sources (community_id, source_key, created_by)
+       SELECT $1, source_key, $2 FROM import_sources WHERE community_id = $3`,
+      [newCid, userId, srcId]
+    );
+    await client.query(
+      `CREATE TEMP TABLE smap ON COMMIT DROP AS
+         SELECT os.id AS old_source, ns.id AS new_source
+           FROM import_sources os
+           JOIN import_sources ns ON ns.community_id = $1 AND ns.source_key = os.source_key
+          WHERE os.community_id = $2`,
+      [newCid, srcId]
+    );
+    // Translate each map row through the copy's id maps. A question/answer row is
+    // always kept, but a row for an item that was NOT copied (hidden, deleted,
+    // legally held, or beneath one of those) carries only source_id/kind/external_id
+    // with every text/parent/hash/raised-by field NULL — so the copier never receives
+    // the wording of a removed item, and the importer treats it as deleted (the file
+    // cannot bring it back). A tag group/value that was not copied gets no row.
+    await client.query(
+      `INSERT INTO import_map
+         (source_id, kind, external_id, edge_id, link_id, tag_group_id, tag_value_id,
+          imported_text, imported_parent, imported_hash, imported_raised_by, last_run_id)
+       SELECT sm.new_source, im.kind, im.external_id,
+              em.new_edge, lm.new_link, gm.new_group, vm.new_value,
+              CASE WHEN (im.kind = 'question' AND em.new_edge IS NOT NULL)
+                        OR (im.kind = 'answer' AND lm.new_link IS NOT NULL)
+                   THEN im.imported_text ELSE NULL END,
+              CASE WHEN (im.kind = 'question' AND em.new_edge IS NOT NULL)
+                        OR (im.kind = 'answer' AND lm.new_link IS NOT NULL)
+                   THEN im.imported_parent ELSE NULL END,
+              CASE WHEN (im.kind = 'question' AND em.new_edge IS NOT NULL)
+                        OR (im.kind = 'answer' AND lm.new_link IS NOT NULL)
+                   THEN im.imported_hash ELSE NULL END,
+              CASE WHEN (im.kind = 'question' AND em.new_edge IS NOT NULL)
+                   THEN im.imported_raised_by ELSE NULL END,
+              NULL
+         FROM import_map im
+         JOIN smap sm ON sm.old_source = im.source_id
+         LEFT JOIN emap em ON im.kind = 'question' AND em.old_edge = im.edge_id
+         LEFT JOIN lmap lm ON im.kind = 'answer'   AND lm.old_link = im.link_id
+         LEFT JOIN gmap gm ON im.kind = 'tag_group' AND gm.old_group = im.tag_group_id
+         LEFT JOIN vmap vm ON im.kind = 'tag_value' AND vm.old_value = im.tag_value_id
+        WHERE im.kind IN ('question', 'answer')
+           OR (im.kind = 'tag_group' AND gm.new_group IS NOT NULL)
+           OR (im.kind = 'tag_value' AND vm.new_value IS NOT NULL)`
     );
   }
 

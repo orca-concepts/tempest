@@ -262,11 +262,22 @@ const Concept = ({
   // Phase 74b: tags. Load the community's groups when the community is known and
   // curated; reset filter/sort when the community changes.
   const communityId = concept && concept.community_id ? concept.community_id : null;
+  // Phase 84a-1: the community whose tag groups have finished loading (or failed), so
+  // showCard can wait for the card's real height before judging it "still". Null while
+  // a load is in flight for the current community.
+  const tagsReadyForRef = useRef(null);
+  // Phase 84d-7: a generation guard so a tag-groups answer for a community that is no
+  // longer current is ignored — for both tagGroups and tagsReadyForRef.
+  const tagReqRef = useRef(0);
   const loadTagGroups = () => {
-    if (!communityId || communityMode !== 'curated') { setTagGroups([]); return; }
-    tagsAPI.getCommunity(communityId)
-      .then((r) => setTagGroups(r.data.groups || []))
-      .catch(() => setTagGroups([]));
+    const myReq = ++tagReqRef.current;
+    if (!communityId || communityMode !== 'curated') { setTagGroups([]); tagsReadyForRef.current = communityId || 'open'; return; }
+    const cid = communityId;
+    tagsReadyForRef.current = null;
+    tagsAPI.getCommunity(cid)
+      .then((r) => { if (tagReqRef.current === myReq) setTagGroups(r.data.groups || []); })
+      .catch(() => { if (tagReqRef.current === myReq) setTagGroups([]); })
+      .finally(() => { if (tagReqRef.current === myReq) tagsReadyForRef.current = cid; });
   };
   useEffect(() => {
     loadTagGroups();
@@ -410,7 +421,14 @@ const Concept = ({
       consume();
       return;
     }
-    showCard(container, { edgeId: child.edge_id, answerId: target.answerId != null ? target.answerId : null, smooth: target.smooth !== false });
+    showCard(container, {
+      edgeId: child.edge_id,
+      answerId: target.answerId != null ? target.answerId : null,
+      smooth: target.smooth !== false,
+      // Phase 84a-1: on arrival, hold the card in place until this community's tag
+      // groups have loaded or failed (an open community is ready at once).
+      isReady: () => communityMode !== 'curated' || tagsReadyForRef.current === communityId,
+    });
     consume();
   }, [pendingShowCard, loading, error, children, path, tagFilter]);
 

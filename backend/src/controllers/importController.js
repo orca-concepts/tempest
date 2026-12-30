@@ -947,9 +947,20 @@ const importController = {
           }
           const mapped = map.get(`answer:${a.id}`);
           const srcHash = answerHash({ url: a.url, title: a.title, date: a.date, comment: a.comment });
-          if (!mapped || !mapped.link_id) {
+          if (!mapped) {
+            // Never imported before → a new answer.
             toCreate.push({ a, edgeId: qEdge.edgeId, srcHash });
             urlsToCheck.push(a.url);
+            continue;
+          }
+          if (!mapped.link_id) {
+            // Phase 84a-2: a mapping row with no link_id means the owner deleted this
+            // answer in Orca since the last import (the SET NULL FK cleared link_id).
+            // Treat it as a conflict and never re-create it — only an answer with no
+            // mapping row at all is new. (An answer removed through the import's own
+            // "no longer in the source" list deletes the whole row, so it is `!mapped`
+            // above and can still come back later, as before.)
+            lists.conflicts.push({ id: a.id, text: a.title, reason: 'deleted in Orca since the last import' });
             continue;
           }
           const live = liveLinkById.get(mapped.link_id);
@@ -1133,6 +1144,10 @@ const importController = {
             if (data.qById.has(r.external_id)) continue;
             const liveEdge = r.edge_id ? liveEdgeById.get(r.edge_id) : null;
             const text = liveEdge ? liveEdge.name : r.imported_text;
+            // Phase 84a-3: an item that no longer exists in the community (e.g. a
+            // copied bookkeeping row kept with no text, or a row whose edge is gone)
+            // has nothing to remove and no name to show — leave it out entirely.
+            if (!text) continue;
             let removed = false;
             if (removeSet.has(r.external_id) && liveEdge && !liveEdge.deleted_at) {
               const fullPath = [...(liveEdge.graph_path || []), liveEdge.child_id];
@@ -1171,6 +1186,10 @@ const importController = {
             if (data.aById.has(r.external_id)) continue;
             const live = r.link_id ? liveLinkById.get(r.link_id) : null;
             const text = live ? live.title : r.imported_text;
+            // Phase 84a-3: a deleted/copied-empty answer row has nothing to remove and
+            // no name — leave it out of "No longer in the source" (answers never store
+            // imported_text, so a row with no live link has no name anyway).
+            if (!text) continue;
             let removed = false;
             if (removeSet.has(r.external_id) && live) {
               if (live.legal_hold) {

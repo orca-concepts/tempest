@@ -4,8 +4,8 @@ const communitiesController = require('../controllers/communitiesController');
 const importController = require('../controllers/importController');
 const authenticateToken = require('../middleware/auth');
 const { optionalAuth } = require('../middleware/auth');
-const { importLimiter } = require('../utils/userRateLimiter');
-const { copyDryRunLimiter } = require('../utils/securityLimiters');
+const { importLimiter, tagWriteLimiter } = require('../utils/userRateLimiter');
+const { copyDryRunLimiter, relatedLimiter } = require('../utils/securityLimiters');
 
 // GET routes use optionalAuth — guests can browse read-only.
 // POST requires login.
@@ -27,6 +27,13 @@ router.post('/:id/import', authenticateToken, importLimiter, importController.im
 // Phase 75c: copy a community (any logged-in user; curated result; in-controller
 // daily rate limit).
 router.post('/:id/copy', authenticateToken, copyDryRunLimiter, communitiesController.copyCommunity);
+// Phase 84b: describe how a curated graph is made (curated owners only).
+router.post('/:id/method', authenticateToken, tagWriteLimiter, communitiesController.setMethod);
+// Phase 84c: related communities (guests) and hiding one off this page (curated
+// owners). Registered before the `/:slug` catch-all so the two-segment paths resolve
+// here rather than being read as a slug.
+router.get('/:id/related', optionalAuth, relatedLimiter, communitiesController.getRelated);
+router.post('/:id/related/hide', authenticateToken, communitiesController.hideRelated);
 // Phase 79a: weekly "What changed" digest (guest). Registered before the `/:slug`
 // catch-all so the two-segment path resolves here.
 router.get('/:slug/changes', optionalAuth, communitiesController.getCommunityChanges);

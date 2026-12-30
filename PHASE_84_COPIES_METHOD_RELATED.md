@@ -120,6 +120,20 @@ A new component, `RelatedCommunities.jsx`, below `CommunityMethod` on the commun
 
 ---
 
+## 84d. Corrections after the first review
+
+December 30, 2026. Reviewed in code, in a separate test database with the real graph, and in a browser logged in as an owner. 84a works, including slow and failing tags at both sizes. Points 1, 2, 4, 5 and 6 were reproduced; 3 and 7 were found by reading the code.
+
+1. **Saving can wipe the existing method text.** `Root.jsx` starts with `method = null`, and also sets it to null when the request fails. An owner then sees "Describe how this graph is made" as if nothing had been written, opens empty boxes, and Save replaces everything. Show an owner's button (Describe or Edit) only after this community's method has loaded successfully. While it is loading, or if it failed, show no owner button.
+2. **Typed text is lost by a click outside the editor.** Selecting text and letting go of the mouse outside the box also closes it. In the method editor, and in the copy overlay, a click outside closes the box only when nothing in it has been changed. Cancel always closes. A press that starts inside the box and ends outside must never close it.
+3. **Nothing may carry over between communities.** `Root` stays mounted when the community changes, so an open editor could keep one community's text and save it to another. Give `CommunityMethod` and `RelatedCommunities` `key={communityId}`, and ignore a save that answers after the community has changed.
+4. **"Is a copy" means `copied_from_name` is not NULL**, everywhere. `setMethod` and `getRelated` test `copied_from_id`, which becomes NULL when the original is deleted. After that, the owner of a copy with a "What is different" text gets a 400 for every edit, and untouched copies appear in lists.
+5. **A copy's page always shows its original**, also when that original is itself an untouched copy. The rule about `differs` must not apply to that one row.
+6. **Order of the related list.** `(a = comm.id OR comm.copied_from_id = $1)` gives NULL for communities that are not copies, and NULL sorts below false. On a copy's page, a copy of something else with 4 papers in common came before an independent community with 40. Wrap it in `COALESCE(..., false)`.
+7. **Late tag groups.** In `loadTagGroups` (`Concept.jsx` and `Root.jsx`), ignore an answer for a community that is no longer the current one, both for the tag groups and for `tagsReadyForRef`.
+
+---
+
 ## Later, not in this phase
 
 **Lines on cards and answers** ("Also asked in …", "In [community], this paper answers …"). There is no second real community to try them on, and a plain version would put a line on all 3,311 cards of any graph that has been copied. The rule to start from: show only what differs, meaning a question this paper answers there and not here. Build it when a second community covers the same papers.

@@ -169,12 +169,13 @@ async function run() {
   const hiddenInCopy = (await pool.query(`SELECT COUNT(*)::int n FROM concepts WHERE community_id=$1 AND name IN ('HiddenQ','HiddenChild','DeletedQ','LegalQ','LegalChild')`, [NC])).rows[0].n;
   check('copy: hidden/deleted/legal-held questions (and subtrees) absent', hiddenInCopy === 0);
 
-  // Not copied: votes, feedback, extra owners, import sources.
+  // Not copied: votes, feedback, extra owners. Phase 84a-3: the import record (import
+  // sources + map) IS now carried, so a copy can be updated from newer files.
   const votesInCopy = (await pool.query(`SELECT COUNT(*)::int n FROM votes v JOIN edges e ON e.id=v.edge_id JOIN concepts c ON c.id=e.child_id WHERE c.community_id=$1`, [NC])).rows[0].n;
   const fbInCopy = (await pool.query(`SELECT COUNT(*)::int n FROM feedback_items WHERE community_id=$1`, [NC])).rows[0].n;
   const impInCopy = (await pool.query(`SELECT COUNT(*)::int n FROM import_sources WHERE community_id=$1`, [NC])).rows[0].n;
   const ownersCopy = (await pool.query(`SELECT user_id FROM community_owners WHERE community_id=$1`, [NC])).rows;
-  check('copy: no votes/feedback/import sources copied', votesInCopy === 0 && fbInCopy === 0 && impInCopy === 0, `${votesInCopy},${fbInCopy},${impInCopy}`);
+  check('copy: no votes/feedback copied; import source carried (Phase 84a-3)', votesInCopy === 0 && fbInCopy === 0 && impInCopy === 1, `${votesInCopy},${fbInCopy},${impInCopy}`);
   check('copy: copier is the only owner', ownersCopy.length === 1 && ownersCopy[0].user_id === copier, JSON.stringify(ownersCopy));
   const modeRow = (await pool.query('SELECT mode, copied_from_id, copied_from_name FROM communities WHERE id=$1', [NC])).rows[0];
   check('copy: curated, copied_from_* set', modeRow.mode === 'curated' && modeRow.copied_from_id === SRC && /Src Curated/.test(modeRow.copied_from_name), JSON.stringify(modeRow));

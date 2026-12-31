@@ -114,10 +114,11 @@ The likeliest thing an author has to say is "my paper answers this". Today it fi
 | Case | What the owner sees |
 |---|---|
 | The paper already answers this question | "This is already in the graph.", "Mark incorporated" |
-| A suggested question is already on that page | It is not added again: "Already here". Its answer and sub-questions go below the one that is there |
+| A suggested question is already on that page | It is not added again: "Already here.", and when it has an answer or sub-questions, "What is suggested below it is added to the one that is there." |
 | All of it is there | "This is already in the graph.", "Mark incorporated" |
 | A suggested question was deleted on that page before | "This was removed here before. Accepting brings it back.", as when it is added again by hand |
-| A suggested question stands somewhere else in the graph | "“…” is already in the graph, under “…”." No Accept |
+| A suggested question stands somewhere else in the graph | "“…” is already in the graph, under “…”." ("This question …" when it is the only one suggested, "at the top" for a first-page question.) No Accept |
+| Someone added the paper, or accepted the suggestion, a moment ago | "The graph was changed a moment ago, so nothing was added. This is the latest version." or "This was decided a moment ago." |
 | The same question twice in the suggestion, in different places | "“…” is suggested twice." No Accept |
 | A question or answer with that text is held for legal reasons | "This is held for legal reasons." No Accept |
 
@@ -142,4 +143,4 @@ Choosing some of the suggested questions; recognizing the same paper under anoth
 
 ## Order
 
-86a is built and reviewed (December 31). 86b is next, then both go live together. Then the rules page.
+86a and 86b are built and reviewed (December 31). Both go live together. Then the rules page.

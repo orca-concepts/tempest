@@ -19,8 +19,8 @@ Picture, drawn on real questions: `docs/mockups/phase86-inbox.png` and `phase86-
 | Part | What |
 |---|---|
 | **86a** | Accept for rewordings and answer changes, and the new inbox |
-| **86b** | Accept for suggested new questions, with their answers |
-| Later | "My paper answers this question" as a kind of its own; a rule made from an accepted suggestion (next phase) |
+| **86b** | A new kind, "this paper answers the question", and Accept for it and for suggested new questions |
+| Later | A rule made from an accepted suggestion (next phase) |
 
 ## 86a. Rewordings, answer changes and the inbox
 
@@ -50,6 +50,7 @@ After a decision the item **stays where it is** and says what happened, until th
 | The answer has been removed | "This answer has been removed since.", no Accept |
 | A legal removal on the question or the answer | "This is held for legal reasons.", no Accept |
 | The owner has hidden the item | No Accept until it is shown again |
+| Someone else changed the text a moment ago | "The text was changed a moment ago, so nothing was accepted. This is the latest version." |
 | The question was deleted | Archived and read-only, as today |
 
 "Decline" is always there for an open item. "Mark incorporated" is there whenever "Accept" is not, and as a quiet link beside it, for an owner who made the change by hand in other words. "Reopen" stays on decided items, with "Reopening does not undo the change." when it was applied.
@@ -76,7 +77,7 @@ After a decision the item **stays where it is** and says what happened, until th
 
 ### Frontend
 
-- `components/FeedbackDecision.jsx`: the block above, used in all three places. `utils/wordDiff.js`: which words are new, by whole words.
+- `components/FeedbackChange.jsx`: what would change, the same for owners and readers. Owners see "Now"; readers, and everyone on a decided item, see "Before", the text the suggestion was written against. `components/FeedbackDecision.jsx`: the owner's buttons. Both are used in the inbox and the panels. `utils/wordDiff.js`: which words are new, by whole words.
 - For everyone, an answer suggestion lists only the fields that differ from the snapshot. Today it lists all five.
 - After accepting a rewording, the new text also shows in open tabs and their names, as after a rename by hand. Leaving the inbox shows the changed page.
 
@@ -84,13 +85,61 @@ After a decision the item **stays where it is** and says what happened, until th
 
 Changing a suggestion before accepting it (accept it, then edit it on the page); an undo button; naming the reader on "What changed"; telling the reader; anything with rules. For the next change to the Terms: one sentence saying that accepting a suggestion makes the change in the graph.
 
-## 86b. Suggested new questions (outline)
+## 86b. New answers and new questions
 
-- Accept adds all suggested questions under the page's question, in one transaction and one batch, with their answers.
-- An answer needs a date and "Published in". The form does not ask for the second one today, so it gets the field, and the owner fills in what is missing before accepting. The address sentence is ticked once for the whole suggestion.
-- A suggested question that is already on that page is not added twice; its answer and sub-questions go below the one that is there. One that stands elsewhere in the graph blocks Accept and says where it is.
-- The answers belong to the owner who accepts, as if added by hand.
+Two suggestions that add something: **a paper that answers a question** (a new kind) and **new questions** (exists since Phase 72e-2). Both end in the same step, adding an answer, so they are built together. The pictures show the new questions; a suggested paper looks like the answer in there.
+
+### A paper that answers the question
+
+The likeliest thing an author has to say is "my paper answers this". Today it fits only in a free comment.
+
+- **Where:** a card's feedback panel gets a second button beside "Suggest a change": **"Suggest a paper that answers this"**. Guests see it too and are asked to log in.
+- **The form:** address, and "What does the paper answer?" (shown to readers later as the answer's comment). Both are required. Optional: title, "Published in", publication date, and a comment for the owner, each empty field with the hint "The owner fills in what is missing". A tick box: "I am an author of this paper".
+- **Kind** `new_answer`; `proposal`: `{ url, title?, comment, publishedOn?, publisher?, isAuthor? }`. The address goes through Safe Browsing, as for every suggestion.
+- **Shown to everyone** in the panel, and to owners in the inbox as "Paper" with "For" and the question: title (linked), "arXiv · 2026-06-24", the comment, and "Suggested by someone who says they are an author of this paper."
+- Already an answer to this question (same address, trimmed): the form says "This paper already answers this question." and does not post.
+
+### New questions
+
+- The form for an answer inside a suggestion gets "Published in" (optional), stored as `feedback_suggested_nodes.answer_publisher`.
+- **Accept adds everything that was suggested,** all or nothing. An owner who does not want one of the questions deletes it on the page afterwards.
+
+### What Accept does for both
+
+- An answer needs a title, a date and "Published in". **What is missing is asked of the owner,** in fields right at the suggestion ("Published in, needed to accept"). A missing title is fetched from the page, as when adding by hand.
+- The affirmation sentence is ticked once for the whole suggestion.
+- The added questions and answers belong to the owner who accepts, as if added by hand. One transaction, one batch `accept_feedback`.
+- Afterwards: "Accepted. The paper was added, and the next import keeps it." or "Accepted. 2 questions and 1 answer were added, and the next import keeps them." The page behind shows them.
+
+| Case | What the owner sees |
+|---|---|
+| The paper already answers this question | "This is already in the graph.", "Mark incorporated" |
+| A suggested question is already on that page | It is not added again: "Already here". Its answer and sub-questions go below the one that is there |
+| All of it is there | "This is already in the graph.", "Mark incorporated" |
+| A suggested question was deleted on that page before | "This was removed here before. Accepting brings it back.", as when it is added again by hand |
+| A suggested question stands somewhere else in the graph | "“…” is already in the graph, under “…”." No Accept |
+| The same question twice in the suggestion, in different places | "“…” is suggested twice." No Accept |
+| A question or answer with that text is held for legal reasons | "This is held for legal reasons." No Accept |
+
+### The next import must not add the same paper twice
+
+Today an import adds its answer even when the question already has one with the same address (checked in the code, `importController.js`, `toCreate`). A paper accepted now and found by the extractor later would stand there twice. **Fix:** when a new answer in the file has the same trimmed address as a visible answer on the same question that this source has not mapped, the import connects the two instead of adding one. Orca's text stays, the file's tags, links and "where in the paper" are applied, and it counts as kept ("already added in Orca"). In today's file no paper answers the same question twice, so the address decides without doubt. Questions already work this way: the same text in the same place is reused.
+
+### Data
+
+- `feedback_items.kind` allows `new_answer`. The live table still has the older, wider check from before November 8; the new check keeps every kind that exists in rows.
+- `feedback_suggested_nodes.answer_publisher VARCHAR(200)`.
+
+### Backend
+
+- **`utils/applyEdits.js`** gets the write-and-record parts of `addWebLink`, `createChildConcept` and `createRootConcept`, as functions that take the client and the recorder, so that everything Accept adds lands in one batch. The three endpoints use them and behave exactly as before, in open communities too.
+- **`planDecisions`** also covers `new_answer` and `new_child`: `needs: [{ nodeId | null, fields: [...] }]`, and for each suggested question `state`: `new`, `here`, `restored`. Still a fixed number of queries.
+- **`POST /:id/accept`** takes `filled`: `{ [nodeId | "answer"]: { publishedOn?, publisher?, title? } }`. Safe Browsing and titles are fetched before the transaction, each address once. Inside it, the plan's checks for names and places run again. New codes: 400 `fields_missing`, 409 `exists_elsewhere`, `suggested_twice`, `changed_meanwhile`.
+
+### Not now
+
+Choosing some of the suggested questions; recognizing the same paper under another address (arXiv and the journal); looking the paper up by title; the extractor reading an accepted paper for other questions it answers (the owner's next run does that).
 
 ## Order
 
-86a, review, 86b, review, live. Then the rules page.
+86a is built and reviewed (December 31). 86b is next, then both go live together. Then the rules page.

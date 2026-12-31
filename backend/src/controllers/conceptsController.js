@@ -5,6 +5,7 @@ const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads'
 const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
 const { loadSamePaperCounts } = require('../utils/samePaperReads');
 const graphLinkReads = require('../utils/graphLinkReads');
+const approachReads = require('../utils/approachReads');
 const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
 const changeHistory = require('../utils/changeHistory');
 const { findLegallySuppressedConceptIds, isConceptLegallySuppressed, namesForIds } = require('../utils/legalVisibility');
@@ -1006,10 +1007,20 @@ const conceptsController = {
         }
       }
 
+      // Phase 85d: approaches in colour for the sub-questions on this page (curated
+      // only). null in open communities, on pages with no sub-questions, and when
+      // fewer than two approaches still have a question here. One query on a page
+      // without a set; at most three with one.
+      let approaches = null;
+      if (communityMode === 'curated' && currentEdgeId && childrenResult.rows.length > 0) {
+        approaches = await approachReads.loadPageApproaches(currentEdgeId, concept.community_id);
+      }
+
       res.json({
         concept,
         path: graphPath,
         children: childrenResult.rows,
+        approaches,
         currentEdgeVoteCount,
         currentAttribute,
         currentEdgeId,

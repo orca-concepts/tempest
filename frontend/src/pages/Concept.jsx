@@ -22,6 +22,8 @@ import TagChips from '../components/TagChips';
 import FollowButton from '../components/FollowButton';
 import TagPicker from '../components/TagPicker';
 import TagFilterBar, { applyTagFilterSort } from '../components/TagFilterBar';
+import ApproachPanel from '../components/ApproachPanel';
+import { approachColor } from '../utils/approachColors';
 import useIsPhone from '../utils/useIsPhone';
 import showCard from '../utils/showCard';
 
@@ -127,6 +129,12 @@ const Concept = ({
   const [tagFilter, setTagFilter] = useState(() => new Map());
   const [tagSort, setTagSort] = useState(null);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  // Phase 85d: approaches in colour for this page's sub-questions (curated only).
+  // `approaches` comes from the GET response; the filter (a Set of active approach
+  // ids) and `grouped` belong to this page and reset when another page opens.
+  const [approaches, setApproaches] = useState(null);
+  const [approachFilter, setApproachFilter] = useState(() => new Set());
+  const [grouped, setGrouped] = useState(false);
   // Phase 83: shown for a few seconds beside the filter bar when a tag filter was
   // cleared automatically to reveal a card a link jumped to.
   const [filterClearedNotice, setFilterClearedNotice] = useState(false);
@@ -207,8 +215,20 @@ const Concept = ({
   // the whole subtree — including ConceptGrid and any open FeedbackPanel. The
   // feedback panel refreshes data through a silent reload so it stays mounted
   // (Phase 72e-1 fix); its own list re-fetches in place.
+  // Every edit an owner makes reloads this way too, so the page keeps its place
+  // instead of jumping to the top.
+  // An answer is used only when it belongs to the page now open and no newer load has
+  // started: a quiet reload leaves the page clickable, so a late answer must not put
+  // the previous page's questions here.
+  const pageKey = `${effectiveConceptId}|${effectivePath.join(',')}`;
+  const pageKeyRef = useRef(pageKey);
+  pageKeyRef.current = pageKey;
+  const loadReqRef = useRef(0);
   const loadConcept = async (opts = {}) => {
     const silent = !!opts.silent;
+    if (pageKeyRef.current !== pageKey) return;
+    const myReq = ++loadReqRef.current;
+    const stale = () => loadReqRef.current !== myReq || pageKeyRef.current !== pageKey;
     try {
       if (!silent) setLoading(true);
       setParentEdgeId(null);
@@ -217,7 +237,8 @@ const Concept = ({
       const response = await conceptsAPI.getConceptWithChildren(
         effectiveConceptId, pathParam, sortParam
       );
-      
+      if (stale()) return;
+
       setConcept(response.data.concept);
       setCommunityMode(response.data.communityMode || 'open');
       setIsCommunityOwner(!!response.data.isCommunityOwner);
@@ -235,6 +256,15 @@ const Concept = ({
       setCurrentTagValueIds(response.data.currentTagValueIds || null);
       setCurrentRaisedBy(response.data.currentRaisedBy || null);
       setCurrentDrawnFromCount(response.data.currentDrawnFromCount || 0);
+      // Phase 85d: the page's approaches. Prune the filter to approaches that still
+      // exist (a reload after an edit may drop one); the per-page reset effect below
+      // clears filter + grouping only when another page opens.
+      {
+        const ap = response.data.approaches || null;
+        setApproaches(ap);
+        const ids = new Set((ap?.items || []).map((i) => i.id));
+        setApproachFilter((prev) => new Set([...prev].filter((id) => ids.has(id))));
+      }
       setAltParentCount(response.data.altParentCount || 0);
       setTunnelLinkCount(response.data.tunnelLinkCount || 0);
       setError(null);
@@ -249,19 +279,22 @@ const Concept = ({
       // Phase 16c: Load hidden children count
       loadHiddenCount();
     } catch (err) {
+      if (stale()) return;
       // Phase 80c: a 404 means the question no longer exists (e.g. a saved tab the app
       // reopened). Show a clear message and a "Close this tab" button instead of the
       // generic error forever. Any other failure keeps "Failed to load concept".
       setError(err.response?.status === 404 ? 'not_found' : 'failed');
       console.error(err);
     } finally {
-      if (!silent) setLoading(false);
+      // The newest load ends the loading state, also one that an older load began.
+      if (!stale()) setLoading(false);
     }
   };
 
   // Phase 72e-1: a feedback action refreshes the card's open count without the
   // loading flash, so the open FeedbackPanel is not unmounted.
-  const refreshFeedbackCounts = () => loadConcept({ silent: true });
+  const reloadInPlace = () => loadConcept({ silent: true });
+  const refreshFeedbackCounts = reloadInPlace;
 
   // Phase 74b: tags. Load the community's groups when the community is known and
   // curated; reset filter/sort when the community changes.
@@ -288,6 +321,21 @@ const Concept = ({
     setTagFilter(new Map());
     setTagSort(null);
   }, [communityId, communityMode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Phase 85d: the approach filter and grouping belong to one page — reset them when
+  // another page opens (keyed on the concept + path), not when the community changes
+  // (as the tag filter does) and not on a silent reload after an edit.
+  useEffect(() => {
+    setApproachFilter(new Set());
+    setGrouped(false);
+  }, [effectiveConceptId, effectivePath.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toggleApproach = (id) => setApproachFilter((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const clearApproachFilter = () => setApproachFilter(new Set());
 
   const toggleTagValue = (groupId, valueId) => setTagFilter((prev) => {
     const next = new Map(prev);
@@ -414,10 +462,14 @@ const Concept = ({
     const container = containerRef.current;
     const el = container && container.querySelector(`#qcard-${child.edge_id}`);
     if (!el) {
-      // A tag filter is hiding the card: clear the filter (keep the sort) and let
-      // this effect run again once the card renders.
-      if (tagFilter && tagFilter.size > 0) {
-        setTagFilter(new Map());
+      // A filter is hiding the card: clear the tag filter (keep its sort) and the
+      // Phase 85d approach filter, then let this effect run again once the card
+      // renders.
+      const tagActive = tagFilter && tagFilter.size > 0;
+      const approachActive = approachFilter && approachFilter.size > 0;
+      if (tagActive || approachActive) {
+        if (tagActive) setTagFilter(new Map());
+        if (approachActive) setApproachFilter(new Set());
         setFilterClearedNotice(true);
         return;
       }
@@ -434,7 +486,7 @@ const Concept = ({
       isReady: () => communityMode !== 'curated' || tagsReadyForRef.current === communityId,
     });
     consume();
-  }, [pendingShowCard, loading, error, children, path, tagFilter]);
+  }, [pendingShowCard, loading, error, children, path, tagFilter, approachFilter]);
 
   useEffect(() => {
     if (!filterClearedNotice) return undefined;
@@ -530,7 +582,7 @@ const Concept = ({
   // editors (EditableField / NewQuestionCard) surface the error in place.
   const handleRename = async (conceptId, newName) => {
     await conceptsAPI.renameConcept(conceptId, newName);
-    await loadConcept();
+    await reloadInPlace();
     // Tab-mgmt fix 3: tell AppShell so other open tabs of this concept (and their
     // sidebar labels) refresh without a reload.
     if (onConceptRenamed) onConceptRenamed(conceptId, newName);
@@ -538,14 +590,14 @@ const Concept = ({
 
   const handleDeleteEdge = async (edgeId) => {
     await conceptsAPI.softDeleteEdge(edgeId);
-    await loadConcept();
+    await reloadInPlace();
   };
 
   const handleCreateChildInline = async (name) => {
     const pathString = path.slice(0, -1).join(',');
     await conceptsAPI.createChildConcept(name, effectiveConceptId, pathString);
     setShowNewCard(false);
-    await loadConcept();
+    await reloadInPlace();
   };
 
   const handleVote = async (edgeId, hasVoted, childPath) => {
@@ -691,7 +743,7 @@ const Concept = ({
       Number(effectiveConceptId) === cid ||
       (path || []).some((id) => Number(id) === cid) ||
       children.some((ch) => Number(ch.id) === cid);
-    if (shows) loadConcept();
+    if (shows) reloadInPlace();
   }, [renamedConcept]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleConceptAdded = () => {
@@ -789,7 +841,7 @@ const Concept = ({
   const handleRestructureDone = async ({ highlightEdgeId } = {}) => {
     setRestructureSel(new Set());
     setUngroupConcept(null);
-    await loadConcept();
+    await reloadInPlace();
     if (onStructureChanged) onStructureChanged();
     // Phase 83: shared scroll/highlight. Delay so the reloaded cards are in the DOM.
     if (highlightEdgeId != null) {
@@ -958,12 +1010,146 @@ const Concept = ({
   const effectiveIndices = getEffectiveActiveSetIndices();
   const hasActiveFilters = effectiveIndices.length > 0;
   const displayChildren = getFilteredChildren();
-  // Phase 74b: client-side tag filter/sort over the (already vote-set-filtered) list.
+
+  // Phase 85d: approaches in colour (curated). The panel shows when the page has a
+  // set with two or more approaches still here. A card's approaches come from the
+  // items' edgeIds; the approach filter runs BEFORE the tag filter/sort.
+  const showApproachPanel = communityMode === 'curated' && approaches && (approaches.items || []).length >= 2;
+  const approachItems = showApproachPanel ? approaches.items : [];
+  const cardApproachMap = new Map(); // edge_id -> [{ id, name, color }]
+  for (const it of approachItems) {
+    for (const eid of it.edgeIds) {
+      if (!cardApproachMap.has(eid)) cardApproachMap.set(eid, []);
+      cardApproachMap.get(eid).push({ id: it.id, name: it.name, color: approachColor(it.color) });
+    }
+  }
+  const getCardApproaches = (c) => cardApproachMap.get(c.edge_id) || [];
+  const approachFilterActive = showApproachPanel && approachFilter.size > 0;
+  const applyApproachFilter = (cards) => {
+    if (!approachFilterActive) return cards;
+    return cards.filter((c) => {
+      const aps = cardApproachMap.get(c.edge_id);
+      return !!aps && aps.some((a) => approachFilter.has(a.id));
+    });
+  };
+
+  // Phase 74b: client-side tag filter/sort over the (already vote-set-filtered, then
+  // Phase 85d approach-filtered) list.
   const showTagBar = communityMode === 'curated' && tagGroups.length > 0;
-  const tagDisplayedChildren = showTagBar ? applyTagFilterSort(displayChildren, tagGroups, tagFilter, tagSort) : displayChildren;
+  const approachBase = applyApproachFilter(displayChildren);
+  const tagDisplayedChildren = showTagBar ? applyTagFilterSort(approachBase, tagGroups, tagFilter, tagSort) : approachBase;
+  // The "N not tied to one approach are hidden" count: no-approach cards that pass the
+  // tag filter (so they would show if the approach filter were cleared).
+  let untiedHidden = 0;
+  if (approachFilterActive) {
+    const tagPassed = showTagBar ? applyTagFilterSort(displayChildren, tagGroups, tagFilter, null) : displayChildren;
+    untiedHidden = tagPassed.filter((c) => !cardApproachMap.has(c.edge_id)).length;
+  }
+
   const tieredSections = (tieredView && effectiveIndices.length >= 2) ? getTieredSections() : null;
   const filteredCount = hasActiveFilters ? displayChildren.length : children.length;
   const totalActiveFilterCount = activeSetIndices.length;
+
+  // Phase 85d: one function builds the card grid for the plain list and for each
+  // approach section, so they cannot drift apart. `cardApproaches` is the per-card
+  // approach-line function (null to omit it — e.g. inside a section of its own
+  // approach); `sectionHeading` is the section's heading node.
+  const renderGrid = (cards, { keyStr, sectionHeading = null, cardApproaches = null } = {}) => (
+    <ConceptGrid
+      key={keyStr}
+      concepts={cards}
+      sectionHeading={sectionHeading}
+      cardApproaches={cardApproaches}
+      onConceptClick={handleConceptClick}
+      onVote={(votingAllowed && !isGuest) ? handleVote : undefined}
+      onSwapClick={(votingAllowed && !isGuest) ? handleSwapClick : undefined}
+      onNestUnderSibling={(canCreate && !editing && communityMode !== 'curated') ? handleNestUnderSibling : undefined}
+      onFlag={(votingAllowed && !isGuest) ? handleFlag : undefined}
+      onUnflag={(votingAllowed && !isGuest) ? handleUnflag : undefined}
+      onNavigateNested={handleNavigateNested}
+      onOpenInPlace={onOpenInPlace}
+      communityId={concept?.community_id}
+      nestMode={nestMode}
+      restructureMode={restructuring}
+      onUngroup={restructuring ? handleUngroup : undefined}
+      selectedEdgeIds={restructuring ? restructureSel : selectedEdgeIds}
+      onToggleSelect={restructuring ? toggleRestructureSelect : toggleNestSelect}
+      showVotes={votingAllowed}
+      path={path}
+      edgeToSets={votingAllowed ? edgeToSets : {}}
+      showAnswers={communityMode === 'curated'}
+      canManageAnswers={isCommunityOwner}
+      isContributor={isContributorRole}
+      onAnswersChanged={reloadInPlace}
+      showLinks={communityMode !== 'curated'}
+      canAddLink={!isGuest}
+      voteSets={votingAllowed ? voteSets : []}
+      onLinksChanged={() => loadConcept({ silent: true })}
+      onOpenConceptTab={onOpenConceptTab}
+      isGuest={isGuest}
+      onRequestLogin={onRequestLogin}
+      editMode={editing}
+      onRename={editing ? handleRename : undefined}
+      onDeleteEdge={editing ? handleDeleteEdge : undefined}
+      showFeedback={communityMode === 'curated'}
+      currentUserId={user?.id || null}
+      onFeedbackChanged={refreshFeedbackCounts}
+      autoOpenFeedbackEdgeId={autoOpenCardEdgeId}
+      onFeedbackAutoOpened={onPendingFeedbackConsumed}
+      tagGroups={tagGroups}
+      canEditTags={editing}
+      onTagsChanged={handleTagsChanged}
+    />
+  );
+
+  // Phase 85d: "Group by approach" sections over the already filtered+sorted cards.
+  // Every card stands once: a card in exactly one approach goes in that approach's
+  // section; in two or more → "In more than one approach"; in none → "Not tied to one
+  // approach". Empty sections are left out. The tag sort order is preserved.
+  let approachSections = null;
+  if (grouped && showApproachPanel) {
+    const byApproach = new Map();
+    for (const it of approachItems) byApproach.set(it.id, []);
+    const multi = [];
+    const none = [];
+    for (const c of tagDisplayedChildren) {
+      const aps = cardApproachMap.get(c.edge_id) || [];
+      if (aps.length === 0) none.push(c);
+      else if (aps.length >= 2) multi.push(c);
+      else byApproach.get(aps[0].id).push(c);
+    }
+    approachSections = [];
+    for (const it of approachItems) {
+      const cards = byApproach.get(it.id);
+      if (cards && cards.length) approachSections.push({ type: 'approach', item: it, cards });
+    }
+    if (multi.length) approachSections.push({ type: 'multi', cards: multi });
+    if (none.length) approachSections.push({ type: 'none', cards: none });
+  }
+
+  // Build a section's heading node (dot + name + count for an approach; a plain label
+  // otherwise). The per-card line is omitted inside a section of its own approach.
+  const sectionHeadingNode = (section) => {
+    const n = section.cards.length;
+    if (section.type === 'approach') {
+      return (
+        <div style={styles.approachSectionHead}>
+          <span aria-hidden="true" style={{ ...styles.approachSectionDot, backgroundColor: approachColor(section.item.color) }} />
+          <span style={styles.approachSectionName}>{section.item.name}</span>
+          <span style={styles.approachSectionCount}>{n} {n === 1 ? 'question' : 'questions'}</span>
+        </div>
+      );
+    }
+    const label = section.type === 'multi'
+      ? (approaches && approaches.kind === 'positions' ? 'In more than one position' : 'In more than one approach')
+      : (approaches && approaches.kind === 'positions' ? 'Not tied to one position' : 'Not tied to one approach');
+    return (
+      <div style={styles.approachSectionHead}>
+        <span style={styles.approachSectionName}>{label}</span>
+        <span style={styles.approachSectionCount}>{n} {n === 1 ? 'question' : 'questions'}</span>
+      </div>
+    );
+  };
 
   return (
     <div style={styles.container} ref={containerRef}>
@@ -1200,7 +1386,7 @@ const Concept = ({
                       editMode={editing}
                       isGuest={isGuest}
                       onRequestLogin={onRequestLogin}
-                      onChanged={loadConcept}
+                      onChanged={reloadInPlace}
                       tagGroups={tagGroups}
                       canEditTags={editing}
                       onTagsChanged={handleTagsChanged}
@@ -1265,6 +1451,19 @@ const Concept = ({
                   </div>
                 )}
 
+                {showApproachPanel && (
+                  <ApproachPanel
+                    approaches={approaches}
+                    activeIds={approachFilter}
+                    onToggle={toggleApproach}
+                    grouped={grouped}
+                    onToggleGrouped={() => setGrouped((g) => !g)}
+                    shownCount={tagDisplayedChildren.length}
+                    totalCount={displayChildren.length}
+                    untiedHidden={untiedHidden}
+                    onShowAll={clearApproachFilter}
+                  />
+                )}
                 {showTagBar && (
                   <TagFilterBar
                     groups={tagGroups}
@@ -1314,7 +1513,7 @@ const Concept = ({
                       tierLabel={section.label}
                       showAnswers={communityMode === 'curated'}
                       canManageAnswers={isCommunityOwner}
-                      onAnswersChanged={loadConcept}
+                      onAnswersChanged={reloadInPlace}
                       showLinks={communityMode !== 'curated'}
                       canAddLink={!isGuest}
                       voteSets={votingAllowed ? voteSets : []}
@@ -1329,49 +1528,20 @@ const Concept = ({
                       onFeedbackAutoOpened={onPendingFeedbackConsumed}
                     />
                   ))
+                ) : approachSections ? (
+                  approachSections.map((section) => renderGrid(section.cards, {
+                    keyStr: section.type === 'approach' ? `ap-${section.item.id}` : `ap-${section.type}`,
+                    sectionHeading: sectionHeadingNode(section),
+                    // The per-card line is left out inside a section of its own
+                    // approach (the heading says it) and in "Not tied"; it stays in
+                    // "In more than one approach".
+                    cardApproaches: section.type === 'multi' ? getCardApproaches : null,
+                  }))
                 ) : (
-                  <ConceptGrid
-                    concepts={tagDisplayedChildren}
-                    onConceptClick={handleConceptClick}
-                    onVote={(votingAllowed && !isGuest) ? handleVote : undefined}
-                    onSwapClick={(votingAllowed && !isGuest) ? handleSwapClick : undefined}
-                    onNestUnderSibling={(canCreate && !editing && communityMode !== 'curated') ? handleNestUnderSibling : undefined}
-                    onFlag={(votingAllowed && !isGuest) ? handleFlag : undefined}
-                    onUnflag={(votingAllowed && !isGuest) ? handleUnflag : undefined}
-                    onNavigateNested={handleNavigateNested}
-                    onOpenInPlace={onOpenInPlace}
-                    communityId={concept?.community_id}
-                    nestMode={nestMode}
-                    restructureMode={restructuring}
-                    onUngroup={restructuring ? handleUngroup : undefined}
-                    selectedEdgeIds={restructuring ? restructureSel : selectedEdgeIds}
-                    onToggleSelect={restructuring ? toggleRestructureSelect : toggleNestSelect}
-                    showVotes={votingAllowed}
-                    path={path}
-                    edgeToSets={votingAllowed ? edgeToSets : {}}
-                    showAnswers={communityMode === 'curated'}
-                    canManageAnswers={isCommunityOwner}
-                    isContributor={isContributorRole}
-                    onAnswersChanged={loadConcept}
-                    showLinks={communityMode !== 'curated'}
-                    canAddLink={!isGuest}
-                    voteSets={votingAllowed ? voteSets : []}
-                    onLinksChanged={() => loadConcept({ silent: true })}
-                    onOpenConceptTab={onOpenConceptTab}
-                    isGuest={isGuest}
-                    onRequestLogin={onRequestLogin}
-                    editMode={editing}
-                    onRename={editing ? handleRename : undefined}
-                    onDeleteEdge={editing ? handleDeleteEdge : undefined}
-                    showFeedback={communityMode === 'curated'}
-                    currentUserId={user?.id || null}
-                    onFeedbackChanged={refreshFeedbackCounts}
-                    autoOpenFeedbackEdgeId={autoOpenCardEdgeId}
-                    onFeedbackAutoOpened={onPendingFeedbackConsumed}
-                    tagGroups={tagGroups}
-                    canEditTags={editing}
-                    onTagsChanged={handleTagsChanged}
-                  />
+                  renderGrid(tagDisplayedChildren, {
+                    keyStr: 'plain',
+                    cardApproaches: showApproachPanel ? getCardApproaches : null,
+                  })
                 )}
                 </>
                 )}
@@ -1810,6 +1980,23 @@ const styles = {
     marginBottom: '16px',
     fontFamily: '"EB Garamond", Georgia, serif',
   },
+  // Phase 85d: "Group by approach" section headings.
+  approachSectionHead: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    margin: '18px 0 8px',
+    fontFamily: '"EB Garamond", Georgia, serif',
+  },
+  approachSectionDot: {
+    width: '12px',
+    height: '12px',
+    borderRadius: '50%',
+    flexShrink: 0,
+    display: 'inline-block',
+  },
+  approachSectionName: { fontSize: '17px', color: '#333' },
+  approachSectionCount: { fontSize: '14px', color: '#777' },
   // 83c point 4: shown where the reader is looking (fixed), in the style of the
   // unavailable-link notice — the page has just scrolled away from the filter bar.
   filterClearedNotice: {

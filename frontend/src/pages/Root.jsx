@@ -205,7 +205,7 @@ const Root = ({
   useEffect(() => {
     if (!renamedConcept) return;
     const cid = Number(renamedConcept.conceptId);
-    if (concepts.some((c) => Number(c.id) === cid)) loadRootConcepts();
+    if (concepts.some((c) => Number(c.id) === cid)) reloadInPlace();
   }, [renamedConcept]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadHiddenCount = async () => {
@@ -222,26 +222,38 @@ const Root = ({
   // `opts.silent` skips the loading flash. Root only renders the grid when
   // `!loading`, so a non-silent reload unmounts ConceptGrid (and any open
   // FeedbackPanel). Feedback actions refresh silently to keep the panel mounted.
+  // Every edit an owner makes reloads this way too, so the page keeps its place. An
+  // answer is used only when it is for the community now open and no newer load has
+  // started.
+  const communityIdRef = useRef(communityId);
+  communityIdRef.current = communityId;
+  const loadReqRef = useRef(0);
   const loadRootConcepts = async (opts = {}) => {
     const silent = !!opts.silent;
+    if (communityIdRef.current !== communityId) return;
+    const myReq = ++loadReqRef.current;
+    const stale = () => loadReqRef.current !== myReq || communityIdRef.current !== communityId;
     if (!communityId) { setConcepts([]); if (!silent) setLoading(false); return; }
     try {
       if (!silent) setLoading(true);
       const sortParam = sortMode === 'saves' ? undefined : sortMode;
       const response = await conceptsAPI.getRootConcepts(sortParam, communityId);
+      if (stale()) return;
       setConcepts(response.data.concepts);
       setTotalUsers(response.data.totalUsers);
       setError(null);
     } catch (err) {
+      if (stale()) return;
       setError('Failed to load root concepts');
       console.error(err);
     } finally {
-      if (!silent) setLoading(false);
+      if (!stale()) setLoading(false);
     }
   };
 
   // Phase 72e-1: refresh card feedback counts without unmounting the panel.
-  const refreshFeedbackCounts = () => loadRootConcepts({ silent: true });
+  const reloadInPlace = () => loadRootConcepts({ silent: true });
+  const refreshFeedbackCounts = reloadInPlace;
 
   const handleConceptClick = (conceptId) => {
     // Look up the concept name for the tab label
@@ -352,7 +364,7 @@ const Root = ({
   const handleRestructureDone = async ({ highlightEdgeId } = {}) => {
     setRestructureSel(new Set());
     setUngroupConcept(null);
-    await loadRootConcepts();
+    await reloadInPlace();
     if (onStructureChanged) onStructureChanged();
     // Phase 83: shared scroll/highlight. Delay so the reloaded cards are in the DOM.
     if (highlightEdgeId != null) {
@@ -449,14 +461,14 @@ const Root = ({
   // the inline editors (EditableField / NewQuestionCard) show the error in place.
   const handleRename = async (conceptId, newName) => {
     await conceptsAPI.renameConcept(conceptId, newName);
-    await loadRootConcepts();
+    await reloadInPlace();
     // Tab-mgmt fix 3: propagate to other open tabs + sidebar labels.
     if (onConceptRenamed) onConceptRenamed(conceptId, newName);
   };
 
   const handleDeleteEdge = async (edgeId) => {
     await conceptsAPI.softDeleteEdge(edgeId);
-    await loadRootConcepts();
+    await reloadInPlace();
   };
 
   const handleCreateRoot = async (name) => {
@@ -464,7 +476,7 @@ const Root = ({
     if (!questionAttr) throw new Error('No attribute available');
     await conceptsAPI.createRootConcept(name, questionAttr.id, communityId);
     setShowNewCard(false);
-    await loadRootConcepts();
+    await reloadInPlace();
   };
 
   // Leaving edit mode closes the new-question card.
@@ -732,7 +744,7 @@ const Root = ({
                 showAnswers={communityMode === 'curated'}
                 canManageAnswers={communityIsOwner}
                 isContributor={isContributorRole}
-                onAnswersChanged={loadRootConcepts}
+                onAnswersChanged={reloadInPlace}
                 showLinks={communityMode !== 'curated'}
                 canAddLink={!isGuest}
                 voteSets={[]}

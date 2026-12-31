@@ -2529,4 +2529,84 @@ deterministic (an `ORDER BY` picks a single-question page that has an answer).
   Tidying alone is not worth sending and is left out of the subject and the short summary. The
   whole email stays under its size limit.
 
+## Phase 85d — Approaches in colour (curated communities, reading only)
+
+Scripted API coverage lives in `backend/phase85d-test.js` (59 checks, all passing), which
+spawns its OWN backend (`phase85a-launch.js`) on PORT 5095 against the shared dev database,
+imports the real Dec-28 file and the sample (`..\question-extraction\tmp-out\orca-import-sample.json`,
+not in git) into a throwaway curated community, drives the read endpoint, and cleans up every
+throwaway row. Re-run: `node phase85d-test.js` (5095 free; dev DB migrated). Reading only —
+nothing here writes; curated communities only. The 79a (42), 80b (106), 80c (66), 82 (68),
+84 (64), 85a (64), 85b (54) and 85e (30) suites still pass; `frontend/ npm run build` passes.
+Browser-checked in Microsoft Edge (`playwright-core`, `channel: 'msedge'`, headless) against a
+production build on PORT 5097 at 1280×768 and 375×812, as a guest and a throwaway owner — 89
+checks, all passing; screenshots in `backend/email-preview/85d/`.
+
+### 85d-1 — The backend read (`utils/approachReads.js`, `getConceptWithChildren`)
+- [ ] `loadPageApproaches(edgeId, communityId)` returns `null`, or `{ kind, choice, items:
+  [{ id, name, description, color, edgeIds, papers, newest }] }` in the file's `position` order;
+  one query on a page without a set, at most three with one (verified: o8 and o332 run the same
+  number; a page without approaches runs exactly one more than before)
+- [ ] `getConceptWithChildren` returns `approaches`: `null` in open communities, on pages with no
+  sub-questions, and when fewer than two approaches still have a question on this page
+- [ ] The spec's table — all 11 pages / 44 approaches of the sample, with `[questions / papers /
+  newest]` and colours (each 0–7, distinct within a page), sub-question and no-colour counts — match
+  exactly (o8 44/11, o218 10/3, o263 7/1, o267 9/1, o332 4/1, o471 24/3, o480 19/10, o540 7/1 with
+  two "1 question · no papers", o598 5/0, o599 4/0 with two no-paper, o1121 8/1)
+- [ ] An approach with one question shows that question's card numbers (o332: `papers` =
+  `descendantLinkCount`, `newest` = `sortDate`)
+- [ ] "On this page" = the set of the page's own edge; a member counts only when its edge is visible
+  AND still a direct child of this page (same `parent_id`/`graph_path`). Papers = distinct trimmed
+  addresses on the member questions and everything beneath them (as `descendantLinkCount`); newest =
+  the newest answer date among the same; a deeper question counts in papers/newest, not in questions
+- [ ] A question deleted → gone from its approach (the others stay; down to one approach → `null`);
+  restored → back. A question moved to another page, or grouped under a new one → loses its colour
+  on the old page and is gone from the old numbers; no colour on its new page
+- [ ] A question or an answer under legal hold is not counted (a held question drops from its
+  approach; a held answer drops from the papers count); a paper answering two questions of one
+  approach counts once; the same address with a trailing space counts once (trimmed)
+- [ ] A made-up file with `kind` `positions` and a question in two approaches: `kind === 'positions'`,
+  the question appears in both items' `edgeIds`, each item's papers count the shared paper once
+- [ ] A copy of the community shows the same approaches (same `[q/papers/newest]`, same colours),
+  opening questions in the copy
+- [ ] An open community and a page without approaches return `null`; guest, reader and owner get the
+  same `approaches`
+
+### 85d-2 — The panel, cards, filter, grouping (`ApproachPanel`, `ConceptGrid`, `Concept`,
+`approachColors`)
+- [ ] `approachColors.js` is the eight colours in the spec's order; a dot is `aria-hidden` and the
+  name stands beside it; no colour is the only sign
+- [ ] The panel sits above the tag filter on the sub-question list: heading "Approaches" (or
+  "Positions"), muted "AI-written" once, `choice` below it; one row per approach (dot, name,
+  description, "N questions · M papers · newest YYYY-MM-DD", or "· no papers yet"); two columns where
+  there is room, one on a phone, where the descriptions hide behind "Show descriptions" / "Hide
+  descriptions"
+- [ ] Nothing at all is shown when fewer than two approaches have a question on the page
+- [ ] Clicking a row filters (several at once; a question shows with any of them); a row that is on has
+  a dark border, a light background and `aria-pressed`; one line below reads "Showing X of Y questions.
+  N that are not tied to one approach are hidden." (the second sentence left out when none), with
+  "Show all" that clears only the approach filter; keyboard reaches every row and Enter and Space work
+- [ ] On the cards, one line per approach (dot + name) below the question and above the counts; left out
+  in a section of its own approach, kept in "In more than one approach"; the line is not a button
+- [ ] "Group by approach" ("Group by position") makes one section per approach (dot, name, number shown),
+  then "In more than one approach", then "Not tied to one approach"; every card stands once; empty
+  sections left out; grouping works with a filter on
+- [ ] The approach filter runs before the tag filter/sort; the tag filter and sort work together with it
+  ("Showing X of Y" reflects both; the tag sort orders inside the sections); the filter and grouping
+  reset when another page opens (not when the community changes) and stay through a silent reload after
+  an edit; an approach that is gone is dropped from the filter
+- [ ] A link that lands on a card the approach filter (plain or grouped) hides clears both filters and
+  shows "Filter cleared to show this question." (verified on o480 plain and o332 grouped)
+- [ ] One `renderGrid` function builds the plain list and each section; the root page, open communities
+  and the open-community vote tiers are unchanged; owner edit mode keeps the panel + filter and the
+  cards stay editable; a question page without approaches shows no panel; no sideways scroll, no console
+  errors; `npm run build` passes
+
+### 85d-3 — Owner edits keep the page in place (`reloadInPlace` in `Concept.jsx` and `Root.jsx`)
+- [ ] In edit mode, far down a page with many questions: rename a question, delete one, add an answer,
+  change or remove one, add a question, group or move questions. The page stays where it was, the form
+  or confirmation closes, and the numbers follow
+- [ ] Delete a question and open another question page at once, before the reload has answered: the new
+  page keeps its own questions
+
 **END OF TESTING CHECKLIST**

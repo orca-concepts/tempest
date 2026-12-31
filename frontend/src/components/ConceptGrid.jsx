@@ -89,6 +89,13 @@ const ConceptGrid = ({
   // own items. canManageAnswers stays owner-only (manage anything); this adds the
   // per-card own-item path. Rows carry `created_by`; answers carry `addedBy`.
   isContributor = false,
+  // Phase 85d: approaches in colour. sectionHeading (a node) renders above the grid
+  // when this grid is one approach section; cardApproaches(concept) returns the
+  // approaches to show as a dot+name line on a card (already filtered for the
+  // section — the section's own approach is omitted by the caller). Both optional:
+  // without them nothing changes (the root page and open communities are untouched).
+  sectionHeading = null,
+  cardApproaches = null,
 }) => {
   // Phase 77: can the viewer manage THIS card (rename, delete, tag, raised-by)?
   // Owners manage anything; a contributor only their own questions.
@@ -180,6 +187,7 @@ const ConceptGrid = ({
           {tierLabel}
         </div>
       )}
+      {sectionHeading}
       <div style={styles.grid}>
         {concepts.map((concept) => {
           // Get vote set dots for this edge
@@ -322,6 +330,23 @@ const ConceptGrid = ({
                     </div>
                   )}
                 </div>
+                {/* Phase 85d: the card's approaches (dot + name), below the question
+                    text and above the counts. Not a button. Omitted in a section of
+                    its own approach (the caller filters). */}
+                {(() => {
+                  const aps = cardApproaches ? cardApproaches(concept) : null;
+                  if (!aps || aps.length === 0) return null;
+                  return (
+                    <div style={styles.cardApproaches}>
+                      {aps.map((ap) => (
+                        <span key={ap.id} style={styles.cardApproachItem}>
+                          <span aria-hidden="true" style={{ ...styles.cardApproachDot, backgroundColor: ap.color }} />
+                          <span style={styles.cardApproachName}>{ap.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
                 {(() => {
                   // Phase 74a: "N sub-questions · M papers/links". The descendant
                   // count (distinct URLs across the question and everything beneath
@@ -848,6 +873,30 @@ const styles = {
   childCount: {
     fontSize: '14px',
     color: '#888',
+    fontFamily: '"EB Garamond", Georgia, serif',
+  },
+  // Phase 85d: the per-card approach line (dot + name), below the question text.
+  cardApproaches: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '4px 12px',
+    margin: '4px 0 2px',
+  },
+  cardApproachItem: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+  },
+  cardApproachDot: {
+    width: '9px',
+    height: '9px',
+    borderRadius: '50%',
+    flexShrink: 0,
+    display: 'inline-block',
+  },
+  cardApproachName: {
+    fontSize: '13px',
+    color: '#555',
     fontFamily: '"EB Garamond", Georgia, serif',
   },
   addedBy: {

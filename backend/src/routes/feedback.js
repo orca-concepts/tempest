@@ -27,6 +27,8 @@ router.post('/:id/vote', authenticateToken, feedbackController.voteFeedback);
 
 // Owner actions on an item.
 router.post('/:id/status', authenticateToken, feedbackController.setStatus);
+// Phase 86a: accept a rewording / answer-change suggestion (applies the change).
+router.post('/:id/accept', authenticateToken, feedbackController.acceptFeedback);
 router.post('/:id/hide', authenticateToken, feedbackController.hideFeedback);
 
 // Replies (literal /replies/* routes are registered before /:id/replies is fine —

@@ -8,6 +8,7 @@ import RaisedByExpander from './RaisedByExpander';
 import SamePaperExpander from './SamePaperExpander';
 import { NamedWorkLine, BearsOnExpander } from './GraphLinkControls';
 import { displayComment } from '../utils/trimRepeatedNamedWork';
+import { LINK_AFFIRMATION } from '../config/constants';
 
 // Phase 72b: the answer section rendered inside a question card in curated
 // communities. Reader view shows each answer's title (external link), publication
@@ -456,9 +457,7 @@ const CardAnswerSection = ({
           {formError && <div style={styles.formError}>{formError}</div>}
           <label style={styles.affirmLabel}>
             <input type="checkbox" checked={affirmed} onChange={(e) => setAffirmed(e.target.checked)} style={styles.affirmCheckbox} />
-            <span style={styles.affirmText}>
-              I affirm this URL points to content that is publicly available through legitimate means (e.g., open access publication, the publisher's website, an institutional or preprint repository), and that posting this link does not violate any agreement, embargo, or known prohibition.
-            </span>
+            <span style={styles.affirmText}>{LINK_AFFIRMATION}</span>
           </label>
           <div style={styles.formButtons}>
             <button

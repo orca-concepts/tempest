@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { feedbackAPI } from '../services/api';
 import LinkifiedText from './LinkifiedText';
 import OrcidBadge from './OrcidBadge';
+import FeedbackChange from './FeedbackChange';
+import FeedbackDecision from './FeedbackDecision';
 
 // Phase 72e-1: reader feedback panel for one curated question card. A modal
 // overlay (Escape closes) with three parts: the question header, a "Suggest a
@@ -178,44 +180,15 @@ const FeedbackForm = ({ concept, initial, onSubmit, onCancel }) => {
   );
 };
 
-// A short "before → after" summary of what an item proposes.
-const ProposalSummary = ({ item }) => {
-  const snap = item.snapshot || {};
-  const prop = item.proposal || {};
-  if (item.kind === 'edit_question') {
-    return (
-      <div style={styles.proposal}>
-        <div style={styles.beforeAfter}><span style={styles.baLabel}>From</span> {snap.questionText}</div>
-        <div style={styles.beforeAfter}><span style={styles.baLabel}>To</span> {prop.name}</div>
-      </div>
-    );
-  }
-  if (item.kind === 'edit_answer') {
-    const ans = snap.answer || {};
-    return (
-      <div style={styles.proposal}>
-        <div style={styles.beforeAfter}><span style={styles.baLabel}>Answer</span> {ans.title || ans.url || '(untitled)'}</div>
-        {prop.title !== undefined && <div style={styles.beforeAfter}><span style={styles.baLabel}>Title →</span> {prop.title}</div>}
-        {prop.url !== undefined && <div style={styles.beforeAfter}><span style={styles.baLabel}>URL →</span> {prop.url}</div>}
-        {prop.publisher !== undefined && <div style={styles.beforeAfter}><span style={styles.baLabel}>Published in →</span> {prop.publisher}</div>}
-        {prop.publishedOn !== undefined && <div style={styles.beforeAfter}><span style={styles.baLabel}>Date →</span> {prop.publishedOn}</div>}
-        {prop.comment !== undefined && prop.comment !== '' && <div style={styles.beforeAfter}><span style={styles.baLabel}>Comment →</span> {prop.comment}</div>}
-      </div>
-    );
-  }
-  return null;
-};
-
 const timeStr = (d) => {
   try { return new Date(d).toLocaleDateString(); } catch { return ''; }
 };
 
-const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, onError, isGuest, onRequestLogin }) => {
+const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, onPageRefresh, onAccepted, onStale, onError, isGuest, onRequestLogin }) => {
   const [showReply, setShowReply] = useState(false);
   const [replyBody, setReplyBody] = useState('');
   const [editingReplyId, setEditingReplyId] = useState(null);
   const [replyEditBody, setReplyEditBody] = useState('');
-  const [statusReply, setStatusReply] = useState('');
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -237,10 +210,6 @@ const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, on
 
   const vote = () => run(() => feedbackAPI.vote(item.id));
   const del = () => run(() => feedbackAPI.remove(item.id));
-  const setStatus = (status) => run(async () => {
-    await feedbackAPI.setStatus(item.id, status, statusReply.trim() || undefined);
-    setStatusReply('');
-  });
   const hide = (hidden) => run(() => feedbackAPI.hide(item.id, hidden));
   const postReply = () => run(async () => {
     await feedbackAPI.addReply(item.id, replyBody.trim());
@@ -263,7 +232,7 @@ const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, on
         {item.isHidden && <span style={styles.hiddenLabel}>Hidden</span>}
       </div>
 
-      <ProposalSummary item={item} />
+      <FeedbackChange item={item} showAnswer />
 
       {item.comment && <LinkifiedText text={item.comment} lines={6} style={styles.comment} />}
 
@@ -373,29 +342,19 @@ const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, on
         </div>
       )}
 
-      {/* Owner status controls */}
-      {isOwner && (
-        <div style={styles.ownerControls}>
-          <textarea
-            value={statusReply}
-            onChange={(e) => setStatusReply(e.target.value)}
-            placeholder="Optional reply with your decision…"
-            style={styles.textarea}
-            rows={2}
-            maxLength={2000}
-          />
-          <div style={styles.ownerButtons}>
-            {item.status !== 'incorporated' && (
-              <button type="button" onClick={() => setStatus('incorporated')} disabled={busy} style={styles.ownerBtn}>Mark incorporated</button>
-            )}
-            {item.status !== 'declined' && (
-              <button type="button" onClick={() => setStatus('declined')} disabled={busy} style={styles.ownerBtn}>Decline</button>
-            )}
-            {item.status !== 'open' && (
-              <button type="button" onClick={() => setStatus('open')} disabled={busy} style={styles.ownerBtn}>Reopen</button>
-            )}
-          </div>
-        </div>
+      {/* Phase 86a: the owner's buttons (Accept / Decline / Mark incorporated / Reopen). */}
+      {isOwner && !editing && (
+        <FeedbackDecision
+          item={item}
+          onStale={onStale}
+          onDecided={async (info) => {
+            if (info.action === 'accept') {
+              if (onAccepted) onAccepted(info);
+            } else if (onPageRefresh) {
+              await onPageRefresh();
+            }
+          }}
+        />
       )}
 
       {localErr && <div style={styles.error}>{localErr}</div>}
@@ -411,6 +370,7 @@ const FeedbackPanel = ({
   onRequestLogin,
   onClose,
   onChanged,
+  onAccepted,
 }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -421,9 +381,10 @@ const FeedbackPanel = ({
   const edgeId = concept.edge_id;
 
   // Stale-State Guard: edge-keyed fetch, bail out of stale setters.
-  const load = useCallback(async () => {
+  // `silent` keeps the list on screen (a decision that came too late, Phase 86a).
+  const load = useCallback(async ({ silent = false } = {}) => {
     const gen = ++reqGen.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const res = await feedbackAPI.getForEdge(edgeId);
       if (gen !== reqGen.current) return;
@@ -506,6 +467,9 @@ const FeedbackPanel = ({
               canModerate={canModerate}
               currentUserId={currentUserId}
               onChanged={refresh}
+              onPageRefresh={onChanged}
+              onAccepted={onAccepted}
+              onStale={() => load({ silent: true })}
               isGuest={isGuest}
               onRequestLogin={requestLogin}
             />
@@ -548,9 +512,6 @@ const styles = {
   kindLabel: { fontSize: '12px', color: '#555', fontFamily: FONT, backgroundColor: '#f0ede8', borderRadius: '10px', padding: '1px 9px' },
   statusLabel: { fontSize: '12px', color: '#555', fontFamily: FONT, border: '1px solid #cfc9bd', borderRadius: '10px', padding: '1px 9px' },
   hiddenLabel: { fontSize: '12px', color: '#999', fontFamily: FONT },
-  proposal: { marginBottom: '6px' },
-  beforeAfter: { fontSize: '13px', color: '#333', fontFamily: FONT, lineHeight: 1.4, overflowWrap: 'anywhere' },
-  baLabel: { color: '#999', fontSize: '12px' },
   comment: { fontSize: '14px', color: '#444', fontFamily: FONT, lineHeight: 1.45, marginTop: '4px', overflowWrap: 'anywhere', wordBreak: 'break-word' },
   metaRow: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '8px' },
   metaAuthor: { fontSize: '12px', color: '#666', fontFamily: FONT },
@@ -565,9 +526,6 @@ const styles = {
   reply: {},
   replyEdit: { display: 'flex', flexDirection: 'column', gap: '6px' },
   replyBox: { marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' },
-  ownerControls: { marginTop: '12px', borderTop: '1px solid #ece8e0', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' },
-  ownerButtons: { display: 'flex', gap: '8px', flexWrap: 'wrap' },
-  ownerBtn: { fontSize: '12px', color: '#333', cursor: 'pointer', fontFamily: FONT, border: '1px solid #d4d0c8', background: 'white', padding: '5px 12px', borderRadius: '3px' },
   muted: { fontSize: '13px', color: '#999', fontFamily: FONT },
   error: { fontSize: '12px', color: '#c44', fontFamily: FONT, marginTop: '6px' },
 };

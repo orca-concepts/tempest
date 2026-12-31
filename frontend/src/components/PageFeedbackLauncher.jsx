@@ -26,6 +26,7 @@ const PageFeedbackLauncher = ({
   isGuest = false,
   onRequestLogin,
   onChanged,
+  onFeedbackAccepted,
   // Phase 72e-2: inbox navigation can request this page's panel be opened.
   autoOpen = false,
   onAutoOpenConsumed,
@@ -87,6 +88,7 @@ const PageFeedbackLauncher = ({
           onRequestLogin={onRequestLogin}
           onClose={() => setOpen(false)}
           onChanged={handleChanged}
+          onAccepted={onFeedbackAccepted}
         />
       )}
     </>

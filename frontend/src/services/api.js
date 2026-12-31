@@ -297,6 +297,12 @@ export const feedbackAPI = {
   setStatus: (id, status, reply) =>
     api.post(`/feedback/${id}/status`, { status, ...(reply ? { reply } : {}) }),
 
+  // Phase 86a: accept a rewording / answer-change suggestion. seen = the "Now" values
+  // the owner saw ({ name } or the changed answer fields); affirmed required for a new
+  // address; reply optional.
+  accept: (id, { seen, affirmed, reply }) =>
+    api.post(`/feedback/${id}/accept`, { seen, ...(affirmed ? { affirmed } : {}), ...(reply ? { reply } : {}) }),
+
   hide: (id, hidden) =>
     api.post(`/feedback/${id}/hide`, { hidden }),
 

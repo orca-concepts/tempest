@@ -3,6 +3,7 @@ import { votesAPI } from '../services/api';
 import LinkCard from './LinkCard';
 import LinkifiedText from './LinkifiedText';
 import OrcidBadge from './OrcidBadge';
+import { LINK_AFFIRMATION } from '../config/constants';
 
 // Phase 72f: the in-card / own-page link section for OPEN communities. It replaces
 // the former side links panel in children view. Collapsed it shows the question's
@@ -309,9 +310,7 @@ const CardLinksSection = ({
       {addError && <div style={styles.formError}>{addError}</div>}
       <label style={styles.affirmLabel}>
         <input type="checkbox" checked={affirmed} onChange={(e) => setAffirmed(e.target.checked)} style={styles.affirmCheckbox} />
-        <span style={styles.affirmText}>
-          I affirm this URL points to content that is publicly available through legitimate means (e.g., open access publication, the publisher's website, an institutional or preprint repository), and that posting this link does not violate any agreement, embargo, or known prohibition.
-        </span>
+        <span style={styles.affirmText}>{LINK_AFFIRMATION}</span>
       </label>
       <div style={styles.formButtons}>
         <button

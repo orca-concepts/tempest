@@ -9,6 +9,7 @@ const { loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
 const { loadSamePaperCounts, loadSamePaperQuestions, shapeQuestionRows } = require('../utils/samePaperReads');
 const graphLinkReads = require('../utils/graphLinkReads');
 const changeHistory = require('../utils/changeHistory');
+const applyEdits = require('../utils/applyEdits');
 const { namesForIds } = require('../utils/legalVisibility');
 
 // Phase 72b: validate an answer's publication date. Accepts a strict YYYY-MM-DD
@@ -2662,57 +2663,29 @@ const votesController = {
       // row, so a concurrent edit of another field is preserved. before/after record
       // the changed fields only; a no-op edit writes no event (Rule 4). Responses and
       // error codes are unchanged.
+      // Phase 86a: the lock + recheck + write + record is now applyEdits.applyAnswerEdit,
+      // shared with the feedback "Accept" endpoint. `provided` carries only the fields
+      // this request resolved to apply; a key's presence means "set it".
+      const provided = {};
+      if (urlProvided) provided.url = newUrl;
+      if (title !== undefined) provided.title = newTitle;
+      if (comment !== undefined) provided.comment = newComment;
+      if (publishedOn !== undefined) provided.publishedOn = newPublishedOn;
+      if (publisher !== undefined) provided.publisher = newPublisher;
+
       const client = await pool.connect();
       let updated;
       try {
         await client.query('BEGIN');
-        const curRes = await client.query(
-          `SELECT edge_id, url, title, comment, legal_hold,
-                  to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher
-             FROM concept_links WHERE id = $1 FOR UPDATE`,
-          [linkId]
-        );
-        if (curRes.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Answer not found' }); }
-        const cur = curRes.rows[0];
-        if (cur.legal_hold) { await client.query('ROLLBACK'); return res.status(403).json({ error: 'This answer is held for legal reasons and cannot be edited.', code: 'legal_hold' }); }
-
-        const finalUrl = urlProvided ? newUrl : cur.url;
-        const finalTitle = (title !== undefined) ? newTitle : cur.title;
-        const finalComment = (comment !== undefined) ? newComment : cur.comment;
-        const finalPublishedOn = (publishedOn !== undefined) ? newPublishedOn : cur.published_on;
-        const finalPublisher = (publisher !== undefined) ? newPublisher : cur.publisher;
-
-        const beforeFields = {};
-        const afterFields = {};
-        if (finalUrl !== cur.url) { beforeFields.url = cur.url; afterFields.url = finalUrl; }
-        if (finalTitle !== cur.title) { beforeFields.title = cur.title; afterFields.title = finalTitle; }
-        if ((finalComment || null) !== (cur.comment || null)) { beforeFields.comment = cur.comment; afterFields.comment = finalComment; }
-        if (finalPublishedOn !== cur.published_on) { beforeFields.publishedOn = cur.published_on; afterFields.publishedOn = finalPublishedOn; }
-        if ((finalPublisher || null) !== (cur.publisher || null)) { beforeFields.publisher = cur.publisher; afterFields.publisher = finalPublisher; }
-        const anyChange = Object.keys(afterFields).length > 0;
-
-        updated = await client.query(
-          `UPDATE concept_links
-              SET url = $2, title = $3, comment = $4, published_on = $5, publisher = $6, updated_at = CURRENT_TIMESTAMP
-            WHERE id = $1
-            RETURNING id, edge_id, url, title, comment, updated_at,
-                      to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
-          [linkId, finalUrl, finalTitle, finalComment, finalPublishedOn, finalPublisher]
-        );
-        if (anyChange) {
-          const eRow = (await client.query(
-            'SELECT e.graph_path, e.child_id, c.name FROM edges e JOIN concepts c ON c.id = e.child_id WHERE e.id = $1',
-            [cur.edge_id]
-          )).rows[0];
-          const rec = changeHistory.startBatch(client, { communityId: community.id, userId, source: 'user', action: 'edit_answer' });
-          rec.add({
-            kind: 'answer_edited', conceptId: eRow.child_id, edgeId: cur.edge_id, linkId,
-            path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
-            before: beforeFields, after: afterFields,
-          });
-          await rec.flush();
+        const result = await applyEdits.applyAnswerEdit(client, {
+          linkId, communityId: community.id, userId, action: 'edit_answer', provided,
+        });
+        if (!result.ok) {
+          await client.query('ROLLBACK');
+          return res.status(result.status).json({ error: result.error, code: result.code });
         }
         await client.query('COMMIT');
+        updated = result.row;
       } catch (e) {
         await client.query('ROLLBACK');
         throw e;
@@ -2720,7 +2693,7 @@ const votesController = {
         client.release();
       }
 
-      const row = updated.rows[0];
+      const row = updated;
       res.json({
         message: 'Answer updated',
         webLink: {

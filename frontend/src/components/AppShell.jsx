@@ -344,6 +344,19 @@ const AppShell = () => {
     setRenamedConcept({ conceptId: cid, newName, nonce: Date.now() });
   }, [isGuest]);
 
+  // Phase 86a: an owner accepted a feedback suggestion. A rewording fires the same
+  // signal as a rename by hand (tab labels + a reload of mounted tabs showing that
+  // question). An answer change has no rename, so broadcast a reload for the affected
+  // concept (newName null leaves labels untouched; Concept/Root reload on a concept
+  // match). Either way, leaving the inbox then shows the changed page.
+  const handleFeedbackAccepted = useCallback((info) => {
+    if (info && info.renamed && info.renamed.conceptId != null && info.renamed.name != null) {
+      handleConceptRenamed(info.renamed.conceptId, info.renamed.name);
+    } else if (info && info.conceptId != null) {
+      setRenamedConcept({ conceptId: Number(info.conceptId), newName: null, nonce: Date.now() });
+    }
+  }, [handleConceptRenamed]);
+
   // Phase 39b: Combo subscriptions (persistent combo tabs)
   const [comboSubscriptions, setComboSubscriptions] = useState([]);
 
@@ -2295,6 +2308,7 @@ const AppShell = () => {
               communityId={feedbackInbox}
               onBack={handleCloseInbox}
               onNavigate={handleInboxNavigate}
+              onAccepted={handleFeedbackAccepted}
             />
           )}
 
@@ -2382,6 +2396,7 @@ const AppShell = () => {
                         editMode={editMode}
                         onToggleEditMode={() => setEditMode((v) => !v)}
                         onConceptRenamed={handleConceptRenamed}
+                        onFeedbackAccepted={handleFeedbackAccepted}
                         renamedConcept={renamedConcept}
                         onOpenGraph={handleOpenGraph}
                         onOpenVotes={handleOpenVotes}
@@ -2416,6 +2431,7 @@ const AppShell = () => {
                         editMode={editMode}
                         onToggleEditMode={() => setEditMode((v) => !v)}
                         onConceptRenamed={handleConceptRenamed}
+                        onFeedbackAccepted={handleFeedbackAccepted}
                         renamedConcept={renamedConcept}
                         onOpenGraph={handleOpenGraph}
                         onOpenVotes={handleOpenVotes}

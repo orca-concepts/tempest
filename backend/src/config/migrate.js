@@ -1260,6 +1260,14 @@ const createTables = async () => {
     // `reason` is. From the import file's `cause` field; not written by owner actions.
     await client.query(`ALTER TABLE change_events ADD COLUMN IF NOT EXISTS cause VARCHAR(12);`);
 
+    // Phase 86a: an owner "accepts" a feedback suggestion and the graph changes at
+    // once. applied_at records when, applied_batch_id links to the change_batch the
+    // accept wrote (ON DELETE SET NULL — the history outlives the link). Both stay
+    // NULL for "Mark incorporated" and for everything decided before this phase.
+    // Placed after change_batches is created (above), which applied_batch_id references.
+    await client.query(`ALTER TABLE feedback_items ADD COLUMN IF NOT EXISTS applied_at TIMESTAMP;`);
+    await client.query(`ALTER TABLE feedback_items ADD COLUMN IF NOT EXISTS applied_batch_id INTEGER REFERENCES change_batches(id) ON DELETE SET NULL;`);
+
     // ============================================================
     // Phase 85a: links inside the graph, and approaches (colour groups).
     // These reference import_sources, edges and concept_links, so they must come

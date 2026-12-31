@@ -73,6 +73,9 @@ const ConceptGrid = ({
   showFeedback = false,
   currentUserId = null,
   onFeedbackChanged,
+  // Phase 86a: an owner accepted a suggestion → bubble to AppShell (tab labels + a
+  // reload of mounted tabs showing the question).
+  onFeedbackAccepted,
   // Phase 72e-2: inbox navigation can request a specific card's feedback panel.
   autoOpenFeedbackEdgeId = null,
   onFeedbackAutoOpened,
@@ -664,6 +667,7 @@ const ConceptGrid = ({
             onRequestLogin={onRequestLogin}
             onClose={() => setFeedbackEdgeId(null)}
             onChanged={onFeedbackChanged || onAnswersChanged}
+            onAccepted={onFeedbackAccepted}
           />
         );
       })()}

@@ -16,6 +16,8 @@ const pool = require('../config/database');
 const crypto = require('crypto');
 const communityAccess = require('../utils/communityAccess');
 const safeBrowsing = require('../utils/safeBrowsing');
+const applyEdits = require('../utils/applyEdits');
+const feedbackPlan = require('../utils/feedbackPlan');
 
 const KINDS = new Set([
   'edit_question', 'edit_answer', 'new_child', 'general',
@@ -309,6 +311,7 @@ function shapeItems(itemRows, { repliesByItem, nodesByItem, userId, canModerate,
       snapshot: row.snapshot,
       comment: row.comment,
       status: row.status,
+      applied: !!row.applied_at,
       author: authorOf(row),
       voteCount: row.vote_count,
       userVoted: !!row.user_voted,
@@ -358,17 +361,44 @@ async function redactRemovedSnapshots(rows) {
     for (const r of lr.rows) removedLink.add(r.id);
   }
   for (const row of rows) {
-    const snap = row.snapshot;
-    if (!snap || typeof snap !== 'object') continue;
     const qRemoved = row.edge_id != null && removedEdge.has(row.edge_id);
     const lRemoved = row.target_link_id != null && removedLink.has(row.target_link_id);
-    if (qRemoved && 'questionText' in snap) snap.questionText = 'Removed question';
-    if ((qRemoved || lRemoved) && snap.answer && typeof snap.answer === 'object') {
-      if ('title' in snap.answer) snap.answer.title = 'Removed';
-      if ('url' in snap.answer) snap.answer.url = 'Removed';
-      if ('comment' in snap.answer) snap.answer.comment = 'Removed';
+    // Phase 86a: mark the row so the caller withholds its decision too.
+    if (qRemoved || lRemoved) row._removed = true;
+    const snap = row.snapshot;
+    if (snap && typeof snap === 'object') {
+      if (qRemoved && 'questionText' in snap) snap.questionText = 'Removed question';
+      if ((qRemoved || lRemoved) && snap.answer && typeof snap.answer === 'object') {
+        if ('title' in snap.answer) snap.answer.title = 'Removed';
+        if ('url' in snap.answer) snap.answer.url = 'Removed';
+        if ('comment' in snap.answer) snap.answer.comment = 'Removed';
+      }
+    }
+    // Phase 86a: the reader's proposed text is also withheld when the target is
+    // legally removed (the stored row is never changed — a restore brings it back).
+    const prop = row.proposal;
+    if (prop && typeof prop === 'object') {
+      if (qRemoved && 'name' in prop) prop.name = 'Removed question';
+      if (qRemoved || lRemoved) {
+        for (const f of ['title', 'url', 'comment', 'publisher']) if (f in prop) prop[f] = 'Removed';
+      }
     }
   }
+}
+
+// Phase 86a: attach `decision` (the accept plan) to open items for a community owner.
+// `rows` are the raw item rows (carrying edge_id, kind, target_link_id, proposal,
+// snapshot). A legally-removed item (flagged by redactRemovedSnapshots) gets no
+// decision. Returns a Map id → decision. One batched planDecisions call.
+async function decisionsForOwner(rows, isCommunityOwner) {
+  const out = new Map();
+  if (!isCommunityOwner) return out;
+  const open = rows.filter((r) => r.status === 'open' && !r._removed
+    && (r.kind === 'edit_question' || r.kind === 'edit_answer' || r.kind === 'general' || r.kind === 'new_child'));
+  if (open.length === 0) return out;
+  const plans = await feedbackPlan.planDecisions(open);
+  for (const r of open) if (plans.has(r.id)) out.set(r.id, plans.get(r.id));
+  return out;
 }
 
 const feedbackController = {
@@ -388,16 +418,15 @@ const feedbackController = {
       }
 
       const userId = req.user ? req.user.userId : -1;
-      const canModerate = req.user
-        ? (isSiteAdmin(userId) || await communityAccess.isOwner(edge.community_id, userId))
-        : false;
+      const isCommunityOwner = req.user ? await communityAccess.isOwner(edge.community_id, userId) : false;
+      const canModerate = req.user ? (isSiteAdmin(userId) || isCommunityOwner) : false;
       const archived = !!edge.deleted_at;
 
       // Card feedback excludes new_child (branch) suggestions — those live on the
       // page-level panel (GET /page), not on the card whose edge they share.
       const itemsResult = await pool.query(
         `SELECT fi.id, fi.kind, fi.target_link_id, fi.target_edge_id, fi.proposal, fi.snapshot,
-                fi.comment, fi.status, fi.is_hidden, fi.author_id, fi.created_at, fi.updated_at,
+                fi.comment, fi.status, fi.is_hidden, fi.applied_at, fi.author_id, fi.created_at, fi.updated_at,
                 u.username AS author_username, u.orcid_id AS author_orcid_id,
                 (SELECT COUNT(*) FROM feedback_votes fv WHERE fv.feedback_id = fi.id)::int AS vote_count,
                 ($2 <> -1 AND EXISTS (SELECT 1 FROM feedback_votes fv WHERE fv.feedback_id = fi.id AND fv.user_id = $2)) AS user_voted
@@ -416,11 +445,17 @@ const feedbackController = {
       await redactRemovedSnapshots(itemsResult.rows);
       const items = shapeItems(itemsResult.rows, { repliesByItem, userId, canModerate, archived });
 
+      // Phase 86a: an owner gets a `decision` on each open item (what Accept would do).
+      // Archived cards are read-only, so no decision there.
+      const decisions = archived ? new Map() : await decisionsForOwner(itemsResult.rows, isCommunityOwner);
+      for (const item of items) if (decisions.has(item.id)) item.decision = decisions.get(item.id);
+
       res.json({
         edgeId: eid,
         communityMode: edge.mode,
         archived,
         canModerate,
+        isOwner: isCommunityOwner,
         questionText: edge.concept_name,
         items,
       });
@@ -607,9 +642,8 @@ const feedbackController = {
       }
 
       const userId = req.user ? req.user.userId : -1;
-      const canModerate = req.user
-        ? (isSiteAdmin(userId) || await communityAccess.isOwner(cid, userId))
-        : false;
+      const isCommunityOwner = req.user ? await communityAccess.isOwner(cid, userId) : false;
+      const canModerate = req.user ? (isSiteAdmin(userId) || isCommunityOwner) : false;
 
       // $1 = userId, $2 = communityId, $3 = parentEdgeId (only bound when present,
       // so Postgres never has to type an unused NULL parameter on the root list).
@@ -619,7 +653,7 @@ const feedbackController = {
       const params = hasParent ? [userId, cid, parentEdgeId] : [userId, cid];
       const itemsResult = await pool.query(
         `SELECT fi.id, fi.kind, fi.target_link_id, fi.target_edge_id, fi.proposal, fi.snapshot,
-                fi.comment, fi.status, fi.is_hidden, fi.author_id, fi.created_at, fi.updated_at,
+                fi.comment, fi.status, fi.is_hidden, fi.applied_at, fi.author_id, fi.created_at, fi.updated_at,
                 u.username AS author_username, u.orcid_id AS author_orcid_id,
                 (SELECT COUNT(*) FROM feedback_votes fv WHERE fv.feedback_id = fi.id)::int AS vote_count,
                 ($1 <> -1 AND EXISTS (SELECT 1 FROM feedback_votes fv WHERE fv.feedback_id = fi.id AND fv.user_id = $1)) AS user_voted
@@ -637,12 +671,18 @@ const feedbackController = {
       await redactRemovedSnapshots(itemsResult.rows);
       const items = shapeItems(itemsResult.rows, { repliesByItem, nodesByItem, userId, canModerate, archived });
 
+      // Phase 86a: owner `decision` on open items (new_child suggestions plan to
+      // 'done' — Accept for those is 86b).
+      const decisions = archived ? new Map() : await decisionsForOwner(itemsResult.rows, isCommunityOwner);
+      for (const item of items) if (decisions.has(item.id)) item.decision = decisions.get(item.id);
+
       res.json({
         communityId: cid,
         communityMode: comm.mode,
         parentEdgeId: hasParent ? parentEdgeId : null,
         archived,
         canModerate,
+        isOwner: isCommunityOwner,
         items,
       });
     } catch (error) {
@@ -667,7 +707,7 @@ const feedbackController = {
 
       const statusFilter = req.query.status;
       const result = await pool.query(
-        `SELECT fi.id, fi.kind, fi.edge_id, fi.target_link_id, fi.snapshot, fi.comment, fi.status, fi.is_hidden,
+        `SELECT fi.id, fi.kind, fi.edge_id, fi.target_link_id, fi.proposal, fi.snapshot, fi.comment, fi.status, fi.is_hidden, fi.applied_at,
                 fi.author_id, fi.created_at, fi.updated_at,
                 u.username AS author_username, u.orcid_id AS author_orcid_id,
                 e.graph_path, e.child_id, e.deleted_at,
@@ -681,8 +721,21 @@ const feedbackController = {
       );
 
       // Security sweep (item 5): the inbox lists every item, including those on a
-      // legally-removed question — redact their snapshot text (not the stored row).
+      // legally-removed question — redact their snapshot and proposal text (not the
+      // stored row). Also flags row._removed so no decision leaks (Phase 86a).
       await redactRemovedSnapshots(result.rows);
+
+      // Phase 86a: the inbox is where owners decide, so it carries the suggested
+      // questions (new_child) and the accept `decision` for open items. The inbox is
+      // owners-only (checked above), so decisions are always computed here.
+      const newChildIds = result.rows.filter((r) => r.kind === 'new_child' && !r.deleted_at).map((r) => r.id);
+      const nodesByItem = await loadSuggestedNodesByItem(newChildIds);
+      const decisions = new Map();
+      const openForDecision = result.rows.filter((r) => !r.deleted_at && r.status === 'open' && !r._removed);
+      if (openForDecision.length) {
+        const plans = await feedbackPlan.planDecisions(openForDecision);
+        for (const r of openForDecision) if (plans.has(r.id)) decisions.set(r.id, plans.get(r.id));
+      }
 
       const counts = { open: 0, incorporated: 0, declined: 0, archived: 0, total: 0 };
       const all = result.rows.map((row) => {
@@ -713,8 +766,10 @@ const feedbackController = {
           id: row.id,
           kind: row.kind,
           snapshot: row.snapshot,
+          proposal: row.proposal,
           comment: row.comment,
           status: row.status,
+          applied: !!row.applied_at,
           archived,
           isHidden: row.is_hidden,
           author: authorOf(row),
@@ -722,6 +777,8 @@ const feedbackController = {
           createdAt: row.created_at,
           updatedAt: row.updated_at,
           nav,
+          ...(row.kind === 'new_child' ? { nodes: nodesByItem.get(row.id) || [] } : {}),
+          ...(decisions.has(row.id) ? { decision: decisions.get(row.id) } : {}),
         };
       });
 
@@ -1082,6 +1139,182 @@ const feedbackController = {
       res.json({ message: 'Status updated' });
     } catch (error) {
       console.error('Error setting feedback status:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // POST /api/feedback/:id/accept — Phase 86a. Owners only. Applies the change a
+  // rewording or answer-change suggestion proposes (exactly what the owner saw), in
+  // one transaction, records it in the change history with action 'accept_feedback',
+  // sets the status to incorporated with applied_at/applied_batch_id, and posts the
+  // optional reply. Comments and new questions use "Mark incorporated" instead.
+  // Body: { seen, affirmed?, reply? }. `seen` holds the "Now" values the owner saw;
+  // if the live text has moved on, nothing is written (409 changed_meanwhile).
+  acceptFeedback: async (req, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (!id || isNaN(id)) return res.status(400).json({ error: 'Invalid id' });
+      const userId = req.user.userId;
+      const { seen, affirmed, reply } = req.body;
+
+      const r = await pool.query(
+        `SELECT fi.id, fi.community_id, fi.edge_id, fi.kind, fi.target_link_id,
+                fi.proposal, fi.snapshot, fi.status, fi.is_hidden,
+                e.child_id, e.deleted_at
+           FROM feedback_items fi
+           LEFT JOIN edges e ON e.id = fi.edge_id
+          WHERE fi.id = $1`,
+        [id]
+      );
+      if (r.rows.length === 0) return res.status(404).json({ error: 'Feedback not found' });
+      const item = r.rows[0];
+
+      // Owners only — not contributors, not the site admin.
+      if (!(await communityAccess.isOwner(item.community_id, userId))) {
+        return res.status(403).json({ error: 'Only community owners can accept a suggestion.', code: 'curated_owner_only' });
+      }
+      if (item.kind !== 'edit_question' && item.kind !== 'edit_answer') {
+        return res.status(400).json({ error: 'There is no change Orca can apply for this suggestion.', code: 'nothing_to_apply' });
+      }
+      if (item.edge_id != null && item.deleted_at) {
+        return res.status(409).json({ error: 'This question has been removed; its feedback is archived.', code: 'archived' });
+      }
+      if (item.is_hidden) return res.status(409).json({ error: 'This suggestion is hidden. Show it again before accepting.', code: 'hidden' });
+      if (item.status !== 'open') return res.status(409).json({ error: 'This suggestion is not open.', code: 'not_open' });
+
+      // Plan — the same code the reads use.
+      const plans = await feedbackPlan.planDecisions([item]);
+      const plan = plans.get(item.id);
+      if (plan && plan.blocked) {
+        return res.status(409).json({ error: plan.blocked.message, code: plan.blocked.code });
+      }
+      if (!plan || plan.action !== 'accept') {
+        return res.status(400).json({ error: 'There is nothing to apply.', code: 'nothing_to_apply' });
+      }
+      if (plan.needsAffirm && !(affirmed === true || affirmed === 'true')) {
+        return res.status(400).json({ error: 'Please affirm the URL before accepting.', code: 'affirm_required' });
+      }
+
+      // Safe Browsing on a new address, outside the transaction.
+      let newUrl = null;
+      if (item.kind === 'edit_answer' && plan.changes.some((c) => c.field === 'url')) {
+        newUrl = String(item.proposal.url).trim();
+        const sb = await safeBrowsing.checkUrl(newUrl);
+        if (!sb.safe) {
+          const urlHash = crypto.createHash('sha256').update(newUrl.toLowerCase()).digest('hex');
+          await pool.query(
+            `INSERT INTO safe_browsing_rejections (attempted_by_user_id, url_hash, threat_types, source)
+             VALUES ($1, $2, $3, $4)`,
+            [userId, urlHash, sb.threats, 'feedback']
+          );
+          return res.status(403).json({ error: 'This URL was flagged by Google Safe Browsing and cannot be posted.', code: 'unsafe_url' });
+        }
+      }
+
+      const replyBody = reply != null ? String(reply).trim() : '';
+      if (replyBody.length > MAX_COMMENT) return res.status(400).json({ error: `Reply is too long (max ${MAX_COMMENT} characters).`, code: 'body_too_long' });
+
+      const seenObj = seen && typeof seen === 'object' ? seen : {};
+      const conceptId = item.child_id;
+      let renamed = null;
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        // Lock the item to serialize two owners (one wins; the other sees not_open).
+        const locked = await client.query('SELECT status, is_hidden FROM feedback_items WHERE id = $1 FOR UPDATE', [id]);
+        if (locked.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Feedback not found' }); }
+        if (locked.rows[0].is_hidden) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'This suggestion is hidden.', code: 'hidden' }); }
+        if (locked.rows[0].status !== 'open') { await client.query('ROLLBACK'); return res.status(409).json({ error: 'This suggestion is not open.', code: 'not_open' }); }
+
+        let batchId = null;
+
+        if (item.kind === 'edit_question') {
+          const newName = String(item.proposal.name).trim();
+          // Seen check: the live wording must match what the owner saw.
+          const liveNameRow = await client.query('SELECT name, legal_hold, community_id FROM concepts WHERE id = $1 FOR UPDATE', [conceptId]);
+          if (liveNameRow.rows.length === 0) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Question not found' }); }
+          const liveName = liveNameRow.rows[0].name;
+          if (Object.prototype.hasOwnProperty.call(seenObj, 'name') && (seenObj.name == null ? '' : String(seenObj.name)) !== (liveName == null ? '' : liveName)) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ error: 'The question changed since this was suggested.', code: 'changed_meanwhile' });
+          }
+          // Re-check the name clash inside the transaction (a clash could appear after the plan).
+          const clash = await client.query(
+            'SELECT id FROM concepts WHERE community_id = $1 AND LOWER(name) = LOWER($2) AND id <> $3',
+            [item.community_id, newName, conceptId]
+          );
+          if (clash.rows.length > 0) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ error: 'Another question in this community already has this name.', code: 'name_taken', conceptId: clash.rows[0].id });
+          }
+          const result = await applyEdits.applyRename(client, { conceptId, communityId: item.community_id, newName, userId, action: 'accept_feedback' });
+          if (!result.ok) { await client.query('ROLLBACK'); return res.status(result.status).json({ error: result.error, code: result.code }); }
+          batchId = result.batchId;
+          renamed = { conceptId, name: result.after };
+        } else {
+          // edit_answer: seen check against the locked answer, then apply only the
+          // reader-changed fields that still differ from the live answer.
+          const liveRow = await client.query(
+            `SELECT edge_id, url, title, comment, legal_hold,
+                    to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher
+               FROM concept_links WHERE id = $1 FOR UPDATE`,
+            [item.target_link_id]
+          );
+          if (liveRow.rows.length === 0) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'This answer has been removed since.', code: 'answer_removed' }); }
+          const live = liveRow.rows[0];
+          if (live.legal_hold) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'This is held for legal reasons.', code: 'legal_hold' }); }
+          // Seen check across the shown "Now" fields.
+          const liveMap = { url: live.url, title: live.title, comment: live.comment, publishedOn: live.published_on, publisher: live.publisher };
+          for (const k of ['url', 'title', 'comment', 'publishedOn', 'publisher']) {
+            if (!Object.prototype.hasOwnProperty.call(seenObj, k)) continue;
+            const seenVal = seenObj[k] == null ? '' : String(seenObj[k]);
+            const liveVal = liveMap[k] == null ? '' : String(liveMap[k]);
+            if (seenVal !== liveVal) {
+              await client.query('ROLLBACK');
+              return res.status(409).json({ error: 'The answer changed since this was suggested.', code: 'changed_meanwhile' });
+            }
+          }
+          // Apply only the reader-changed fields (plan.changes), resolved as editWebLink does.
+          const prop = item.proposal || {};
+          const provided = {};
+          for (const c of plan.changes) {
+            if (c.field === 'url') provided.url = newUrl != null ? newUrl : String(prop.url).trim();
+            else if (c.field === 'title') provided.title = String(prop.title).trim().substring(0, 255);
+            else if (c.field === 'comment') provided.comment = prop.comment != null && String(prop.comment).trim() ? String(prop.comment).trim() : null;
+            else if (c.field === 'publishedOn') provided.publishedOn = String(prop.publishedOn).trim();
+            else if (c.field === 'publisher') provided.publisher = String(prop.publisher).trim();
+          }
+          const result = await applyEdits.applyAnswerEdit(client, { linkId: item.target_link_id, communityId: item.community_id, userId, action: 'accept_feedback', provided });
+          if (!result.ok) { await client.query('ROLLBACK'); return res.status(result.status).json({ error: result.error, code: result.code }); }
+          batchId = result.batchId;
+        }
+
+        // Mark incorporated, stamp applied_*, post the optional owner reply.
+        await client.query(
+          `UPDATE feedback_items
+              SET status = 'incorporated', status_by = $2, status_at = CURRENT_TIMESTAMP,
+                  applied_at = CURRENT_TIMESTAMP, applied_batch_id = $3, updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1`,
+          [id, userId, batchId]
+        );
+        if (replyBody) {
+          await client.query(
+            'INSERT INTO feedback_replies (feedback_id, author_id, is_owner_reply, body) VALUES ($1, $2, true, $3)',
+            [id, userId, replyBody]
+          );
+        }
+        await client.query('COMMIT');
+      } catch (txErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw txErr;
+      } finally {
+        client.release();
+      }
+
+      res.json({ message: 'Accepted', kind: item.kind, conceptId, renamed });
+    } catch (error) {
+      console.error('Error accepting feedback:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },

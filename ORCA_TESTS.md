@@ -2609,4 +2609,80 @@ checks, all passing; screenshots in `backend/email-preview/85d/`.
 - [ ] Delete a question and open another question page at once, before the reload has answered: the new
   page keeps its own questions
 
+## Phase 86a — Accept a rewording / answer change from the feedback inbox and panels
+
+Scripted API coverage lives in `backend/phase86a-test.js` (32 checks, all passing),
+which spawns its OWN backend (`phase86a-launch.js`, stubbing Safe Browsing to flag
+`unsafe-sentinel` URLs and neutralising the per-user limiters) on PORT 5096, builds
+throwaway users/communities/graphs with SQL and the real HTTP endpoints, uses real
+question/answer text from `..\question-extraction\tmp-out\orca-import-sample.json`,
+then cleans up every row. Re-run: `node phase86a-test.js` (5096 free; dev DB migrated).
+The phase73 (49), 75c (30), 77 (46), 78a (57), 78b (47), 79a (42), 80b (106), 80c (66),
+82 (68), 84 (64), 85a (64), 85b (54), 85d (59) and security (71) suites still pass;
+`frontend/ npm run build` passes. Owner-only; curated communities only. No change to
+the importer, the Terms, the Privacy Policy or InfoPage.
+
+### 86a-1 — Schema and shared write core
+- [ ] `npm run migrate` runs twice cleanly; `feedback_items` has `applied_at TIMESTAMP`
+  and `applied_batch_id INTEGER REFERENCES change_batches(id) ON DELETE SET NULL`
+- [ ] `utils/applyEdits.js` (`applyRename`, `applyAnswerEdit`) holds the lock + legal
+  recheck + write + change-history record of a rename and an answer edit, inside the
+  caller's transaction; `renameConcept`, `editWebLink` and the Accept endpoint all use
+  it, so the same change by hand and by Accept records the identical event (before,
+  after, path, text). `renameConcept`/`editWebLink` responses and error codes are
+  unchanged
+
+### 86a-2 — The plan (`utils/feedbackPlan.js`)
+- [ ] `planDecisions(items)` returns a plan per item `{ action, blocked, changes,
+  changedSince, alreadyThere, places, needsAffirm }` in a FIXED number of queries (1 and
+  30 items use the same count)
+- [ ] For an answer, a field counts as a reader change only if the proposal differs from
+  the snapshot (trimmed, empty equals missing); the "Now → Suggested" for each change is
+  the live value → the proposal
+- [ ] Special cases: changedSince (snapshot differs from live, Accept still works);
+  alreadyThere (live equals the suggestion exactly → Mark incorporated); answer with no
+  reader change (only a comment); name_taken (another concept has the wording, no
+  Accept); places > 1 (a concept in several placements, all change); answer removed
+  (blocked); legal hold on the question or answer (blocked)
+
+### 86a-3 — The accept endpoint (`POST /api/feedback/:id/accept`, owners only)
+- [ ] A rewording: the concept gets the new text in every placement, one `accept_feedback`
+  batch with one `question_reworded` per placement, status `incorporated`, `applied_at`
+  and `applied_batch_id` set, the optional reply posted
+- [ ] An answer change: the form sends all five fields; only the two that differ from the
+  snapshot are applied; a third field an owner changed by hand before accepting keeps the
+  hand change; a comment taken away is removed; a new address needs the affirmation (400
+  `affirm_required` without it) and is Safe-Browsing-checked (403 `unsafe_url`)
+- [ ] `seen` out of date → 409 `changed_meanwhile`, nothing written (not the status, the
+  reply, or any batch); two owners accepting at once → one 200, one 409 `not_open`, one
+  batch
+- [ ] Codes: 403 `curated_owner_only` (reader, the author, a contributor, the site admin
+  who is not an owner), 401 (guest); 409 `archived` / `hidden` / `not_open` /
+  `name_taken` / `answer_removed` / `legal_hold` / `changed_meanwhile`; 400
+  `nothing_to_apply` (comment, new question, already there) / `affirm_required`
+- [ ] `decision` is returned on open items only to a community owner (not a reader, the
+  author, a contributor, the site admin, or a guest); the inbox also returns `proposal`
+  and the suggested questions; legally-removed text is withheld from `proposal` and
+  `decision` as from the snapshot
+- [ ] After accepting, re-importing the same file keeps the accepted text with no
+  conflict; a file that also changes that question lists a conflict and keeps Orca's text
+- [ ] "What changed" shows the rewording and the edited answer; the owner's data export
+  lists the `accept_feedback` batch
+
+### 86a-4 — Interface (build + browser)
+- [ ] `components/FeedbackDecision.jsx` (with `utils/wordDiff.js`) shows the block in the
+  inbox, a card's panel and a page's panel: Now / Suggested with changed words
+  underlined (not coloured), only the differing answer fields, the special-case notes,
+  the affirmation when the address changes, and Accept / Decline / Mark incorporated /
+  Reply / (inbox) Open the question; after a decision the item stays and says what
+  happened
+- [ ] The affirmation sentence is one shared constant (`LINK_AFFIRMATION`) used by
+  `CardAnswerSection`, `CardLinksSection` and `FeedbackDecision`
+- [ ] For everyone, an answer suggestion lists only the fields that differ from the
+  snapshot
+- [ ] After an accepted rewording, the new text shows in open tabs and their names (the
+  rename-by-hand signal); leaving the inbox shows the changed page; all controls are
+  `<button>`s, inline styles with explicit fontFamily, no colored buttons, emoji or
+  italics; `npm run build` passes
+
 **END OF TESTING CHECKLIST**

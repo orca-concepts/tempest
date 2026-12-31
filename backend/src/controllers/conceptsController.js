@@ -8,6 +8,7 @@ const graphLinkReads = require('../utils/graphLinkReads');
 const approachReads = require('../utils/approachReads');
 const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
 const changeHistory = require('../utils/changeHistory');
+const applyEdits = require('../utils/applyEdits');
 const { findLegallySuppressedConceptIds, isConceptLegallySuppressed, namesForIds } = require('../utils/legalVisibility');
 
 // Phase 74b: attach tagValueIds (edges) and per-answer tagValueIds (links) to a
@@ -2839,40 +2840,23 @@ const conceptsController = {
       // renameConcept is curated-only, so no mode check is needed. Responses and
       // error codes are unchanged (the pre-transaction legal_hold / clash checks are
       // kept as a fast path; this is the authoritative recheck).
+      // Phase 86a: the lock + recheck + write + record is now applyEdits.applyRename,
+      // shared with the feedback "Accept" endpoint so a rename by Accept and by hand
+      // write the identical event.
       const client = await pool.connect();
       let updated;
       try {
         await client.query('BEGIN');
-        const curRow = await client.query('SELECT name, legal_hold FROM concepts WHERE id = $1 FOR UPDATE', [conceptId]);
-        if (curRow.rows.length === 0) {
+        const result = await applyEdits.applyRename(client, {
+          conceptId, communityId: concept.community_id, newName: trimmed,
+          userId: req.user.userId, action: 'rename',
+        });
+        if (!result.ok) {
           await client.query('ROLLBACK');
-          return res.status(404).json({ error: 'Concept not found' });
-        }
-        const cur = curRow.rows[0];
-        if (cur.legal_hold) {
-          await client.query('ROLLBACK');
-          return res.status(403).json({ error: 'This question has been held for legal reasons and cannot be renamed.', code: 'legal_hold' });
-        }
-        const nameChanged = cur.name !== trimmed;
-        updated = await client.query(
-          'UPDATE concepts SET name = $1 WHERE id = $2 RETURNING id, name',
-          [trimmed, conceptId]
-        );
-        if (nameChanged) {
-          const placements = await client.query(
-            `SELECT id AS edge_id, graph_path, child_id FROM edges
-              WHERE child_id = $1 AND is_hidden = false AND deleted_at IS NULL`,
-            [conceptId]
-          );
-          const rec = changeHistory.startBatch(client, { communityId: concept.community_id, userId: req.user.userId, source: 'user', action: 'rename' });
-          for (const p of placements.rows) {
-            // change_events.path = graph_path || child_id (root-to-this inclusive).
-            const path = [...(p.graph_path || []), p.child_id];
-            rec.add({ kind: 'question_reworded', conceptId, edgeId: p.edge_id, path, questionText: trimmed, before: { text: cur.name }, after: { text: trimmed } });
-          }
-          await rec.flush();
+          return res.status(result.status).json({ error: result.error, code: result.code });
         }
         await client.query('COMMIT');
+        updated = result.concept;
       } catch (e) {
         await client.query('ROLLBACK');
         throw e;
@@ -2880,7 +2864,7 @@ const conceptsController = {
         client.release();
       }
 
-      res.json({ message: 'Question renamed', concept: updated.rows[0] });
+      res.json({ message: 'Question renamed', concept: updated });
     } catch (error) {
       console.error('Error renaming concept:', error);
       res.status(500).json({ error: 'Internal server error' });

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { feedbackAPI } from '../services/api';
 import LinkifiedText from './LinkifiedText';
 import OrcidBadge from './OrcidBadge';
+import FeedbackDecision from './FeedbackDecision';
 
 // Phase 72e-2: page-level reader feedback for a curated page — branch (new_child)
 // suggestions. A modal overlay (Escape closes, portal to body so it stacks above
@@ -176,12 +177,11 @@ const NodeView = ({ node, depth }) => (
 
 const timeStr = (d) => { try { return new Date(d).toLocaleDateString(); } catch { return ''; } };
 
-const BranchItem = ({ item, isOwner, canModerate, onChanged, isGuest, onRequestLogin }) => {
+const BranchItem = ({ item, isOwner, canModerate, onChanged, onPageRefresh, onAccepted, isGuest, onRequestLogin, onStale }) => {
   const [showReply, setShowReply] = useState(false);
   const [replyBody, setReplyBody] = useState('');
   const [editingReplyId, setEditingReplyId] = useState(null);
   const [replyEditBody, setReplyEditBody] = useState('');
-  const [statusReply, setStatusReply] = useState('');
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -198,7 +198,6 @@ const BranchItem = ({ item, isOwner, canModerate, onChanged, isGuest, onRequestL
 
   const vote = () => run(() => feedbackAPI.vote(item.id));
   const del = () => run(() => feedbackAPI.remove(item.id));
-  const setStatus = (status) => run(async () => { await feedbackAPI.setStatus(item.id, status, statusReply.trim() || undefined); setStatusReply(''); });
   const hide = (hidden) => run(() => feedbackAPI.hide(item.id, hidden));
   const postReply = () => run(async () => { await feedbackAPI.addReply(item.id, replyBody.trim()); setReplyBody(''); setShowReply(false); });
   const editReply = (replyId) => run(async () => { await feedbackAPI.editReply(replyId, replyEditBody.trim()); setEditingReplyId(null); setReplyEditBody(''); });
@@ -323,15 +322,20 @@ const BranchItem = ({ item, isOwner, canModerate, onChanged, isGuest, onRequestL
         </div>
       )}
 
+      {/* Phase 86a: owner decision block. A new-question suggestion has no change Orca
+          can apply yet (86b), so the block offers "Mark incorporated" / Decline. */}
       {isOwner && (
-        <div style={styles.ownerControls}>
-          <textarea value={statusReply} onChange={(e) => setStatusReply(e.target.value)} placeholder="Optional reply with your decision…" style={styles.textarea} rows={2} maxLength={2000} />
-          <div style={styles.ownerButtons}>
-            {item.status !== 'incorporated' && <button type="button" onClick={() => setStatus('incorporated')} disabled={busy} style={styles.ownerBtn}>Mark incorporated</button>}
-            {item.status !== 'declined' && <button type="button" onClick={() => setStatus('declined')} disabled={busy} style={styles.ownerBtn}>Decline</button>}
-            {item.status !== 'open' && <button type="button" onClick={() => setStatus('open')} disabled={busy} style={styles.ownerBtn}>Reopen</button>}
-          </div>
-        </div>
+        <FeedbackDecision
+          item={item}
+          onStale={onStale}
+          onDecided={async (info) => {
+            if (info.action === 'accept') {
+              if (onAccepted) onAccepted(info);
+            } else if (onPageRefresh) {
+              await onPageRefresh();
+            }
+          }}
+        />
       )}
 
       {localErr && <div style={styles.error}>{localErr}</div>}
@@ -348,6 +352,7 @@ const PageFeedbackPanel = ({
   onRequestLogin,
   onClose,
   onChanged,
+  onAccepted,
 }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -356,9 +361,10 @@ const PageFeedbackPanel = ({
   const reqGen = useRef(0);
 
   // Stale-State Guard: community/page-keyed fetch, bail on stale setters.
-  const load = useCallback(async () => {
+  // `silent` keeps the list on screen (a decision that came too late, Phase 86a).
+  const load = useCallback(async ({ silent = false } = {}) => {
     const gen = ++reqGen.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const res = await feedbackAPI.getPage(communityId, parentEdgeId);
       if (gen !== reqGen.current) return;
@@ -434,6 +440,9 @@ const PageFeedbackPanel = ({
               isOwner={isOwner}
               canModerate={canModerate}
               onChanged={refresh}
+              onPageRefresh={onChanged}
+              onAccepted={onAccepted}
+              onStale={() => load({ silent: true })}
               isGuest={isGuest}
               onRequestLogin={requestLogin}
             />
@@ -504,9 +513,6 @@ const styles = {
   reply: {},
   replyEdit: { display: 'flex', flexDirection: 'column', gap: '6px' },
   replyBox: { marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' },
-  ownerControls: { marginTop: '12px', borderTop: '1px solid #ece8e0', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' },
-  ownerButtons: { display: 'flex', gap: '8px', flexWrap: 'wrap' },
-  ownerBtn: { fontSize: '12px', color: '#333', cursor: 'pointer', fontFamily: FONT, border: '1px solid #d4d0c8', background: 'white', padding: '5px 12px', borderRadius: '3px' },
   muted: { fontSize: '13px', color: '#999', fontFamily: FONT },
   error: { fontSize: '12px', color: '#c44', fontFamily: FONT, marginTop: '6px' },
 };

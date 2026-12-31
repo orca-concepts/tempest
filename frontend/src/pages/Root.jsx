@@ -35,7 +35,7 @@ const Root = ({
   onCommunitiesChanged,
   onOpenCommunities,
   editMode = false, onToggleEditMode,
-  onConceptRenamed, renamedConcept,
+  onConceptRenamed, onFeedbackAccepted, renamedConcept,
   onOpenGraph,
   onOpenVotes,
   // Phase 73: reload graph tabs after a restructure (their paths may have moved).
@@ -758,6 +758,7 @@ const Root = ({
                 showFeedback={communityMode === 'curated'}
                 currentUserId={user?.id || null}
                 onFeedbackChanged={refreshFeedbackCounts}
+                onFeedbackAccepted={onFeedbackAccepted}
                 autoOpenFeedbackEdgeId={autoOpenCardEdgeId}
                 onFeedbackAutoOpened={onPendingFeedbackConsumed}
                 tagGroups={tagGroups}
@@ -807,6 +808,7 @@ const Root = ({
           isGuest={isGuest}
           onRequestLogin={onRequestLogin}
           onChanged={refreshFeedbackCounts}
+          onFeedbackAccepted={onFeedbackAccepted}
           autoOpen={autoOpenPagePanel}
           onAutoOpenConsumed={onPendingFeedbackConsumed}
         />

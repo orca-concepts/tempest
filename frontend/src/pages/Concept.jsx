@@ -49,6 +49,7 @@ const Concept = ({
   editMode = false,
   onToggleEditMode,
   onConceptRenamed,
+  onFeedbackAccepted,
   renamedConcept,
   onOpenGraph,
   onOpenVotes,
@@ -231,7 +232,8 @@ const Concept = ({
     const stale = () => loadReqRef.current !== myReq || pageKeyRef.current !== pageKey;
     try {
       if (!silent) setLoading(true);
-      setParentEdgeId(null);
+      // A quiet reload is of the same page: keep the edge, or an open page panel closes.
+      if (!silent) setParentEdgeId(null);
       const pathParam = effectivePath.join(',');
       const sortParam = sortMode === 'saves' ? undefined : sortMode;
       const response = await conceptsAPI.getConceptWithChildren(
@@ -1094,6 +1096,7 @@ const Concept = ({
       showFeedback={communityMode === 'curated'}
       currentUserId={user?.id || null}
       onFeedbackChanged={refreshFeedbackCounts}
+      onFeedbackAccepted={onFeedbackAccepted}
       autoOpenFeedbackEdgeId={autoOpenCardEdgeId}
       onFeedbackAutoOpened={onPendingFeedbackConsumed}
       tagGroups={tagGroups}
@@ -1524,6 +1527,7 @@ const Concept = ({
                       showFeedback={communityMode === 'curated'}
                       currentUserId={user?.id || null}
                       onFeedbackChanged={refreshFeedbackCounts}
+      onFeedbackAccepted={onFeedbackAccepted}
                       autoOpenFeedbackEdgeId={autoOpenCardEdgeId}
                       onFeedbackAutoOpened={onPendingFeedbackConsumed}
                     />
@@ -1594,6 +1598,7 @@ const Concept = ({
           isGuest={isGuest}
           onRequestLogin={onRequestLogin}
           onChanged={refreshFeedbackCounts}
+          onFeedbackAccepted={onFeedbackAccepted}
           autoOpen={autoOpenPagePanel}
           onAutoOpenConsumed={onPendingFeedbackConsumed}
         />

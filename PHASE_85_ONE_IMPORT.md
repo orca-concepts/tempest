@@ -4,7 +4,7 @@ December 30, 2026. Every field the To-Do List asks for, in one change to the imp
 
 **Good enough:** the test file below imports with the counts in the table, a second import of it changes nothing, an owner's changes are kept without being reported as conflicts, and each new thing is visible on one page with real data. Then stop.
 
-**Order.** 85a (December 30), 85b and 85e (December 31) are built and reviewed. 85c is specified in full and is next. 85d is an outline: it is worked out after 85c is reviewed. Nothing here goes live until all five are done, and nothing is imported into the live community before the new papers are placed.
+**Order.** 85a (December 30), 85b, 85e and 85c (December 31) are built and reviewed. 85d, the last part, is specified in full and is next. Nothing here goes live until all five are done, and nothing is imported into the live community before the new papers are placed.
 
 | Part | What | Where |
 |---|---|---|
@@ -175,43 +175,46 @@ In a test community that holds the December 28 file and then the test file:
 
 Over the whole community, before anything is deleted: the later-work numbers add up to 164, and so do the bears-on numbers; the drawn-from numbers add up to 936 on 260 questions; 45 named works; 53 answers with "Code"; and no answer shows the same dispute twice.
 
-## 85c. "What changed": why questions moved
+## 85c. "What changed": tidying up is not news
 
-The page mixes two things: the field moving, and the tool putting the graph in order. A reader must be able to tell them apart. A replay of the live history (the exports of December 20 to 28) is the example: 444 questions grouped (443 on the live page) and 70 moved look like a lot of news, and 512 of those 514 were tidying up.
+The page mixes two things: the field moving, and the tool putting the graph in order. A replay of the live history (the exports of December 20 to 28) is the example: 444 questions grouped (443 on the live page) and 70 moved look like a lot of news, and 512 of those 514 were tidying up. Decided December 31: **tidying up is folded into one quiet line at the bottom,** on the page and in the email. Everything else says why it moved.
 
 Reading only: no new table or column, no change to the importer. Curated communities, as today.
 
 ### The four causes
 
-Always in these words, on the page and in the email:
-
 | Cause | Words | From |
 |---|---|---|
 | `new_work` | from new papers | the event's `cause` |
-| `tidy_up` | from tidying up | the event's `cause` |
+| `tidy_up` | (folded, see below) | the event's `cause` |
 | `by_hand` | by hand | the event's batch has `source` = `user`, whatever its `cause` |
-| `unknown` | cause not recorded | an imported event without a `cause` |
+| `unknown` | nothing is said | an imported event without a `cause` |
 
 - **A moved question:** its **last** `question_moved` event in the period.
 - **A grouped question:** the new question it now sits under (`intermediate` in `groupedRecords`), by that question's last `question_added` or `question_restored` event in the period. **Never the grouped question's own `cause`**: a file gives each question the cause of its own placing, so a question placed months ago and now put under a new one still says `new_work`. In the example, the question's own cause would report 387 of 444 as coming from new papers; the right number is 1.
+- `unknown` is never folded: it stays where it is today. So a week whose events have no cause looks exactly as it does now.
 
 ### In the digest (`changeDigest.js`)
 
 - `loadEvents` also reads `ce.cause`.
-- `totals.movedBy` and `totals.groupedBy`: `{ new_work, tidy_up, by_hand, unknown }`. They add up to `totals.moved` and `totals.grouped`.
-- `cause` on every entry of `lists.moved`, and on every intermediate in `lists.grouped`.
+- Moved and grouped questions with the cause `tidy_up` leave `totals.moved`, `totals.grouped`, `totals.intermediates`, `lists.moved`, `lists.grouped`, `lists.byParent`, `edits.moved` and `topChanges`. They go to **`tidied`: `{ grouped, intermediates, moved, lists: { grouped, moved } }`**, with lists of the same shape as today's.
+- **The new questions made by tidying are still not "new questions".** Today an intermediate question without an answer is left out of the count, because questions were grouped under it. That must hold for the folded ones too, in every count and list. Without it, the example shows 298 new questions instead of 210.
+- `totals.movedBy` and `totals.groupedBy`: `{ new_work, by_hand, unknown }`, adding up to `totals.moved` and `totals.grouped`. `cause` on every entry of `lists.moved` and on every intermediate in `lists.grouped`.
 - `edits.newTagGroups`: `[{ name, appliesTo, count }]`, see below.
-- `emptyResult()` has the same keys.
+- `emptyResult()` has the same keys, and the endpoint passes `tidied` on.
 
 ### On the page (`CommunityChanges.jsx`)
 
-- **Cards.** A second muted line on Grouped and Moved, with the causes that are not 0, largest first: "69 from tidying up, 1 from new papers". With one cause: "all from tidying up" (for a single question, only the words). If every one is `unknown`, no line, as today.
-- **Lists.** When a list has two or more causes, buttons above it: "All 70", "From tidying up 69", "From new papers 1". They narrow the list, and "Show all N" then counts the narrowed list. In Grouped, intermediates are narrowed, parents left with none disappear, and the numbers in each row follow. The choice goes back to "All" when another list or week is opened.
-- **An opened Moved row** has one more line: "**Because of:** new papers", "tidying up" or "an edit by hand". Nothing when it is `unknown`. Under each intermediate in Grouped, the same line after "Why".
+- **The quiet line,** below the columns, muted, one line of text with a plain button: "The graph was also tidied up: 443 questions grouped under 88 new ones, 69 moved. Show them". Parts that are 0 are left out; nothing is shown when both are 0. The button opens the list panel like the cards do (`?show=tidied`, so Back works), with the two lists under the headings "Grouped" and "Moved", as those lists look today.
+- **Cards.** A second muted line on Grouped and Moved when a cause is known: "from new papers", "by hand", or with both "3 from new papers, 1 by hand" (largest first; those of `unknown` cause are not mentioned).
+- **An opened Moved row** has one more line: "**Because of:** new papers", "tidying up" or "an edit by hand". Under each intermediate in Grouped, the same line after "Why". Nothing when it is `unknown`.
+- A week with nothing but tidying says "Nothing new this week." and has the quiet line.
 
 ### In the email (`updateEmail.js`)
 
-The two lines get the same words in brackets: "70 questions moved to a different parent (69 from tidying up, 1 from new papers)"; with one cause "(all from tidying up)", for a single question "(from tidying up)". HTML and plain text. Nothing when all are `unknown`. The subject, the short summary and the rule for whether an email is sent do not change.
+- The grouped and moved lines count only what is left, with the same words in brackets when a cause is known: "1 question moved to a different parent (from new papers)".
+- One muted last line after the counts, without an icon: "The graph was also tidied up: 443 questions grouped, 69 moved." HTML and plain text.
+- **Tidying up alone does not send an email,** and is not counted in the subject or in the short summary. This follows from the totals; the rule itself does not change.
 
 ### A new tag group is one line, not thousands of edits
 
@@ -228,23 +231,96 @@ The events are still written, so the history stays complete.
 
 Import `question-extraction/tmp-out/orca-import-dec20.json` (the export of December 20), move that import's batch and events 10 days back, then import `orca-import-sample.json`. The digest of the last two days:
 
-| | Number | By cause |
+| | Before this phase | After |
 |---|---|---|
-| Moved | 70 | 69 tidying up, 1 new papers |
-| Grouped | 444, under 89 new questions | 443 tidying up, 1 new papers |
-| Tag or raised-by changes | 0 (1,760 before this phase) | |
-| New tag group | What was measured, on 1,760 questions | |
-| New questions | 210, as before this phase | |
+| New questions | 210 | 210 |
+| Grouped | 444, under 89 new questions | 1, under 1, from new papers |
+| Moved | 70 | 1, from new papers |
+| Tidied up | | 443 grouped under 88 new questions, 69 moved |
+| Rows in "All changes" | 151 | 115 |
+| Tag or raised-by changes | 1,760 | 0 |
+| New tag group | | What was measured, on 1,760 questions |
+| First answers, disagreements, new angles | 2, 3, 30 | 2, 3, 30 |
 
-The one from new papers is "Does masked-token training improve out-of-distribution probing performance ...", now under "Should an ideal sparse autoencoder ... outperform dense linear probes ...?".
+The moved one is "Does masked-token training improve out-of-distribution probing performance ...", now under "Should an ideal sparse autoencoder ... outperform dense linear probes ...?".
 
 **In the extractor:** the export should give a question the cause of whatever last arranged it, and being put under a new intermediate question counts. This belongs to the extractor phase; Orca's rule above does not depend on it.
 
-## 85d. Approaches (outline)
+## 85d. Approaches in color
 
-The design is in `ORCA_STATUS.md`, To-Do List task 11: a row for each approach with its dot, name, description and counts above the cards; click to filter; "Group by approach"; colors that stay distinct with color blindness; the name always beside or behind the dot; "AI-written" once beside the heading; "Positions" when the rivals are claims.
-- A question that has moved to another parent loses its dot on the old page. An approach whose questions are all gone is not shown, and a page left with one shows none.
-- Questions without a color are needed whichever approach wins, or fit none. With a filter on, a line says how many of them are hidden.
+A question's page says which routes its sub-questions belong to. The importer has stored this since 85a (`approach_sets`, `approaches`, `approach_questions`); nothing reads it yet. Pictures, drawn on real pages: `docs/mockups/phase85d-filter.png`, `phase85d-grouped.png`, `phase85d-phone.png`.
+
+- *A color:* the questions with it belong to the same approach. *Different colors:* alternatives. *Several colors on a question:* it bears on more than one approach. *No color:* needed whichever approach wins, or fits none.
+- **Color is never the only sign:** the name stands beside every dot.
+
+Reading only: no new table or column, no change to the importer. Curated communities. Everyone sees the same, in edit mode too; nothing here can be edited in Orca.
+
+### The panel
+
+Above the tag filter, on the list of sub-questions.
+
+- **Heading:** "Approaches", or "Positions" when `kind` is `positions`. Beside it, muted and once: "AI-written". Below it `choice`, when there is one, as it is.
+- **One row for each approach,** in the file's order (`position`): dot, name, description, and "11 questions · 18 papers · newest 2026-12-22". Without a paper: "1 question · no papers yet". Two columns where there is room, one on a phone.
+- **On a phone** the descriptions are hidden behind one button, "Show descriptions" / "Hide descriptions".
+- **Clicking a row filters.** Several rows can be on, and a question shows if it has any of them. A row that is on has a dark border and a light background, and `aria-pressed`. Then one line below: "Showing 8 of 44 questions. 11 that are not tied to one approach are hidden." with "Show all". The second sentence is left out when none are.
+- **"Group by approach"** ("Group by position"), off at first: one section for each approach, headed by dot, name and the number shown. Then "In more than one approach", then "Not tied to one approach". **Every card stands once on the page.** Empty sections are left out. With a filter on, only sections with a match.
+
+**Nothing at all is shown** when fewer than two approaches have a question on this page.
+
+### On the cards
+
+One line for each of the question's approaches, below the question's text and above the counts: dot and name. In a section of its own approach the line is left out, because the heading says it; in "In more than one approach" it stays. The line is not a button.
+
+### What counts as on this page
+
+- The set of the page's own edge (`approach_sets.edge_id` = the current edge). The same question under another parent has its own set, or none.
+- A question counts if its edge is visible (`edgeVisibleSql`) and **still a child of this page**: same `parent_id` and `graph_path`. One that was moved away loses its color here and gets none on its new page.
+- An approach without a question left on the page is not returned.
+- *Papers:* different addresses on those questions and everything below them, under the same conditions as `descendantLinkCount`. *Newest:* the newest date among the same answers. So an approach with one question shows the numbers of that question's card.
+
+### Backend
+
+`utils/approachReads.js`, `loadPageApproaches(edgeId, communityId)`, called by `getConceptWithChildren` in curated communities. The response has `approaches`: `null`, or `{ kind, choice, items: [{ id, name, description, color, edgeIds, papers, newest }] }`. One query on a page without approaches, at most three on a page with them, however many questions it has.
+
+### Page state
+
+- The filter and the grouping belong to one page: both are off again when another page opens. They stay through a reload after an edit. An approach that is gone is dropped from the filter.
+- The tag filter works together with it (both must match), and the tag sort works inside the sections. "Showing X of Y" is what is left after both, and so is the tag filter's own count. "Show all" clears only the approach filter.
+- **A link that lands on a card the filter hides** clears both filters and says "Filter cleared to show this question.", as the tag filter does today.
+- Grouping under a new question ("Restructure") works in both views.
+- Sections and the plain list use one function for the card grid, so they cannot drift apart.
+
+### The colors
+
+`frontend/src/utils/approachColors.js`, in this order, by the stored `color` (0 to 7):
+
+`#00690F` `#E14BFF` `#2D96A5` `#874BB4` `#780F4B` `#A5872D` `#2D1EA5` `#C32D5A`
+
+They were chosen by calculation, not by eye: every pair stays apart for the three kinds of color blindness (smallest distance 10.4 in Oklab, times 100; the first eight vote colors have pairs at 1.8), and each has a contrast of at least 3 to the background. The first ones are the furthest apart, because most pages have three or four. Do not swap one without the calculation. The vote colors in open communities stay as they are.
+
+### Not now
+
+Editing approaches by hand; a color beside the breadcrumb, in graph view, in search, in "What changed" or in the download; numbers for comparing approaches (To-Do List task 6).
+
+### Checked with the test file
+
+All 11 pages, all `approaches`. "Questions / papers / newest" for each, in order:
+
+| Page | Sub-questions | No color | Approaches |
+|---|---|---|---|
+| `o8` | 44 | 11 | 11 / 18 / 2026-12-22, 2 / 13 / 2026-12-14, 6 / 8 / 2026-12-14, 8 / 8 / 2026-11-30, 2 / 9 / 2026-11-18, 1 / 3 / 2026-12-12, 2 / 4 / 2026-10-13, 1 / 3 / 2026-06-08 |
+| `o218` | 10 | 3 | 1 / 2 / 2026-08-27, 3 / 1 / 2026-06-16, 2 / 1 / 2025-11-20, 1 / 1 / 2026-09-14 |
+| `o263` | 7 | 1 | 2 / 4 / 2026-09-28, 3 / 1 / 2026-07-19, 1 / 1 / 2026-06-26 |
+| `o267` | 9 | 1 | 5 / 1 / 2026-03-06, 2 / 1 / 2026-04-20, 1 / 1 / 2026-04-30 |
+| `o332` | 4 | 1 | 1 / 1 / 2026-06-15, 1 / 1 / 2026-10-22, 1 / 1 / 2026-12-04 |
+| `o471` | 24 | 3 | 15 / 9 / 2026-09-27, 3 / 1 / 2026-02-10, 2 / 2 / 2026-01-31, 1 / 1 / 2025-05-30 |
+| `o480` | 19 | 10 | 4 / 2 / 2026-05-24, 3 / 3 / 2026-02-23, 2 / 1 / 2026-06-24 |
+| `o540` | 7 | 1 | 2 / 4 / 2026-04-30, 1 / 0, 1 / 0, 1 / 1 / 2026-06-08, 1 / 1 / 2026-05-27 |
+| `o598` | 5 | 0 | 3 / 1 / 2026-05-21, 1 / 1 / 2026-06-10, 1 / 1 / 2026-05-14 |
+| `o599` | 4 | 0 | 1 / 1 / 2026-09-21, 1 / 1 / 2026-09-27, 1 / 0, 1 / 0 |
+| `o1121` | 8 | 1 | 3 / 1 / 2026-02-01, 2 / 2 / 2026-05-17, 1 / 1 / 2026-05-09, 1 / 1 / 2025-06-30 |
+
+No question in the file is in several approaches and no set is `positions`: both need a small made-up case.
 
 ## 85e. Where in the paper
 

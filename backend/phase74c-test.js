@@ -192,7 +192,7 @@ async function run() {
         { id: 'q2', text: 'Q2 changed by source', parent: 'q1' }, // conflict (renamed in Orca)
         { id: 'q3', text: 'Q3 RENAMED', parent: 'q1' },           // rename applied
         { id: 'q4', text: 'Q4', parent: 'q3' },                   // move applied (q2 → q3)
-        { id: 'q5', text: 'Q5', parent: 'q1' },                   // conflict (deleted in Orca)
+        { id: 'q5', text: 'Q5', parent: 'q1' },                   // kept (deleted in Orca, file unchanged — Phase 85a fix 1)
         // q6 omitted → notInSource
       ],
       answers: [],
@@ -211,7 +211,10 @@ async function run() {
     const confIds = (real.data.lists.conflicts || []).map((x) => x.id);
     check('(c) q2 (renamed in Orca) is a conflict', confIds.includes('q2'), JSON.stringify(real.data.lists.conflicts));
     check('(c) q2 keeps owner name', !!(await edgeByText(cid, 'Q2 OWNER EDIT')) && !(await edgeByText(cid, 'Q2 changed by source')));
-    check('(c) q5 (deleted in Orca) is a conflict and not re-added', confIds.includes('q5') && (await edgeByText(cid, 'Q5')).deleted_at !== null, JSON.stringify(confIds));
+    // Phase 85a (fix 1): q5 is unchanged in the file, so its Orca deletion is "kept",
+    // not a conflict — and it is still not re-added.
+    const keptIds = (real.data.lists.versionsKept || []).map((x) => x.id);
+    check('(c) q5 (deleted in Orca, file unchanged) is kept and not re-added (fix 1)', keptIds.includes('q5') && !confIds.includes('q5') && (await edgeByText(cid, 'Q5')).deleted_at !== null, JSON.stringify({ confIds, keptIds }));
 
     const nis = real.data.lists.notInSource || [];
     const q6entry = nis.find((x) => x.id === 'q6');

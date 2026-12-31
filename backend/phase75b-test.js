@@ -258,9 +258,11 @@ async function run() {
     await pool.query('DELETE FROM edge_raised_by WHERE edge_id=$1 AND url=$2', [q1edge, paper2]); // owner removes one
     const rConf = await api('POST', `/communities/${IC}/import`, ownerTok, { file: reFile, dryRun: false });
     rows = await rbRows(q1edge);
-    const conflictListed = (rConf.data.lists.conflicts || []).some(c => /raised-by edited/.test(c.reason));
-    check('import: after owner edit, re-import lists conflict and keeps owner set', rConf.status === 200 &&
-      conflictListed && rows.length === 1 && rows[0].url === paper, JSON.stringify({ conflicts: rConf.data.lists.conflicts, rows }));
+    // Phase 85a (fix 1): the file's raised-by set is unchanged, so the owner's edit is
+    // "kept", not a conflict — and the owner set stays.
+    const keptListed = (rConf.data.lists.versionsKept || []).some(c => /raised-by edited/.test(c.reason));
+    check('import: after owner edit (file unchanged), re-import keeps owner set (fix 1)', rConf.status === 200 &&
+      keptListed && (rConf.data.counts.conflicts === 0) && rows.length === 1 && rows[0].url === paper, JSON.stringify({ versionsKept: rConf.data.lists.versionsKept, rows }));
   }
 }
 

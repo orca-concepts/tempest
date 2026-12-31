@@ -5,7 +5,10 @@ Orca community. The Question Extraction Framework's `qx export orca` command wri
 it, but any exporter can target it. The format is owned by the Orca repository; this
 file is the source of truth.
 
-Phase 74c. December 17, 2026.
+Phase 74c. December 17, 2026. Phase 85a (December 30, 2026) adds the optional
+top-level `provides` array and the optional `drawn_from`, `cause`, `approaches` fields
+on questions and `code_url`, `names`, `bears_on` fields on answers — all additive, so a
+file without them imports exactly as before.
 
 ## At a glance
 
@@ -74,6 +77,20 @@ Must be exactly `"orca-import/1"`. Any other value stops the import.
   look like a brand-new source (everything created again).
 - `name`, `version`, `generated_on` (optional): recorded for display only. Dates are
   `YYYY-MM-DD`.
+- `export_id`, `previous_export_id`, `update_number` (optional; Phase 85a): the
+  exporter's identifiers for this run and the run it was built from. Orca stores
+  `export_id` and `update_number` with each import and uses them only to **warn** (never
+  to block) when a file is the one already imported, is older than the last import, or
+  was not built from it. Omitting them simply means no such warning.
+
+### `provides` (optional, top-level array; Phase 85a)
+Lists which of the link/approach/code kinds — `"drawn_from"`, `"names"`, `"bears_on"`,
+`"code_url"`, `"approaches"` — this file carries **in full**. For a listed kind the file
+is the whole truth for this source: whatever an earlier import of the same source stored
+and this file does not hold is removed. A kind **not** listed is left exactly as it is;
+if items in the file carry that kind anyway, it is ignored with one warning. An unknown
+name in the array is a warning, not an error. `cause` is not one of these kinds — it is
+always applied (like `reason`).
 
 ### `questions` (required, array)
 Each question:
@@ -123,6 +140,35 @@ Each question:
   another question in the same file) that this newly-added question opens. Stored on the
   created question's `question_added` event, with `parent` resolved to its edge id (if
   that question is not available in Orca, no angle is stored).
+- `drawn_from` (optional, array; Phase 85a; gated by `provides`): **1–20** ids of
+  **other** questions in the file that this (AI-written) question was drawn from. Each id
+  must name another question; duplicates and self-references are errors. A link whose
+  drawn-from question is unavailable in Orca is left out and counted, not an error.
+- `cause` (optional, string; Phase 85a): `"new_work"` or `"tidy_up"` — why the question
+  was added or moved to where it is. Not gated by `provides`; stored on the question's
+  `question_added` / `question_restored` / `question_moved` event like `reason`
+  (including being filled in on events a prior import from the same source already wrote,
+  when still empty).
+- `approaches` (optional, object; Phase 85a; gated by `provides`): the sub-questions of
+  this question grouped into approaches (or, with `kind: "positions"`, rival claims),
+  each a colour group. Shape:
+  ```json
+  "approaches": {
+    "kind": "approaches",
+    "choice": "What optimisation target to use in place of a plain sparsity penalty",
+    "items": [
+      { "id": "a1", "name": "Supervised signals", "description": "Use labels or known directions in the loss.", "questions": ["o616", "o182"] },
+      { "id": "a2", "name": "Architectural changes", "description": "Change the encoder/decoder form.", "questions": ["o238"] }
+    ]
+  }
+  ```
+  `kind` is `"approaches"` or `"positions"`; `choice` is 1–160 characters; `items` has
+  **2–8** entries. Each item has an `id` (1–20 characters, unique within the question,
+  stable across imports), a `name` (1–50), a `description` (1–160), and `questions`
+  (≥1 ids). **Every listed question must have this question as its `parent` in the file.**
+  A question may appear in several items. Colours are assigned by Orca: an approach that
+  was there before keeps its colour; a new one gets the lowest colour (0–7) not in use on
+  that question.
 
 The questions form a tree: parents must be acyclic. A question that is its own
 ancestor through the `parent` chain is a validation error.
@@ -144,6 +190,19 @@ Each answer is a paper attached to one question. It becomes a curated **answer**
   in"). Orca shows it before the date when present; it is left blank when omitted.
 - `tags` (optional, object): same shape as question `tags`, but only groups whose
   `applies_to` is `answer` or `both` may be used.
+- `code_url` (optional, string; Phase 85a; gated by `provides`): the authors' own code
+  repository. `http://`/`https://`, ≤2048 characters. Checked by Safe Browsing (an unsafe
+  one is skipped and listed; the rest of the answer stays). **Not** part of the answer's
+  change hash — a changed `code_url` does not make an answer "changed" on re-import.
+- `names` (optional, array; Phase 85a; gated by `provides`): **1–5** of
+  `{ "kind": "disputes" | "replicates", "text": <1–400>, "url"?: <http(s)>, "title"?: <1–255> }`
+  — the earlier work this answer says it disputes or repeats. `text` is required (most
+  such works are not in the graph). A `url`, when present, rides the Safe Browsing batch.
+- `bears_on` (optional, array; Phase 85a; gated by `provides`): **1–20** of
+  `{ "answer": <answer id in the file>, "kind": "qualifies" | "scope_gap", "text": <1–400> }`
+  — this (later) answer changes how the named (earlier) answer reads. `answer` must name
+  another answer in the file. A link whose earlier answer is unavailable in Orca is left
+  out and counted, not an error.
 
 ### `tag_groups` (optional, array)
 Owners can create tag groups by hand in Orca; this section lets an exporter ship them.
@@ -185,6 +244,14 @@ with its id, text, and the reason):
 6. The question tree has no cycles.
 7. Every tag reference in `questions[].tags` / `answers[].tags` names a group and value
    declared in `tag_groups`, respects `applies_to`, and respects `multi`.
+8. (Phase 85a) Every new field present is well-formed: `provides` is an array of
+   strings; `drawn_from` is 1–20 ids of other questions in the file; `cause` is
+   `new_work`/`tidy_up`; `approaches` has a valid `kind`, a `choice` of 1–160, 2–8
+   `items` with unique 1–20 ids, 1–50 names, 1–160 descriptions, and `questions` that are
+   sub-questions of the bearing question; `code_url` is an http(s) URL ≤2048; `names` is
+   1–5 items with a valid `kind`, 1–400 `text`, and optional valid `url`/`title`;
+   `bears_on` is 1–20 items each naming another answer in the file with a valid `kind`
+   and 1–400 `text`. A wrong shape or an id not in the file stops the import.
 
 ## Re-imports (how the importer treats each item)
 
@@ -199,15 +266,33 @@ behind (the `import_map` bookkeeping). Per item:
 - **Changed in the source, untouched in Orca since the last import**: applied. A text
   change renames the question; a parent change moves it; an answer change edits the
   link; tag changes are set.
-- **Changed in Orca since the last import** (an owner renamed, moved, edited, or
-  deleted it): **skipped and listed as a conflict.** Owner edits always win; a question
-  **or answer** an owner deleted is never re-added. (An answer removed through this
-  preview's own "No longer in the source" list, below, is a separate case: that erases
-  the bookkeeping, so such an answer is treated as new and can reappear in a later
-  file.)
+- **Owner changed it in Orca** (Phase 85a fix 1): wording and place are judged
+  separately, each by comparing three versions — what the last import set, what the file
+  says now, and what Orca says now:
+
+  | File since last import | Orca since last import | Result |
+  |---|---|---|
+  | same | same | nothing |
+  | changed | same | applied |
+  | same | changed or deleted | **kept** (listed under "Your versions kept", not a conflict) |
+  | changed | changed to the same thing | agreed: recorded, nothing else |
+  | changed | changed differently, or deleted | **conflict**: listed, the owner's version stays |
+
+  The same rule applies to an answer's fields and to a question's raised-by list. A
+  **conflict is reported once**: a real import then records the file's version as the
+  last-imported version, so the next import sees "same / changed" (kept). A question an
+  owner deleted counts as deleted; a question or answer deleted in Orca is never re-added.
+  A **new** question or answer beneath a deleted question is still a conflict. A question
+  whose wording or place was kept still receives its tags, raised-by, links and
+  approaches. In a copied community an item that was not copied has no recorded version,
+  so it counts as "same / deleted" (kept, and its wording is never written to the record).
 - **No longer in the source**: **listed, and kept** unless the owner ticks it for
   removal in the preview. Removal soft-deletes the question (and its subtree) or hard-
   deletes the answer.
+
+The `provides` link/approach/code kinds are rebuilt from the file on each import (for
+the kinds listed), but an unchanged re-import leaves their rows — and the approach
+colours — exactly in place. None of these writes a change event.
 
 Tag groups and values are created by `key` when missing; existing ones keep their
 owner-edited names. The preview is produced by a **dry run** that performs the whole
@@ -228,6 +313,12 @@ re-apply.
 
 A copied community keeps the record of its original's imports, so a newer file with
 the same `source.key` **updates** the copy instead of adding everything a second time.
+It also carries the Phase 85a extras: `code_url` on each answer, the graph links whose
+**both ends were copied** (a `drawn_from` needs both questions, a `bears_on` both
+answers; a `names` link needs only its answer), and each approach set with its questions
+and colours (an approach with no copied question is left out, and so is a set left with
+fewer than two approaches). The new rows point at the copy's own source record, so a
+later import updates them.
 
 - Someone who takes over the extractor's run folder to update a copy should **keep the
   same `source.key`**. With a new key, every answer is created again (the importer has

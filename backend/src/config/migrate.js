@@ -632,6 +632,11 @@ const createTables = async () => {
       );
     `);
 
+    // Phase 85a (fix 2): the file's export_id and update_number, stored per run so a
+    // later import can warn when a file is older than, or was not built from, the last.
+    await client.query(`ALTER TABLE import_runs ADD COLUMN IF NOT EXISTS export_id TEXT`);
+    await client.query(`ALTER TABLE import_runs ADD COLUMN IF NOT EXISTS update_number INTEGER`);
+
     // The mapping from an external id (within a source) to the Orca row it created,
     // plus the "as last imported" snapshot used to tell source changes from
     // owner edits in Orca. kind is one of question/answer/tag_group/tag_value.
@@ -858,6 +863,11 @@ const createTables = async () => {
     // becomes the poster of every copied answer (added_by = copier). The original
     // poster is preserved here for credit. NULL for everything not made by a copy.
     await client.query(`ALTER TABLE concept_links ADD COLUMN IF NOT EXISTS original_added_by INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+
+    // Phase 85a: the authors' own code repository for an answer (import field
+    // `code_url`). Not part of the answer hash — a changed code_url does not make an
+    // answer "changed" on re-import.
+    await client.query(`ALTER TABLE concept_links ADD COLUMN IF NOT EXISTS code_url VARCHAR(2048)`);
 
     // ============================================================
     // Concept Link Votes table (Phase 6)
@@ -1239,6 +1249,79 @@ const createTables = async () => {
     // file; owners may type a reason when grouping or moving.
     await client.query(`ALTER TABLE change_events ADD COLUMN IF NOT EXISTS reason TEXT;`);
     await client.query(`ALTER TABLE change_events ADD COLUMN IF NOT EXISTS new_angle JSONB;`);
+
+    // Phase 85a: why a question was added/moved to where it is — 'new_work' or
+    // 'tidy_up' (NULL = none given). Stored on question_added/restored/moved exactly as
+    // `reason` is. From the import file's `cause` field; not written by owner actions.
+    await client.query(`ALTER TABLE change_events ADD COLUMN IF NOT EXISTS cause VARCHAR(12);`);
+
+    // ============================================================
+    // Phase 85a: links inside the graph, and approaches (colour groups).
+    // These reference import_sources, edges and concept_links, so they must come
+    // AFTER those tables (concept_links is created above; import_sources earlier).
+    // Every reference is ON DELETE CASCADE; a kind's rows are keyed by source so a
+    // re-import of a `provides` set can replace them wholesale.
+    // ============================================================
+    // graph_links: one row per link of kind drawn_from / names / bears_on.
+    //   drawn_from  → from_edge_id (the AI question) → to_edge_id (a question it was drawn from)
+    //   names       → from_link_id (the answer), relation disputes/replicates, text/url/title of the named work
+    //   bears_on    → from_link_id (the later answer) → to_link_id (the earlier answer), relation qualifies/scope_gap, text
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS graph_links (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        source_id INTEGER NOT NULL REFERENCES import_sources(id) ON DELETE CASCADE,
+        kind VARCHAR(16) NOT NULL CHECK (kind IN ('drawn_from', 'names', 'bears_on')),
+        from_edge_id INTEGER REFERENCES edges(id) ON DELETE CASCADE,
+        from_link_id INTEGER REFERENCES concept_links(id) ON DELETE CASCADE,
+        to_edge_id INTEGER REFERENCES edges(id) ON DELETE CASCADE,
+        to_link_id INTEGER REFERENCES concept_links(id) ON DELETE CASCADE,
+        relation VARCHAR(16) CHECK (relation IN ('disputes', 'replicates', 'qualifies', 'scope_gap') OR relation IS NULL),
+        text TEXT,
+        url VARCHAR(2048),
+        title VARCHAR(255),
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_graph_links_from_edge ON graph_links(from_edge_id);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_graph_links_to_edge ON graph_links(to_edge_id);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_graph_links_from_link ON graph_links(from_link_id);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_graph_links_to_link ON graph_links(to_link_id);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_graph_links_source ON graph_links(source_id, kind);`);
+
+    // approach_sets: one per question (edge) that carries approaches/positions.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS approach_sets (
+        id SERIAL PRIMARY KEY,
+        edge_id INTEGER NOT NULL UNIQUE REFERENCES edges(id) ON DELETE CASCADE,
+        source_id INTEGER NOT NULL REFERENCES import_sources(id) ON DELETE CASCADE,
+        kind VARCHAR(16) NOT NULL CHECK (kind IN ('approaches', 'positions')),
+        choice TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS approaches (
+        id SERIAL PRIMARY KEY,
+        set_id INTEGER NOT NULL REFERENCES approach_sets(id) ON DELETE CASCADE,
+        external_id VARCHAR(20) NOT NULL,
+        name VARCHAR(50) NOT NULL,
+        description VARCHAR(160),
+        position INTEGER NOT NULL DEFAULT 0,
+        color INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (set_id, external_id)
+      );
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS approach_questions (
+        approach_id INTEGER NOT NULL REFERENCES approaches(id) ON DELETE CASCADE,
+        edge_id INTEGER NOT NULL REFERENCES edges(id) ON DELETE CASCADE,
+        PRIMARY KEY (approach_id, edge_id)
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_approach_questions_edge ON approach_questions(edge_id);`);
 
     // ============================================================
     // Phase 81a: audit log of change-history erasures. An admin can erase the TEXT a

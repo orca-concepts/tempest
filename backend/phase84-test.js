@@ -236,9 +236,11 @@ function startServer() {
       check('B: the a1 map row survives with link_id NULL', mapAfter.rows.length === 1 && mapAfter.rows[0].link_id === null, JSON.stringify(mapAfter.rows));
 
       const reimp = await runImport(C1, F, ownerTok);
-      const a1Conflict = reimp.data.lists.conflicts.some((c) => c.id === 'a1' && /deleted in Orca/.test(c.reason));
-      check('B: re-import lists a1 as a conflict and does not re-create it',
-        reimp.status === 200 && reimp.data.counts.newAnswers === 0 && a1Conflict, JSON.stringify({ counts: reimp.data.counts, conflicts: reimp.data.lists.conflicts }));
+      // Phase 85a (fix 1): the file did not change a1, so the owner deletion is "kept",
+      // not a conflict — but a1 is still never re-created.
+      const a1Kept = (reimp.data.lists.versionsKept || []).some((c) => c.id === 'a1');
+      check('B: re-import keeps the owner deletion of a1 and does not re-create it (fix 1)',
+        reimp.status === 200 && reimp.data.counts.newAnswers === 0 && a1Kept && reimp.data.counts.conflicts === 0, JSON.stringify({ counts: reimp.data.counts, versionsKept: reimp.data.lists.versionsKept }));
       const a1Count = await pool.query(
         `SELECT COUNT(*)::int c FROM concept_links cl JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id
           WHERE c.community_id=$1 AND cl.url=$2`, [C1, url1]);
@@ -248,12 +250,14 @@ function startServer() {
       const cp = await copyCommunity(C1, ownerTok);
       const C3 = cp.data.community.id;
       const reimpCopy = await runImport(C3, F, ownerTok);
-      const a1ConflictCopy = reimpCopy.data.lists.conflicts.some((c) => c.id === 'a1' && /deleted in Orca/.test(c.reason));
+      // Fix 1: a not-copied answer (no recorded version in the copy) counts as
+      // "same / deleted" → kept, never re-created, wording never recorded.
+      const a1KeptCopy = (reimpCopy.data.lists.versionsKept || []).some((c) => c.id === 'a1');
       const a1CountCopy = await pool.query(
         `SELECT COUNT(*)::int c FROM concept_links cl JOIN edges e ON e.id=cl.edge_id JOIN concepts c ON c.id=e.child_id
           WHERE c.community_id=$1 AND cl.url=$2`, [C3, url1]);
-      check('B: in a copy made after the deletion, a1 is a conflict and not re-created',
-        reimpCopy.status === 200 && reimpCopy.data.counts.newAnswers === 0 && a1ConflictCopy && a1CountCopy.rows[0].c === 0,
+      check('B: in a copy made after the deletion, a1 is kept and not re-created (fix 1)',
+        reimpCopy.status === 200 && reimpCopy.data.counts.newAnswers === 0 && a1KeptCopy && reimpCopy.data.counts.conflicts === 0 && a1CountCopy.rows[0].c === 0,
         JSON.stringify({ counts: reimpCopy.data.counts, back: a1CountCopy.rows[0].c }));
     }
 
@@ -342,8 +346,10 @@ function startServer() {
 
       const tgBefore = (await pool.query('SELECT COUNT(*)::int c FROM tag_groups WHERE community_id=$1', [C6])).rows[0].c;
       const imp = await runImport(C6, F, ownerTok);
-      const q2conflict = imp.data.lists.conflicts.some((c) => c.id === 'q2' && /renamed in Orca/.test(c.reason));
-      check('D: the owner rename is still a conflict in the copy', imp.status === 200 && q2conflict, JSON.stringify(imp.data.lists.conflicts));
+      // Phase 85a (fix 1): the file never changed q2's wording, so the owner rename is
+      // "kept" (not a conflict) in the copy — the owner's text still stays.
+      const q2kept = (imp.data.lists.versionsKept || []).some((c) => c.id === 'q2');
+      check('D: the owner rename is kept (not a conflict) in the copy (fix 1)', imp.status === 200 && q2kept && imp.data.counts.conflicts === 0, JSON.stringify({ versionsKept: imp.data.lists.versionsKept, conflicts: imp.data.lists.conflicts }));
       // The renamed name is kept (not overwritten by the file's text).
       const keptName = (await pool.query(
         `SELECT c.name FROM import_map im JOIN import_sources s ON s.id=im.source_id JOIN edges e ON e.id=im.edge_id JOIN concepts c ON c.id=e.child_id

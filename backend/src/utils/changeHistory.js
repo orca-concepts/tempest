@@ -76,7 +76,7 @@ function startBatch(client, { communityId, userId, source, action, importRunId =
           // Phase 82a: `reason` and `new_angle` (filled in later on the event object,
           // like `before`/`after`, by the caller). `reason` is read at flush time so a
           // controller can set recorder.add(evt) then evt.reason = '…'.
-          rows.push(`($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::int[], $${p++}, $${p++}::jsonb, $${p++}::jsonb, $${p++}, $${p++}::jsonb)`);
+          rows.push(`($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::int[], $${p++}, $${p++}::jsonb, $${p++}::jsonb, $${p++}, $${p++}::jsonb, $${p++})`);
           params.push(
             batchId,
             communityId,
@@ -89,12 +89,14 @@ function startBatch(client, { communityId, userId, source, action, importRunId =
             e.before === undefined || e.before === null ? null : JSON.stringify(e.before),
             e.after === undefined || e.after === null ? null : JSON.stringify(e.after),
             e.reason === undefined || e.reason === null ? null : e.reason,
-            e.newAngle === undefined || e.newAngle === null ? null : JSON.stringify(e.newAngle)
+            e.newAngle === undefined || e.newAngle === null ? null : JSON.stringify(e.newAngle),
+            // Phase 85a: `cause` (new_work / tidy_up), set on the event object like reason.
+            e.cause === undefined || e.cause === null ? null : e.cause
           );
         }
         await client.query(
           `INSERT INTO change_events
-             (batch_id, community_id, kind, concept_id, edge_id, link_id, path, question_text, before, after, reason, new_angle)
+             (batch_id, community_id, kind, concept_id, edge_id, link_id, path, question_text, before, after, reason, new_angle, cause)
            VALUES ${rows.join(', ')}`,
           params
         );

@@ -23,8 +23,14 @@ const communityAccess = require('../utils/communityAccess');
 const safeBrowsing = require('../utils/safeBrowsing');
 const conceptsController = require('./conceptsController');
 const changeHistory = require('../utils/changeHistory');
+const importLinks = require('../utils/importLinks');
 
 const { applyPathRewrite } = conceptsController._restructure;
+
+// Phase 85a: the link/approach/code_url kinds a file may carry "in full" via the
+// top-level `provides` array. `cause` is NOT one of these — it is stored on change
+// events like `reason`, never gated by `provides`.
+const KNOWN_PROVIDES = ['drawn_from', 'names', 'bears_on', 'code_url', 'approaches'];
 
 // Phase 78a: the file's tags object → ordered [{ group, value }] labels for the
 // given side, from the already-validated groupByKey. Used to fold a new item's tags
@@ -123,6 +129,20 @@ function validateFile(file, removeIds) {
   const answers = Array.isArray(file.answers) ? file.answers : [];
   const tagGroups = Array.isArray(file.tag_groups) ? file.tag_groups : [];
   if (!questions) add(null, null, 'questions must be an array.');
+
+  // Phase 85a: `provides` — which of the new link/approach/code kinds the file carries
+  // in full. A listed kind is replaced wholesale on import; a kind not listed is left
+  // untouched. An unknown name is a warning, not an error (surfaced in importGraph).
+  const provides = new Set();
+  const providesWarnings = [];
+  if (file.provides !== undefined && file.provides !== null) {
+    if (!Array.isArray(file.provides)) add(null, null, 'provides must be an array.');
+    else for (const p of file.provides) {
+      const name = trimmed(p);
+      if (KNOWN_PROVIDES.includes(name)) provides.add(name);
+      else providesWarnings.push(`Ignored an unknown "provides" entry "${name}".`);
+    }
+  }
 
   // ── tag groups + values (validated first so question/answer tags can reference them)
   const groupByKey = new Map(); // key → { key, name, appliesTo, multi, showOnCards, values: Map(vkey→label), order:[vkey] }
@@ -253,7 +273,24 @@ function validateFile(file, removeIds) {
           if (parentRef && naText.length >= 1 && naText.length <= 200) newAngle = { parent: parentRef, text: naText };
         }
       }
-      qById.set(id, { id, text, parent, tags: q.tags || null, raisedBy, reason, newAngle });
+      // Phase 85a: cause (new_work / tidy_up), always applied (not gated by provides).
+      let cause = null;
+      if (q.cause !== undefined && q.cause !== null) {
+        const c = trimmed(q.cause);
+        if (!['new_work', 'tidy_up'].includes(c)) add(id, text, `Question "${id}" cause must be "new_work" or "tidy_up".`);
+        else cause = c;
+      }
+      // Phase 85a: drawn_from — 1–20 ids of OTHER questions in the file (refs checked
+      // in the post-loop once qById is complete). Absent → null (not managed).
+      let drawnFrom = null;
+      if (q.drawn_from !== undefined && q.drawn_from !== null) {
+        if (!Array.isArray(q.drawn_from) || q.drawn_from.length < 1 || q.drawn_from.length > 20) {
+          add(id, text, `Question "${id}" drawn_from must be an array of 1–20 question ids.`);
+        } else {
+          drawnFrom = q.drawn_from.map((x) => trimmed(x));
+        }
+      }
+      qById.set(id, { id, text, parent, tags: q.tags || null, raisedBy, reason, newAngle, cause, drawnFrom, approachesRaw: q.approaches, approaches: null });
     }
     // parent existence + cycles
     for (const q of qById.values()) {
@@ -279,6 +316,52 @@ function validateFile(file, removeIds) {
       }
     }
     for (const q of qById.values()) checkTags(q, q.tags, 'question');
+
+    // Phase 85a: drawn_from refs (ids must be other questions in the file) and the
+    // approaches object (kind, choice, 2–8 items, each item's questions must be
+    // sub-questions of this question in the file). Normalized into q.approaches.
+    for (const q of qById.values()) {
+      if (q.drawnFrom) {
+        const seen = new Set();
+        for (const t of q.drawnFrom) {
+          if (!t) add(q.id, q.text, `Question "${q.id}" has an empty drawn_from id.`);
+          else if (!qById.has(t)) add(q.id, q.text, `Question "${q.id}" drawn_from references a missing question "${t}".`);
+          else if (t === q.id) add(q.id, q.text, `Question "${q.id}" drawn_from cannot reference itself.`);
+          else if (seen.has(t)) add(q.id, q.text, `Question "${q.id}" has a duplicate drawn_from id "${t}".`);
+          seen.add(t);
+        }
+      }
+      if (q.approachesRaw !== undefined && q.approachesRaw !== null) {
+        const ap = q.approachesRaw;
+        if (typeof ap !== 'object' || Array.isArray(ap)) { add(q.id, q.text, `Question "${q.id}" approaches must be an object.`); continue; }
+        const kind = trimmed(ap.kind);
+        if (!['approaches', 'positions'].includes(kind)) add(q.id, q.text, `Question "${q.id}" approaches.kind must be "approaches" or "positions".`);
+        const choice = typeof ap.choice === 'string' ? ap.choice.trim() : '';
+        if (choice.length < 1 || choice.length > 160) add(q.id, q.text, `Question "${q.id}" approaches.choice must be 1–160 characters.`);
+        const items = Array.isArray(ap.items) ? ap.items : null;
+        if (!items || items.length < 2 || items.length > 8) { add(q.id, q.text, `Question "${q.id}" approaches must have 2–8 items.`); continue; }
+        const itemIds = new Set();
+        const normItems = [];
+        for (const it of items) {
+          const iid = trimmed(it && it.id);
+          if (!iid || iid.length > 20) { add(q.id, q.text, `Question "${q.id}" has an approach with an invalid id (1–20 characters).`); continue; }
+          if (itemIds.has(iid)) { add(q.id, q.text, `Question "${q.id}" has a duplicate approach id "${iid}".`); continue; }
+          itemIds.add(iid);
+          const nm = trimmed(it.name);
+          if (nm.length < 1 || nm.length > 50) add(q.id, q.text, `Question "${q.id}" approach "${iid}" name must be 1–50 characters.`);
+          const desc = it.description == null ? '' : trimmed(it.description);
+          if (desc.length < 1 || desc.length > 160) add(q.id, q.text, `Question "${q.id}" approach "${iid}" description must be 1–160 characters.`);
+          const qs = Array.isArray(it.questions) ? it.questions.map((x) => trimmed(x)) : null;
+          if (!qs || qs.length < 1) add(q.id, q.text, `Question "${q.id}" approach "${iid}" needs at least one question.`);
+          else for (const cq of qs) {
+            if (!qById.has(cq)) add(q.id, q.text, `Question "${q.id}" approach "${iid}" lists a missing question "${cq}".`);
+            else if (qById.get(cq).parent !== q.id) add(q.id, q.text, `Question "${q.id}" approach "${iid}" lists "${cq}", which is not its sub-question.`);
+          }
+          normItems.push({ id: iid, name: nm, description: desc, questions: qs || [] });
+        }
+        q.approaches = { kind, choice, items: normItems };
+      }
+    }
   }
 
   // ── answers
@@ -300,13 +383,77 @@ function validateFile(file, removeIds) {
     if (!date) add(id, title, `Answer "${id}" has an invalid published_on (need YYYY-MM-DD).`);
     const publisher = trimmed(a.publisher);
     if (publisher.length > PUBLISHER_MAX) add(id, title, `Answer "${id}" publisher is too long (max ${PUBLISHER_MAX}).`);
+    // Phase 85a: code_url (the authors' own repository) — http(s), ≤ 2048.
+    let codeUrl = null;
+    if (a.code_url !== undefined && a.code_url !== null) {
+      const u = trimmed(a.code_url);
+      if (!/^https?:\/\/.+/i.test(u)) add(id, title, `Answer "${id}" code_url must be an http(s) URL.`);
+      else if (u.length > URL_MAX) add(id, title, `Answer "${id}" code_url is too long (max ${URL_MAX}).`);
+      else codeUrl = u;
+    }
+    // Phase 85a: names — 1–5 of { kind disputes/replicates, text 1–400, url?, title? }.
+    let names = null;
+    if (a.names !== undefined && a.names !== null) {
+      if (!Array.isArray(a.names) || a.names.length < 1 || a.names.length > 5) {
+        add(id, title, `Answer "${id}" names must be an array of 1–5 items.`);
+      } else {
+        names = [];
+        for (const it of a.names) {
+          if (!it || typeof it !== 'object' || Array.isArray(it)) { add(id, title, `Answer "${id}" has an invalid names item.`); continue; }
+          const k = trimmed(it.kind);
+          if (!['disputes', 'replicates'].includes(k)) { add(id, title, `Answer "${id}" names.kind must be "disputes" or "replicates".`); continue; }
+          const t = typeof it.text === 'string' ? it.text.trim() : '';
+          if (t.length < 1 || t.length > 400) { add(id, title, `Answer "${id}" names.text must be 1–400 characters.`); continue; }
+          let u = null;
+          if (it.url !== undefined && it.url !== null) {
+            const uu = trimmed(it.url);
+            if (!/^https?:\/\/.+/i.test(uu) || uu.length > URL_MAX) { add(id, title, `Answer "${id}" names.url must be an http(s) URL (max ${URL_MAX}).`); continue; }
+            u = uu;
+          }
+          let ttl = null;
+          if (it.title !== undefined && it.title !== null) {
+            const tt = trimmed(it.title);
+            if (tt.length < 1 || tt.length > TITLE_MAX) { add(id, title, `Answer "${id}" names.title must be 1–${TITLE_MAX} characters.`); continue; }
+            ttl = tt;
+          }
+          names.push({ kind: k, text: t, url: u, title: ttl });
+        }
+      }
+    }
     aById.set(id, {
       id, question: q, url, title, date,
       comment: normComment(a.comment),
       publisher: publisher || null,
       tags: a.tags || null,
+      codeUrl, names, bearsOnRaw: a.bears_on, bearsOn: null,
     });
     checkTags({ id, text: title }, a.tags, 'answer');
+  }
+
+  // Phase 85a: bears_on refs (the referenced `answer` must be another answer in the
+  // file). Normalized into a.bearsOn.
+  for (const a of aById.values()) {
+    if (a.bearsOnRaw === undefined || a.bearsOnRaw === null) continue;
+    if (!Array.isArray(a.bearsOnRaw) || a.bearsOnRaw.length < 1 || a.bearsOnRaw.length > 20) {
+      add(a.id, a.title, `Answer "${a.id}" bears_on must be an array of 1–20 items.`);
+      continue;
+    }
+    const out = [];
+    const seen = new Set();
+    for (const it of a.bearsOnRaw) {
+      if (!it || typeof it !== 'object' || Array.isArray(it)) { add(a.id, a.title, `Answer "${a.id}" has an invalid bears_on item.`); continue; }
+      const ref = trimmed(it.answer);
+      if (!ref || !aById.has(ref)) { add(a.id, a.title, `Answer "${a.id}" bears_on references a missing answer "${ref}".`); continue; }
+      if (ref === a.id) { add(a.id, a.title, `Answer "${a.id}" bears_on cannot reference itself.`); continue; }
+      const k = trimmed(it.kind);
+      if (!['qualifies', 'scope_gap'].includes(k)) { add(a.id, a.title, `Answer "${a.id}" bears_on.kind must be "qualifies" or "scope_gap".`); continue; }
+      const t = typeof it.text === 'string' ? it.text.trim() : '';
+      if (t.length < 1 || t.length > 400) { add(a.id, a.title, `Answer "${a.id}" bears_on.text must be 1–400 characters.`); continue; }
+      if (seen.has(ref)) { add(a.id, a.title, `Answer "${a.id}" has a duplicate bears_on answer "${ref}".`); continue; }
+      seen.add(ref);
+      out.push({ answer: ref, kind: k, text: t });
+    }
+    a.bearsOn = out;
   }
 
   if (removeIds != null && !Array.isArray(removeIds)) {
@@ -315,7 +462,7 @@ function validateFile(file, removeIds) {
 
   return {
     errors,
-    data: { sourceKey, source, qById, aById, groupByKey },
+    data: { sourceKey, source, qById, aById, groupByKey, provides, providesWarnings },
   };
 }
 
@@ -556,15 +703,55 @@ const importController = {
 
       // Last import (date + counts) for the overlay — read before we write a new run.
       let lastImport = null;
+      let lastRunRow = null;
       const existingSource = await pool.query('SELECT id FROM import_sources WHERE community_id = $1 AND source_key = $2', [communityId, data.sourceKey]);
       if (existingSource.rows.length > 0) {
-        const lr = await pool.query('SELECT created_at, counts FROM import_runs WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1', [existingSource.rows[0].id]);
-        if (lr.rows.length > 0) lastImport = { createdAt: lr.rows[0].created_at, counts: lr.rows[0].counts };
+        const lr = await pool.query('SELECT created_at, counts, export_id, update_number FROM import_runs WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1', [existingSource.rows[0].id]);
+        if (lr.rows.length > 0) { lastRunRow = lr.rows[0]; lastImport = { createdAt: lr.rows[0].created_at, counts: lr.rows[0].counts }; }
       }
 
-      const counts = { newQuestions: 0, newAnswers: 0, renamed: 0, moved: 0, answersChanged: 0, tagsChanged: 0, raisedByChanged: 0, reasonsFilled: 0, conflicts: 0, notInSource: 0, unsafeUrls: 0 };
-      const lists = { conflicts: [], notInSource: [], unsafeUrls: [], warnings: [] };
+      const counts = {
+        newQuestions: 0, newAnswers: 0, renamed: 0, moved: 0, answersChanged: 0,
+        tagsChanged: 0, raisedByChanged: 0, reasonsFilled: 0, conflicts: 0, notInSource: 0, unsafeUrls: 0,
+        // Phase 85a
+        versionsKept: 0, drawnFrom: 0, named: 0, bearsOn: 0, codeLinks: 0, questionsWithApproaches: 0, linksLeftOut: 0,
+      };
+      const lists = { conflicts: [], notInSource: [], unsafeUrls: [], warnings: [], versionsKept: [], linksLeftOut: [], fileWarning: null };
       if (Array.isArray(file.warnings)) for (const w of file.warnings) if (typeof w === 'string') lists.warnings.push(w);
+
+      // Phase 85a: which link/approach/code kinds the file manages in full.
+      const provides = data.provides || new Set();
+      for (const w of (data.providesWarnings || [])) lists.warnings.push(w);
+      // One warning per kind that appears on items but is not listed in `provides`
+      // (it is then ignored).
+      {
+        const present = { drawn_from: false, approaches: false, code_url: false, names: false, bears_on: false };
+        for (const q of data.qById.values()) { if (q.drawnFrom) present.drawn_from = true; if (q.approaches) present.approaches = true; }
+        for (const a of data.aById.values()) { if (a.codeUrl) present.code_url = true; if (a.names && a.names.length) present.names = true; if (a.bearsOn && a.bearsOn.length) present.bears_on = true; }
+        for (const k of KNOWN_PROVIDES) if (present[k] && !provides.has(k)) lists.warnings.push(`The file carries ${k} data but does not list it in "provides", so it was ignored.`);
+      }
+
+      // Phase 85a (fix 2): warn when this file is older than, or was not built from,
+      // the last import of the same source. A warning never stops the import. Every
+      // file is complete, so a jump of more than one update, or anything missing on
+      // either side, gets no message.
+      const src = data.source || {};
+      const fileExportId = src.export_id ? String(src.export_id) : null;
+      const filePrev = src.previous_export_id ? String(src.previous_export_id) : null;
+      const fileNum = Number.isInteger(src.update_number) ? src.update_number : null;
+      if (lastRunRow) {
+        const lastExportId = lastRunRow.export_id || null;
+        const lastNum = Number.isInteger(lastRunRow.update_number) ? lastRunRow.update_number : null;
+        let dateStr = '';
+        try { dateStr = new Date(lastRunRow.created_at).toLocaleDateString('en-US', { month: 'long', day: 'numeric' }); } catch (_) { dateStr = ''; }
+        if (fileExportId && lastExportId && fileExportId === lastExportId) {
+          lists.fileWarning = 'This is the file you imported last.';
+        } else if (fileNum != null && lastNum != null && (fileNum < lastNum || (fileNum === lastNum && fileExportId && lastExportId && fileExportId !== lastExportId))) {
+          lists.fileWarning = `This file is older than your last import, or was made separately from it (update ${fileNum}; your last import was update ${lastNum}${dateStr ? `, on ${dateStr}` : ''}). It may undo newer changes.`;
+        } else if (fileNum != null && lastNum != null && fileNum === lastNum + 1 && lastExportId && filePrev && filePrev !== lastExportId) {
+          lists.fileWarning = 'This file was not built from your last import.';
+        }
+      }
 
       const client = await pool.connect();
       try {
@@ -686,8 +873,23 @@ const importController = {
 
           if (!mappingLive) {
             if (mapped && (!liveEdge || liveEdge.deleted_at)) {
-              // Was imported before, now deleted (or edge gone) in Orca → never re-add.
-              lists.conflicts.push({ id: q.id, text: q.text, reason: 'deleted in Orca since the last import' });
+              // Deleted in Orca since the last import → never re-add. Fix 1: a conflict
+              // only if the FILE also changed this question (wording or place); if the
+              // file is unchanged (or there is no recorded version, e.g. a not-copied
+              // row), it is "kept", not a conflict. A new question or answer beneath a
+              // deleted question is handled by the new-question branch (parent
+              // unavailable → conflict).
+              const hasRecord = mapped.imported_text != null;
+              const fileWordingChanged = hasRecord && q.text !== mapped.imported_text;
+              const filePlaceChanged = hasRecord && ((q.parent === null ? null : q.parent) !== (mapped.imported_parent === null ? null : mapped.imported_parent));
+              if (!hasRecord || (!fileWordingChanged && !filePlaceChanged)) {
+                counts.versionsKept++;
+                lists.versionsKept.push({ id: q.id, text: hasRecord ? mapped.imported_text : q.text, reason: 'deleted in Orca — kept' });
+              } else {
+                lists.conflicts.push({ id: q.id, text: q.text, reason: 'deleted in Orca since the last import' });
+                // Record the file version so the next import sees "same / deleted" (kept).
+                await upsertMap(client, sourceId, 'question', q.id, { imported_text: q.text, imported_parent: q.parent });
+              }
               resolvedEdge.set(q.id, { deleted: true });
               continue;
             }
@@ -766,7 +968,7 @@ const importController = {
               await applyTags(client, 'question', edgeId, q.tags, data.groupByKey, groupMeta, valueId, userId);
               const addedEvt = rec.add({
                 kind: 'question_added', conceptId, edgeId, path: qPath, questionText: q.text,
-                reason: q.reason || null,
+                reason: q.reason || null, cause: q.cause || null,
                 after: { text: q.text, tags: fileTagsToLabels(q.tags, 'question', data.groupByKey), raisedBy: [] },
               });
               addedQEventByExt.set(q.id, addedEvt);
@@ -778,7 +980,7 @@ const importController = {
               // matched (rule 8): no question event at all.
               if (edgeState === 'restored') {
                 const payload = await changeHistory.restoredPayload(client, edgeId, conceptId);
-                rec.add({ kind: 'question_restored', conceptId, edgeId, path: qPath, questionText: q.text, reason: q.reason || null, after: payload });
+                rec.add({ kind: 'question_restored', conceptId, edgeId, path: qPath, questionText: q.text, reason: q.reason || null, cause: q.cause || null, after: payload });
                 wroteQuestionEvent.add(q.id);
               }
               // Any tag change the import makes is its own event (not folded).
@@ -797,28 +999,32 @@ const importController = {
             continue;
           }
 
-          // ── Existing, live mapping: detect Orca edits ──
+          // ── Existing, live mapping: fix 1 — judge wording and place separately,
+          // comparing three versions (what the last import set / the file now / Orca
+          // now). A change is applied only when Orca is unchanged; an owner change is
+          // kept (not a conflict) when the file is unchanged; a conflict (both changed
+          // differently) keeps the owner's version. In every case the edge stays, so
+          // tags, raised-by, links and approaches below still apply (Phase 85a). ──
+          let curEdge = liveEdge;
           const currentName = liveEdge.name;
           const currentParentExternal = liveEdge.parent_id === null
             ? null
             : (placementToExternal.get(`${liveEdge.parent_id}|${(liveEdge.graph_path || []).slice(0, -1).join(',')}`) ?? '__orca__');
 
-          const renamedInOrca = currentName !== mapped.imported_text;
-          const movedInOrca = (currentParentExternal === '__orca__')
-            || ((currentParentExternal) !== (mapped.imported_parent === null ? null : mapped.imported_parent));
+          const hasTextRecord = mapped.imported_text != null;
+          const lastText = mapped.imported_text;
+          const fileWordingChanged = hasTextRecord && q.text !== lastText;
+          const orcaWordingChanged = hasTextRecord && currentName !== lastText;
 
-          if (renamedInOrca || movedInOrca) {
-            lists.conflicts.push({ id: q.id, text: q.text, reason: renamedInOrca ? 'renamed in Orca since the last import' : 'moved in Orca since the last import' });
-            // The edge still exists, so children may still attach to it.
-            resolvedEdge.set(q.id, { edgeId: liveEdge.id, childId: liveEdge.child_id, graphPath: liveEdge.graph_path || [], deleted: false });
-            continue;
-          }
+          const fileParent = q.parent === null ? null : q.parent;
+          const lastParent = mapped.imported_parent === null ? null : mapped.imported_parent;
+          const orcaParent = currentParentExternal; // null | ext id | '__orca__'
+          const filePlaceChanged = hasTextRecord && fileParent !== lastParent;
+          const orcaPlaceChanged = hasTextRecord && ((orcaParent === '__orca__') || orcaParent !== lastParent);
 
-          // Untouched in Orca → apply source changes.
-          let curEdge = liveEdge;
-
-          // Text change → rename the concept (same path as POST /concepts/:id/rename).
-          if (q.text !== mapped.imported_text) {
+          // ── Wording ──
+          if (fileWordingChanged && !orcaWordingChanged) {
+            // changed / same → apply the rename (same path as POST /concepts/:id/rename).
             const legal = await client.query('SELECT legal_hold FROM concepts WHERE id = $1', [curEdge.child_id]);
             if (legal.rows[0] && legal.rows[0].legal_hold) {
               lists.conflicts.push({ id: q.id, text: q.text, reason: 'the question is held for legal reasons' });
@@ -829,8 +1035,7 @@ const importController = {
               await client.query('UPDATE concepts SET name = $1 WHERE id = $2', [q.text, curEdge.child_id]);
               counts.renamed++;
               await upsertMap(client, sourceId, 'question', q.id, { imported_text: q.text });
-              // Phase 78a (fix #5): a concept rename changes its name everywhere, so
-              // record one question_reworded per VISIBLE placement (rule 6).
+              // Phase 78a (fix #5): one question_reworded per VISIBLE placement (rule 6).
               const placements = await client.query(
                 `SELECT id AS edge_id, graph_path, child_id FROM edges
                   WHERE child_id = $1 AND is_hidden = false AND deleted_at IS NULL`,
@@ -844,14 +1049,25 @@ const importController = {
                 });
               }
             }
+          } else if (fileWordingChanged && orcaWordingChanged) {
+            // changed / changed. Record the file version so the NEXT import sees
+            // "same / changed" (kept), not a repeat conflict.
+            await upsertMap(client, sourceId, 'question', q.id, { imported_text: q.text });
+            if (q.text !== currentName) lists.conflicts.push({ id: q.id, text: q.text, reason: 'renamed in Orca since the last import' });
+            // else: changed to the same thing — agreed, nothing else.
+          } else if (!fileWordingChanged && orcaWordingChanged) {
+            // same / changed → kept, not a conflict. Leave the record unchanged.
+            counts.versionsKept++;
+            lists.versionsKept.push({ id: q.id, text: currentName, reason: 'renamed in Orca — kept' });
           }
 
-          // Parent change → move (Phase 73 path rewrite).
-          if ((q.parent === null ? null : q.parent) !== (mapped.imported_parent === null ? null : mapped.imported_parent)) {
+          // ── Place ──
+          if (filePlaceChanged && !orcaPlaceChanged) {
+            // changed / same → apply the move (Phase 73 path rewrite).
             let newFullPath; let ok = true; let reason = '';
-            if (q.parent === null) newFullPath = [];
+            if (fileParent === null) newFullPath = [];
             else {
-              const pe = resolvedEdge.get(q.parent);
+              const pe = resolvedEdge.get(fileParent);
               if (!pe || pe.deleted) { ok = false; reason = 'its new parent is unavailable in Orca'; }
               else newFullPath = [...pe.graphPath, pe.childId];
             }
@@ -868,28 +1084,32 @@ const importController = {
               } else {
                 counts.moved++;
                 await upsertMap(client, sourceId, 'question', q.id, { imported_parent: q.parent });
-                // Phase 78a: question_moved (Rule 5 — one event with the subtree's
-                // descendant edge ids). Paths from moveEdge are full root-to-this.
                 rec.add({
                   kind: 'question_moved', conceptId: curEdge.child_id, edgeId: curEdge.id,
-                  path: mv.newPath, questionText: q.text, reason: q.reason || null,
+                  path: mv.newPath, questionText: q.text, reason: q.reason || null, cause: q.cause || null,
                   before: { path: mv.oldPath, affectedEdgeIds: mv.affectedEdgeIds }, after: { path: mv.newPath },
                 });
                 wroteQuestionEvent.add(q.id);
-                // The move rewrote this edge and its mapped descendants; refresh all
-                // live / placement / resolvedEdge state so later questions and
-                // answers attach to the new locations.
+                // The move rewrote this edge and its mapped descendants; refresh.
                 await refreshMappedEdges();
                 const fresh = liveEdgeById.get(curEdge.id);
-                if (fresh) curEdge = { ...curEdge, graph_path: fresh.graph_path };
+                if (fresh) curEdge = { ...curEdge, graph_path: fresh.graph_path, child_id: fresh.child_id };
               }
             }
+          } else if (filePlaceChanged && orcaPlaceChanged) {
+            // changed / changed. Record the file's parent so the next import sees kept.
+            await upsertMap(client, sourceId, 'question', q.id, { imported_parent: q.parent });
+            const agreed = orcaParent !== '__orca__' && fileParent === orcaParent;
+            if (!agreed) lists.conflicts.push({ id: q.id, text: q.text, reason: 'moved in Orca since the last import' });
+          } else if (!filePlaceChanged && orcaPlaceChanged) {
+            // same / changed → kept.
+            counts.versionsKept++;
+            lists.versionsKept.push({ id: q.id, text: q.text, reason: 'moved in Orca — kept' });
           }
 
-          // Tags. Phase 78a: for an EXISTING question a change is a
-          // question_tags_changed event (a new question folded its tags into its
-          // added event). Read the full label set before/after only when q.tags is
-          // present, and record only if it actually changed.
+          // Tags / raised-by apply to the live edge in EVERY case above (applied, kept
+          // or conflicted) — Phase 85a: a kept question still gets its tags, raised-by,
+          // links and approaches.
           if (q.tags != null) {
             const beforeTags = await changeHistory.tagLabelsForEdge(client, curEdge.id);
             if (await applyTags(client, 'question', curEdge.id, q.tags, data.groupByKey, groupMeta, valueId, userId)) {
@@ -941,12 +1161,26 @@ const importController = {
         const urlsToCheck = [];
         for (const a of data.aById.values()) {
           const qEdge = resolvedEdge.get(a.question);
-          if (!qEdge || qEdge.deleted) {
-            lists.conflicts.push({ id: a.id, text: a.title, reason: 'its question is unavailable in Orca' });
-            continue;
-          }
           const mapped = map.get(`answer:${a.id}`);
           const srcHash = answerHash({ url: a.url, title: a.title, date: a.date, comment: a.comment });
+          const hasRecord = !!(mapped && mapped.imported_hash != null);
+          const fileChanged = hasRecord && srcHash !== mapped.imported_hash;
+
+          // The answer's question is unavailable in Orca (deleted, or an ancestor gone).
+          if (!qEdge || qEdge.deleted) {
+            if (!mapped) {
+              // New answer beneath a removed question → stays a conflict (fix 1).
+              lists.conflicts.push({ id: a.id, text: a.title, reason: 'its question is unavailable in Orca' });
+            } else if (!hasRecord || !fileChanged) {
+              // same / deleted → kept.
+              counts.versionsKept++;
+              lists.versionsKept.push({ id: a.id, text: a.title, reason: 'its question was removed in Orca — kept' });
+            } else {
+              lists.conflicts.push({ id: a.id, text: a.title, reason: 'its question is unavailable in Orca' });
+              await upsertMap(client, sourceId, 'answer', a.id, { imported_hash: srcHash, imported_parent: a.question });
+            }
+            continue;
+          }
           if (!mapped) {
             // Never imported before → a new answer.
             toCreate.push({ a, edgeId: qEdge.edgeId, srcHash });
@@ -955,39 +1189,69 @@ const importController = {
           }
           if (!mapped.link_id) {
             // Phase 84a-2: a mapping row with no link_id means the owner deleted this
-            // answer in Orca since the last import (the SET NULL FK cleared link_id).
-            // Treat it as a conflict and never re-create it — only an answer with no
-            // mapping row at all is new. (An answer removed through the import's own
-            // "no longer in the source" list deletes the whole row, so it is `!mapped`
-            // above and can still come back later, as before.)
-            lists.conflicts.push({ id: a.id, text: a.title, reason: 'deleted in Orca since the last import' });
+            // answer in Orca (the SET NULL FK cleared link_id). Never re-create it.
+            // Fix 1: a conflict only if the file also changed it; else kept.
+            if (!hasRecord || !fileChanged) {
+              counts.versionsKept++;
+              lists.versionsKept.push({ id: a.id, text: a.title, reason: 'deleted in Orca — kept' });
+            } else {
+              lists.conflicts.push({ id: a.id, text: a.title, reason: 'deleted in Orca since the last import' });
+              await upsertMap(client, sourceId, 'answer', a.id, { imported_hash: srcHash, imported_parent: a.question });
+            }
             continue;
           }
           const live = liveLinkById.get(mapped.link_id);
           if (!live) {
-            lists.conflicts.push({ id: a.id, text: a.title, reason: 'deleted in Orca since the last import' });
+            if (!hasRecord || !fileChanged) {
+              counts.versionsKept++;
+              lists.versionsKept.push({ id: a.id, text: a.title, reason: 'deleted in Orca — kept' });
+            } else {
+              lists.conflicts.push({ id: a.id, text: a.title, reason: 'deleted in Orca since the last import' });
+              await upsertMap(client, sourceId, 'answer', a.id, { imported_hash: srcHash, imported_parent: a.question });
+            }
             continue;
           }
           const liveHash = answerHash({ url: live.url, title: live.title, date: live.published_on, comment: live.comment });
-          if (liveHash !== mapped.imported_hash) {
-            lists.conflicts.push({ id: a.id, text: a.title, reason: 'edited in Orca since the last import' });
+          const orcaChanged = hasRecord && liveHash !== mapped.imported_hash;
+
+          if (live.legal_hold) {
+            // Can't edit a held answer; its tags may still be set (below) when the file
+            // is unchanged. A changed file is a conflict.
+            if (fileChanged) { lists.conflicts.push({ id: a.id, text: a.title, reason: 'the answer is held for legal reasons' }); continue; }
+            toTagOnly.push({ a, linkId: mapped.link_id });
             continue;
           }
-          if (live.legal_hold) {
-            // Can't edit, but tags may still be set below only if unchanged; treat as conflict if a change is needed.
-            if (srcHash !== mapped.imported_hash) { lists.conflicts.push({ id: a.id, text: a.title, reason: 'the answer is held for legal reasons' }); continue; }
-          }
-          if (srcHash !== mapped.imported_hash) {
-            toEdit.push({ a, live, linkId: mapped.link_id, srcHash });
-            if (trimmed(a.url) !== live.url) urlsToCheck.push(a.url);
+
+          if (!orcaChanged) {
+            // Orca unchanged.
+            if (fileChanged) {
+              toEdit.push({ a, live, linkId: mapped.link_id, srcHash });
+              if (trimmed(a.url) !== live.url) urlsToCheck.push(a.url);
+            } else {
+              toTagOnly.push({ a, linkId: mapped.link_id });
+            }
+          } else if (!fileChanged) {
+            // Orca changed, file same → kept (not a conflict); still apply tags.
+            counts.versionsKept++;
+            lists.versionsKept.push({ id: a.id, text: a.title, reason: 'edited in Orca — kept' });
+            toTagOnly.push({ a, linkId: mapped.link_id });
           } else {
+            // Both changed. Record the file version so the next import sees kept.
+            await upsertMap(client, sourceId, 'answer', a.id, { imported_hash: srcHash, imported_parent: a.question });
+            if (liveHash !== srcHash) lists.conflicts.push({ id: a.id, text: a.title, reason: 'edited in Orca since the last import' });
+            // else: changed to the same thing — agreed.
             toTagOnly.push({ a, linkId: mapped.link_id });
           }
         }
 
-        // One batched Safe Browsing check for all new / changed-URL answers AND
-        // every raised-by URL (Phase 75b — they ride the same batch).
+        // One batched Safe Browsing check for all new / changed-URL answers, every
+        // raised-by URL (Phase 75b), and the new Phase 85a addresses (code_url, and
+        // the url on `names` items) — all ride the same batch.
         for (const p of pendingRaisedBy) for (const u of p.sourceUrls) urlsToCheck.push(u);
+        for (const a of data.aById.values()) {
+          if (provides.has('code_url') && a.codeUrl) urlsToCheck.push(a.codeUrl);
+          if (provides.has('names') && a.names) for (const n of a.names) if (n.url) urlsToCheck.push(n.url);
+        }
         const unsafe = await safeBrowsing.checkUrls(urlsToCheck);
 
         // Pass 2: apply.
@@ -1091,11 +1355,26 @@ const importController = {
           const curSorted = [...new Set(curRows)].sort();
 
           if (p.mode === 'reconcile') {
+            // Fix 1: judge the raised-by list like a question's wording. Compare the
+            // last import (importedSorted), the file now (sourceSorted) and Orca now
+            // (curSorted).
             const importedSorted = Array.isArray(p.importedUrls) ? [...p.importedUrls].map(String).sort() : [];
-            if (!arraysEqual(curSorted, importedSorted)) {
-              lists.conflicts.push({ id: p.qId, text: p.qText, reason: 'raised-by edited in Orca since the last import' });
+            const fileChanged = !arraysEqual(sourceSorted, importedSorted);
+            const orcaChanged = !arraysEqual(curSorted, importedSorted);
+            if (orcaChanged && !fileChanged) {
+              // same / changed → kept, not a conflict. Leave the record and the list.
+              counts.versionsKept++;
+              lists.versionsKept.push({ id: p.qId, text: p.qText, reason: 'raised-by edited in Orca — kept' });
               continue;
             }
+            if (orcaChanged && fileChanged) {
+              // Both changed. Record the file version so the next import sees kept; the
+              // owner's list stays (a conflict unless they changed it to the same thing).
+              await upsertMap(client, sourceId, 'question', p.qId, { imported_raised_by: JSON.stringify(sourceSorted) });
+              if (!arraysEqual(curSorted, sourceSorted)) lists.conflicts.push({ id: p.qId, text: p.qText, reason: 'raised-by edited in Orca since the last import' });
+              continue;
+            }
+            // orca unchanged → apply the source list below.
           }
 
           // Phase 78a: title per URL (item's own, else a same-URL answer title in
@@ -1134,6 +1413,20 @@ const importController = {
           // Record what the import set (the safe source set), so the next import can
           // tell a later source change from an owner edit.
           await upsertMap(client, sourceId, 'question', p.qId, { imported_raised_by: JSON.stringify(sourceSorted) });
+        }
+
+        // ── Phase 85a: links inside the graph, approaches and code_url ──
+        // Keyed by source; only the kinds listed in `provides` are touched. Set-based
+        // writes (one statement per kind). No change events. A link whose other end is
+        // unavailable in Orca is left out and counted.
+        {
+          const qEdgeId = new Map();
+          for (const [qid, re] of resolvedEdge) qEdgeId.set(qid, (re && !re.deleted && re.edgeId != null) ? re.edgeId : null);
+          const aLinkId = new Map();
+          for (const r of (await client.query(`SELECT external_id, link_id FROM import_map WHERE source_id = $1 AND kind = 'answer'`, [sourceId])).rows) {
+            aLinkId.set(r.external_id, r.link_id || null);
+          }
+          await importLinks.applyGraphExtras(client, { sourceId, communityId, userId, provides, data, qEdgeId, aLinkId, unsafe, counts, lists });
         }
 
         // ── No longer in the source ──
@@ -1227,13 +1520,15 @@ const importController = {
         // a reason that is there, or an erased ''). This writes NO event and NO batch, so
         // the week and "last updated" do not change. Done in two set-based UPDATEs.
         {
-          const fillReasonEdges = [], fillReasonText = [];
+          // Phase 85a: `cause` is filled in the same way as `reason` (NULL guard per
+          // column). A question with either reason or cause joins the fill set.
+          const fillEdges = [], fillReasonText = [], fillCauseText = [];
           const fillAngleEdges = [], fillAngleJson = [];
           for (const q of data.qById.values()) {
             if (wroteQuestionEvent.has(q.id)) continue;
             const re = resolvedEdge.get(q.id);
             if (!re || re.deleted || re.edgeId == null) continue;
-            if (q.reason) { fillReasonEdges.push(re.edgeId); fillReasonText.push(q.reason); }
+            if (q.reason || q.cause) { fillEdges.push(re.edgeId); fillReasonText.push(q.reason || null); fillCauseText.push(q.cause || null); }
             if (q.newAngle) {
               const pe = resolvedEdge.get(q.newAngle.parent);
               if (pe && !pe.deleted && pe.edgeId != null) {
@@ -1243,23 +1538,26 @@ const importController = {
             }
           }
           let filled = 0;
-          if (fillReasonEdges.length) {
+          if (fillEdges.length) {
             const r = await client.query(
-              `WITH v AS (SELECT * FROM unnest($1::int[], $2::text[]) AS t(edge_id, reason)),
+              `WITH v AS (SELECT * FROM unnest($1::int[], $2::text[], $3::text[]) AS t(edge_id, reason, cause)),
                     latest AS (
                       SELECT DISTINCT ON (ce.edge_id) ce.id, ce.edge_id, cb.source,
-                             cb.import_run_id, ce.legal_removal_id, ce.reason AS cur_reason
+                             cb.import_run_id, ce.legal_removal_id, ce.reason AS cur_reason, ce.cause AS cur_cause
                         FROM change_events ce JOIN change_batches cb ON cb.id = ce.batch_id
                        WHERE ce.edge_id IN (SELECT edge_id FROM v)
                          AND ce.kind IN ('question_added','question_restored','question_moved')
                        ORDER BY ce.edge_id, ce.id DESC
                     )
-               UPDATE change_events ce SET reason = v.reason
+               UPDATE change_events ce
+                  SET reason = CASE WHEN l.cur_reason IS NULL AND v.reason IS NOT NULL THEN v.reason ELSE ce.reason END,
+                      cause  = CASE WHEN l.cur_cause  IS NULL AND v.cause  IS NOT NULL THEN v.cause  ELSE ce.cause  END
                  FROM v JOIN latest l ON l.edge_id = v.edge_id
                         JOIN import_runs ir ON ir.id = l.import_run_id
-                WHERE ce.id = l.id AND l.source = 'import' AND ir.source_id = $3
-                  AND l.legal_removal_id IS NULL AND l.cur_reason IS NULL`,
-              [fillReasonEdges, fillReasonText, sourceId]
+                WHERE ce.id = l.id AND l.source = 'import' AND ir.source_id = $4
+                  AND l.legal_removal_id IS NULL
+                  AND ((l.cur_reason IS NULL AND v.reason IS NOT NULL) OR (l.cur_cause IS NULL AND v.cause IS NOT NULL))`,
+              [fillEdges, fillReasonText, fillCauseText, sourceId]
             );
             filled += r.rowCount;
           }
@@ -1288,12 +1586,14 @@ const importController = {
 
         counts.conflicts = lists.conflicts.length;
         counts.notInSource = lists.notInSource.length;
+        counts.versionsKept = lists.versionsKept.length;
+        counts.linksLeftOut = lists.linksLeftOut.length;
 
         let runId = null;
         if (!dryRun) {
           const runIns = await client.query(
-            'INSERT INTO import_runs (source_id, user_id, file_sha256, counts) VALUES ($1, $2, $3, $4) RETURNING id, created_at',
-            [sourceId, userId, fileSha, JSON.stringify(counts)]
+            'INSERT INTO import_runs (source_id, user_id, file_sha256, counts, export_id, update_number) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, created_at',
+            [sourceId, userId, fileSha, JSON.stringify(counts), fileExportId, fileNum]
           );
           runId = runIns.rows[0].id;
           // Phase 78a: one batch for the whole import, linked to this run. flush()

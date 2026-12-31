@@ -2262,4 +2262,70 @@ nothing else open, because Edge fails to load the SPA in a second simultaneous c
   a community that is no longer current, for both `tagGroups` and `tagsReadyForRef` (a
   `tagReqRef` generation guard)
 
+## Phase 85a — One import: new fields, two importer fixes, copies
+
+Scripted coverage lives in `backend/phase85a-test.js` (63 checks, all passing), which
+runs `migrate.js` twice, then spawns its OWN backend (`phase85a-launch.js`, which stubs
+Safe Browsing to flag `unsafe-sentinel` URLs and neutralises the per-user import limiter
+so the many back-to-back imports are not rate-limited) on PORT 5091 against the shared
+dev database. It imports the real December-28 file and the sample
+(`..\question-extraction\tmp-out\orca-import-sample.json`, not in the repo), exercises
+fix 1 / fix 2 / validation / permissions / a copy, and cleans up every throwaway row.
+Re-run: `node phase85a-test.js` (5091 must be free). Timing (last run): the real
+December-28 import took **58.5 s** before and after this change (no noticeable change);
+the first sample import **8.6 s**. The 74c (39), 75b (22), 75c (30), 78a (57), 79a (42),
+82 (68), 83 (22) and 84 (64) suites still pass; `frontend/ npm run build` passes.
+
+### Schema (`migrate.js`, runs twice cleanly)
+- [ ] `graph_links` (id, community_id, source_id, kind drawn_from/names/bears_on,
+  from_edge_id/from_link_id/to_edge_id/to_link_id, relation, text, url, title, position;
+  all FKs ON DELETE CASCADE; indexes on each of the four ends)
+- [ ] `approach_sets` (edge_id unique, source_id, kind, choice), `approaches` (set_id,
+  external_id, name, description, position, color 0–7; unique (set_id, external_id)),
+  `approach_questions` (PK (approach_id, edge_id)); all CASCADE
+- [ ] `concept_links.code_url VARCHAR(2048)`, `change_events.cause VARCHAR(12)`,
+  `import_runs.export_id TEXT`, `import_runs.update_number INTEGER`
+
+### The five checks (with the sample file, in a community that first holds the Dec-28 file)
+- [ ] CHECK 1: the counts match the spec table — `drawn_from` 936 on 260 questions,
+  `names` 45, `bears_on` 164, `code_url` 53 answers, approaches 11 questions / 44
+  approaches — with 0 conflicts and 0 links left out; dry run and real import agree
+- [ ] CHECK 2: importing the sample again changes nothing — no new question/rename/move/
+  tag/reason, 0 conflicts, no new change batch, and graph_links ids + approach ids and
+  colours are byte-for-byte unchanged
+- [ ] CHECK 3: delete `c166`, reword `o219`/`o261` as an owner, re-import → 0 conflicts,
+  **4 kept** (c166 + its answer + o219 + o261), and the one drawn_from link to c166
+  (from o662) is left out and counted; a further re-import keeps them (conflict reported
+  once)
+- [ ] CHECK 4: a file without `provides` keeps every new row in place and warns that the
+  kinds it carries were ignored
+- [ ] CHECK 5: a copy carries graph_links, approaches (with colours) and code links;
+  importing a file with one drawn_from, one names, one bears_on, one code link and one
+  approach removed takes exactly those out of the copy, and the remaining approaches keep
+  their colours
+
+### Fix 1 (a conflict only when both sides changed)
+- [ ] Every row of the table for a question's **wording** (same/same→nothing,
+  changed/same→applied, same/changed→kept, changed/agreed→no conflict, changed/diff→
+  conflict), a question's **place**, an **answer's fields**, and a **raised-by list**
+- [ ] A conflict is reported once and is "kept" at the next import; a dry run in between
+  records nothing (`import_map` unchanged)
+- [ ] A new child question beneath an owner-deleted question is still a conflict
+
+### Fix 2 (old-file warning, never blocks)
+- [ ] Same `export_id` → "you imported last"; a lower `update_number` (or same number,
+  different export) → older/separate warning; one higher with a wrong `previous_export_id`
+  → not-built warning; a jump of more than one, or missing fields, → no message
+
+### Validation, permissions, copy
+- [ ] One wrong example of each new field (`drawn_from`, `cause`, `approaches`,
+  `code_url`, `names`, `bears_on`) → 400 `invalid_import`, nothing created
+- [ ] Owner can import; contributor and reader get 403 `curated_owner_only`; guest 401;
+  an open community 403 `curated_only`
+- [ ] Preview (`ImportOverlay.jsx`): the old-file warning above the counts; the extra
+  counts (Your versions kept, Drawn-from links, Disputes and replications named,
+  Later-work links, Code links, Questions with approaches, Links left out) shown only
+  when not 0; "Your versions kept" and "Links left out" as openable lists; `npm run build`
+  passes
+
 **END OF TESTING CHECKLIST**

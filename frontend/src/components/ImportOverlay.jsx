@@ -40,6 +40,17 @@ const ListBlock = ({ title, items, renderItem }) => {
   );
 };
 
+// Phase 85a: extra counts, each shown only when it is not 0.
+const EXTRA_COUNT_LABELS = [
+  ['versionsKept', 'Your versions kept'],
+  ['drawnFrom', 'Drawn-from links'],
+  ['named', 'Disputes and replications named'],
+  ['bearsOn', 'Later-work links'],
+  ['codeLinks', 'Code links'],
+  ['questionsWithApproaches', 'Questions with approaches'],
+  ['linksLeftOut', 'Links left out'],
+];
+
 const CountsGrid = ({ counts }) => (
   <div style={styles.countsGrid}>
     {COUNT_LABELS.map(([key, label]) => (
@@ -50,6 +61,21 @@ const CountsGrid = ({ counts }) => (
     ))}
   </div>
 );
+
+const ExtraCountsGrid = ({ counts }) => {
+  const shown = EXTRA_COUNT_LABELS.filter(([key]) => (counts[key] ?? 0) > 0);
+  if (shown.length === 0) return null;
+  return (
+    <div style={styles.countsGrid}>
+      {shown.map(([key, label]) => (
+        <div key={key} style={styles.countCell}>
+          <span style={styles.countNum}>{counts[key]}</span>
+          <span style={styles.countLabel}>{label}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 const ImportOverlay = ({ communityId, onClose, onImported }) => {
   const [fileName, setFileName] = useState('');
@@ -206,7 +232,10 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
         {data && (
           <>
             {result && <div style={styles.doneBanner}>Import complete.</div>}
+            {/* Phase 85a (fix 2): a warning about an old file, above the counts. */}
+            {data.lists.fileWarning && <div style={styles.fileWarning}>{data.lists.fileWarning}</div>}
             <CountsGrid counts={data.counts} />
+            <ExtraCountsGrid counts={data.counts} />
             {data.counts.reasonsFilled > 0 && (
               <div style={styles.reasonsFilled}>
                 Adds reasons to {data.counts.reasonsFilled} {data.counts.reasonsFilled === 1 ? 'change' : 'changes'} already recorded.
@@ -221,6 +250,31 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
                   <span style={styles.itemId}>{it.id}</span>
                   <span>{it.reason}</span>
                   {it.text && <span style={styles.itemText}>— {it.text}</span>}
+                </div>
+              )}
+            />
+
+            {/* Phase 85a: your versions kept (owner edits the file did not disturb). */}
+            <ListBlock
+              title="Your versions kept"
+              items={data.lists.versionsKept}
+              renderItem={(it, i) => (
+                <div key={i} style={styles.item}>
+                  <span style={styles.itemId}>{it.id}</span>
+                  <span>{it.reason}</span>
+                  {it.text && <span style={styles.itemText}>— {it.text}</span>}
+                </div>
+              )}
+            />
+
+            {/* Phase 85a: links left out (an end unavailable in Orca). */}
+            <ListBlock
+              title="Links left out"
+              items={data.lists.linksLeftOut}
+              renderItem={(it, i) => (
+                <div key={i} style={styles.item}>
+                  <span style={styles.itemId}>{it.kind}</span>
+                  <span>{it.reason}</span>
                 </div>
               )}
             />
@@ -333,6 +387,7 @@ const styles = {
   error: { fontSize: '13px', color: '#c33', margin: '8px 0', fontFamily: FONT },
   doneBanner: { fontSize: '15px', color: '#2a2a2a', margin: '6px 0 12px', fontFamily: FONT },
   reasonsFilled: { fontSize: '14px', color: '#444', margin: '0 0 12px', fontFamily: FONT },
+  fileWarning: { fontSize: '13px', color: '#5a4a2a', backgroundColor: '#fdf6e3', border: '1px solid #e6dcc0', borderRadius: '4px', padding: '8px 12px', margin: '0 0 12px', fontFamily: FONT },
   countsGrid: {
     display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px',
     margin: '6px 0 14px',

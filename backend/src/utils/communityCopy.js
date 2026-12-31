@@ -75,6 +75,22 @@ async function gatherCounts(client, srcId, mode) {
   const importSources = (await client.query(
     'SELECT COUNT(*)::int AS c FROM import_sources WHERE community_id = $1', [srcId]
   )).rows[0].c;
+  // Phase 85a: links, approaches and code links the copy carries (both ends copied).
+  const codeLinks = (await client.query(
+    `SELECT COUNT(*)::int AS c FROM concept_links cl JOIN vedges v ON v.id = cl.edge_id WHERE cl.legal_hold = false AND cl.code_url IS NOT NULL`
+  )).rows[0].c;
+  const graphLinks = (await client.query(
+    `SELECT COUNT(*)::int AS c FROM graph_links gl
+       WHERE gl.community_id = $1 AND (
+         (gl.kind = 'drawn_from' AND gl.from_edge_id IN (SELECT id FROM vedges) AND gl.to_edge_id IN (SELECT id FROM vedges))
+      OR (gl.kind = 'names' AND gl.from_link_id IN (SELECT cl.id FROM concept_links cl JOIN vedges v ON v.id = cl.edge_id WHERE cl.legal_hold = false))
+      OR (gl.kind = 'bears_on' AND gl.from_link_id IN (SELECT cl.id FROM concept_links cl JOIN vedges v ON v.id = cl.edge_id WHERE cl.legal_hold = false)
+                              AND gl.to_link_id   IN (SELECT cl.id FROM concept_links cl JOIN vedges v ON v.id = cl.edge_id WHERE cl.legal_hold = false)) )`,
+    [srcId]
+  )).rows[0].c;
+  const approachSets = (await client.query(
+    `SELECT COUNT(*)::int AS c FROM approach_sets s WHERE s.edge_id IN (SELECT id FROM vedges)`
+  )).rows[0].c;
   const skip = (await client.query(
     `SELECT
         COUNT(*) FILTER (WHERE e.legal_hold)::int AS skipped_legal,
@@ -89,6 +105,9 @@ async function gatherCounts(client, srcId, mode) {
     tagGroups,
     raisedBy,
     importSources,
+    codeLinks,
+    graphLinks,
+    approachSets,
     skippedHidden: skip.skipped_hidden,
     skippedLegalHold: skip.skipped_legal,
     sourceMode: mode,
@@ -220,15 +239,15 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
     `CREATE TEMP TABLE lmap ON COMMIT DROP AS
        SELECT cl.id AS old_link,
               nextval(pg_get_serial_sequence('concept_links', 'id'))::int AS new_link,
-              em.new_edge, cl.url, cl.title, cl.comment, cl.published_on, cl.publisher,
+              em.new_edge, cl.url, cl.title, cl.comment, cl.published_on, cl.publisher, cl.code_url,
               COALESCE(cl.original_added_by, cl.added_by) AS original_added_by
          FROM concept_links cl
          JOIN emap em ON em.old_edge = cl.edge_id
         WHERE cl.legal_hold = false`
   );
   await client.query(
-    `INSERT INTO concept_links (id, edge_id, url, title, comment, published_on, publisher, added_by, original_added_by)
-     SELECT new_link, new_edge, url, title, comment, published_on, publisher, $1, original_added_by FROM lmap`,
+    `INSERT INTO concept_links (id, edge_id, url, title, comment, published_on, publisher, code_url, added_by, original_added_by)
+     SELECT new_link, new_edge, url, title, comment, published_on, publisher, code_url, $1, original_added_by FROM lmap`,
     [userId]
   );
 
@@ -345,6 +364,74 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
         WHERE im.kind IN ('question', 'answer')
            OR (im.kind = 'tag_group' AND gm.new_group IS NOT NULL)
            OR (im.kind = 'tag_value' AND vm.new_value IS NOT NULL)`
+    );
+
+    // ── Phase 85a: graph_links (both ends copied), approaches (with their questions
+    // and colours), pointing at the copy's own import_sources row (smap). code_url
+    // rode along in lmap above. A later import of the same source updates these.
+    // drawn_from needs both edges; bears_on both links; names only its from_link.
+    await client.query(
+      `INSERT INTO graph_links
+         (community_id, source_id, kind, from_edge_id, from_link_id, to_edge_id, to_link_id, relation, text, url, title, position)
+       SELECT $1, sm.new_source, gl.kind, fe.new_edge, fl.new_link, te.new_edge, tl.new_link,
+              gl.relation, gl.text, gl.url, gl.title, gl.position
+         FROM graph_links gl
+         JOIN smap sm ON sm.old_source = gl.source_id
+         LEFT JOIN emap fe ON fe.old_edge = gl.from_edge_id
+         LEFT JOIN emap te ON te.old_edge = gl.to_edge_id
+         LEFT JOIN lmap fl ON fl.old_link = gl.from_link_id
+         LEFT JOIN lmap tl ON tl.old_link = gl.to_link_id
+        WHERE gl.community_id = $2
+          AND ( (gl.kind = 'drawn_from' AND fe.new_edge IS NOT NULL AND te.new_edge IS NOT NULL)
+             OR (gl.kind = 'names'      AND fl.new_link IS NOT NULL)
+             OR (gl.kind = 'bears_on'   AND fl.new_link IS NOT NULL AND tl.new_link IS NOT NULL) )`,
+      [newCid, srcId]
+    );
+
+    // Approaches: an approach is carried only if it has ≥1 copied question; a set only
+    // if it keeps ≥2 such approaches (matching the spec).
+    await client.query(
+      `CREATE TEMP TABLE acarry ON COMMIT DROP AS
+         SELECT a.id AS old_approach, a.set_id AS old_set, a.external_id, a.name, a.description, a.position, a.color
+           FROM approaches a
+           JOIN approach_sets s ON s.id = a.set_id
+           JOIN emap se ON se.old_edge = s.edge_id
+          WHERE EXISTS (SELECT 1 FROM approach_questions aq JOIN emap qe ON qe.old_edge = aq.edge_id WHERE aq.approach_id = a.id)`
+    );
+    await client.query(
+      `CREATE TEMP TABLE scarry ON COMMIT DROP AS
+         SELECT s.id AS old_set, se.new_edge, sm.new_source, s.kind, s.choice
+           FROM approach_sets s
+           JOIN emap se ON se.old_edge = s.edge_id
+           JOIN smap sm ON sm.old_source = s.source_id
+          WHERE (SELECT COUNT(*) FROM acarry ac WHERE ac.old_set = s.id) >= 2`
+    );
+    await client.query(
+      `INSERT INTO approach_sets (edge_id, source_id, kind, choice)
+       SELECT new_edge, new_source, kind, choice FROM scarry`
+    );
+    await client.query(
+      `CREATE TEMP TABLE sidmap ON COMMIT DROP AS
+         SELECT sc.old_set, ns.id AS new_set FROM scarry sc JOIN approach_sets ns ON ns.edge_id = sc.new_edge`
+    );
+    await client.query(
+      `INSERT INTO approaches (set_id, external_id, name, description, position, color)
+       SELECT sm.new_set, ac.external_id, ac.name, ac.description, ac.position, ac.color
+         FROM acarry ac JOIN sidmap sm ON sm.old_set = ac.old_set`
+    );
+    await client.query(
+      `CREATE TEMP TABLE aidmap ON COMMIT DROP AS
+         SELECT ac.old_approach, na.id AS new_approach
+           FROM acarry ac
+           JOIN sidmap sm ON sm.old_set = ac.old_set
+           JOIN approaches na ON na.set_id = sm.new_set AND na.external_id = ac.external_id`
+    );
+    await client.query(
+      `INSERT INTO approach_questions (approach_id, edge_id)
+       SELECT am.new_approach, qe.new_edge
+         FROM approach_questions aq
+         JOIN aidmap am ON am.old_approach = aq.approach_id
+         JOIN emap qe ON qe.old_edge = aq.edge_id`
     );
   }
 

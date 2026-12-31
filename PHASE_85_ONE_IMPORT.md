@@ -4,7 +4,7 @@ December 30, 2026. Every field the To-Do List asks for, in one change to the imp
 
 **Good enough:** the test file below imports with the counts in the table, a second import of it changes nothing, an owner's changes are kept without being reported as conflicts, and each new thing is visible on one page with real data. Then stop.
 
-**Order.** 85a (December 30), 85b, 85e and 85c (December 31) are built and reviewed. 85d, the last part, is specified in full and is next. Nothing here goes live until all five are done, and nothing is imported into the live community before the new papers are placed.
+**Order.** All five parts are built and reviewed: 85a (December 30), 85b, 85e, 85c and 85d (December 31). The code can go live as it is. Nothing is imported into the live community before the new papers are placed.
 
 | Part | What | Where |
 |---|---|---|

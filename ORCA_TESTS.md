@@ -2457,4 +2457,76 @@ screenshots in `backend/email-preview/85e/`.
 - [ ] `docs/IMPORT_FORMAT.md` documents `where`, its place in `provides`, and that copies
   take it
 
+## Phase 85c — "What changed": tidying up is not news
+
+Scripted coverage lives in `backend/phase85c-test.js` (65 checks, all passing). Local-only:
+it REFUSES to run when `DATABASE_URL` is set. It drives the real curated controllers and
+the real importer directly (no HTTP server), builds digests with `changeDigest.buildDigest`
+and emails with `updateEmail.buildUpdateEmail`, and cleans up every row. It imports the real
+Dec-20 and sample files (`question-extraction/tmp-out/orca-import-dec20.json` and
+`orca-import-sample.json`, neither in git). Re-run: `node phase85c-test.js`
+(`SKIP_A=1 node phase85c-test.js` skips the slow real-history section). Reading only — no
+change to the importer, the change events, how highlights are picked, or the email-send rule.
+The 79a (42), 80b (106), 80c (66), 82 (68), 84 (64), 85a (64), 85b (54) and 85e (30) suites
+still pass; `frontend/ npm run build` passes. phase85b's one query-count check is now
+deterministic (an `ORDER BY` picks a single-question page that has an answer).
+
+### 85c-1 — The four causes and the fold (`changeDigest.js`)
+- [ ] `loadEvents` reads `ce.cause`. A moved question's cause = its LAST `question_moved`
+  event in the period; a grouped question's cause = its intermediate's LAST `question_added`
+  / `question_restored` event in the period (never the grouped question's own cause). A
+  `user` batch is `by_hand` whatever its cause; an import event with `new_work` / `tidy_up`
+  keeps it; an imported event with no cause is `unknown`. A legally-held event's cause is a
+  count, not text, and is read as normal.
+- [ ] A move or grouping whose cause is `tidy_up` LEAVES `totals.moved`, `totals.grouped`,
+  `totals.intermediates`, `lists.moved`, `lists.grouped`, `lists.byParent`, `edits.moved`
+  and `topChanges`, and goes to `tidied: { grouped, intermediates, moved, lists: { grouped,
+  moved } }` (lists the same shape as today's). `new_work` / `by_hand` / `unknown` stay.
+- [ ] The answerless intermediate questions made by a folded grouping are STILL not "new
+  questions" (the intermediate set spans all groupings for the count). Real-history check:
+  new questions stays 210 (not 298).
+- [ ] `totals.movedBy` and `totals.groupedBy` are `{ new_work, by_hand, unknown }` and add up
+  to `totals.moved` and `totals.grouped`. Every `lists.moved` entry and every `lists.grouped`
+  intermediate carries its `cause`. `emptyResult()` has the same keys and the endpoint passes
+  `tidied` on.
+
+### 85c-2 — A new tag group is one line, not thousands of edits
+- [ ] A group CREATED in the period (`tag_definitions_changed` with no `before`, not from a
+  `baseline`/`copy` batch) is `edits.newTagGroups: [{ name, appliesTo, count }]`. Renames in
+  the same period chain by name (the last name shown); a group deleted in the same period is
+  not listed. Its tags are left out of the two-state tag comparison (so `tagsOrRaisedByChanged`
+  counts only real changes; a new VALUE in an OLDER group is still a real change). Listed only
+  when a question/answer that existed at the start carries it now (a just-filled community and
+  a copy list nothing); `count` is the visible items carrying it at the end (within the scope
+  for a per-question digest).
+
+### 85c-3 — Real history
+- [ ] Import `orca-import-dec20.json`, backdate its batch 10 days, import `orca-import-sample.json`;
+  the digest of the last two days matches the spec table: New questions 210; Grouped 1 under 1
+  (from new papers); Moved 1 (from new papers); Tidied 443 grouped under 88 new / 69 moved;
+  All-changes rows 115; tag/raised-by changes 0; New tag group "What was measured" on 1760
+  questions; first answers / disagreements / new angles 2 / 3 / 30. Shown + tidied = 444 grouped
+  / 70 moved (the pre-phase totals).
+
+### 85c-4 — The page (`CommunityChanges.jsx`)
+- [ ] A muted quiet line below the columns: "The graph was also tidied up: N questions grouped
+  under M new ones, K moved. Show them" (parts that are 0 left out; nothing when both 0), the
+  button opening `?show=tidied` (Back works) with "Grouped" and "Moved" lists as today.
+- [ ] A second muted line on the Grouped and Moved count cards when a cause is known ("from new
+  papers", "by hand", or "3 from new papers, 1 by hand"; unknown not mentioned). An opened Moved
+  row and each Grouped intermediate add "Because of: new papers / an edit by hand / tidying up"
+  (nothing when unknown). "Other edits" counts each new tag group as one and shows its line
+  ("New tag group: … on N questions/answers"); its card shows even when nothing else changed. A
+  week with nothing but tidying says "Nothing new this week." with the quiet line.
+- [ ] One place holds the cause words; inline styles, `<button>` controls, no colored buttons,
+  emoji or italics.
+
+### 85c-5 — The email (`updateEmail.js`)
+- [ ] The grouped and moved count lines carry the cause in brackets when known ("(from new
+  papers)" for a single cause, "(3 from new papers, 1 by hand)" for several, none when all
+  unknown). One muted last line after the counts, no icon: "The graph was also tidied up: N
+  questions grouped, K questions moved." (HTML and plain text), only when a part is non-zero.
+  Tidying alone is not worth sending and is left out of the subject and the short summary. The
+  whole email stays under its size limit.
+
 **END OF TESTING CHECKLIST**

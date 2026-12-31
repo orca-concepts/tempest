@@ -394,7 +394,7 @@ async function run() {
     const o528concept = (await sql('SELECT child_id FROM edges WHERE id=$1', [o528edge]))[0].child_id;
     const o528path = (await sql('SELECT graph_path FROM edges WHERE id=$1', [o528edge]))[0].graph_path;
     const childFull = [...(o528path || []), o528concept];
-    const childEdges = await sql(`SELECT id FROM edges WHERE graph_path=$1::int[] AND is_hidden=false AND deleted_at IS NULL`, [childFull]);
+    const childEdges = await sql(`SELECT id FROM edges WHERE graph_path=$1::int[] AND is_hidden=false AND deleted_at IS NULL ORDER BY id`, [childFull]);
     async function rowsFor(edges) {
       const rows = [];
       for (const e of edges) {
@@ -404,7 +404,9 @@ async function run() {
       return rows;
     }
     const manyRows = await rowsFor(childEdges);
-    const oneRows = await rowsFor(childEdges.slice(0, 1));
+    // Pick a single-question page that HAS an answer, so the query count matches the
+    // multi-question page (a page with no answers skips the per-answer link queries).
+    const oneRows = [manyRows.find((r) => r.answers.length) || manyRows[0]].filter(Boolean);
     qCount = 0; await graphLinkReads.attachGraphLinks(manyRows, cid); const qMany = qCount;
     qCount = 0; await graphLinkReads.attachGraphLinks(oneRows, cid); const qOne = qCount;
     dbPool.query = orig;

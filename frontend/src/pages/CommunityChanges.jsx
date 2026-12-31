@@ -39,6 +39,27 @@ const conceptHref = (conceptId, path) => `/concept/${conceptId}?path=${(path || 
 const isHttp = (u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim());
 const plur = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+// Phase 85c: the words for each cause, in one place. `short` goes on a card's second
+// line and in the count breakdown; `because` goes on an opened "Because of:" line.
+// `tidy_up` never reaches a shown card (it is folded into the quiet line), but is kept
+// here for completeness.
+const CAUSES = {
+  new_work: { short: 'from new papers', because: 'new papers' },
+  by_hand: { short: 'by hand', because: 'an edit by hand' },
+  tidy_up: { short: 'tidying up', because: 'tidying up' },
+};
+// A card's second line from a { new_work, by_hand, unknown } breakdown: a single known
+// cause that covers everything shows its words alone ("from new papers"); otherwise
+// counts are shown ("3 from new papers, 1 by hand"), largest first, so a few known causes
+// never seem to speak for the rest; unknown is never mentioned; "" when none is known.
+function causeSummary(by) {
+  if (!by) return '';
+  const parts = ['new_work', 'by_hand'].filter((k) => by[k] > 0).sort((a, b) => by[b] - by[a]);
+  if (!parts.length) return '';
+  if (parts.length === 1 && !by.unknown) return CAUSES[parts[0]].short;
+  return parts.map((k) => `${by[k]} ${CAUSES[k].short}`).join(', ');
+}
+
 // Below NARROW the layout collapses to one column (tiles stacked, All changes last).
 function useNarrow() {
   const [n, setN] = useState(() => (typeof window !== 'undefined' ? window.innerWidth <= NARROW : false));
@@ -98,10 +119,16 @@ function cardConfigs(digest) {
   if (t.firstAnswers) cards.push({ key: 'firstAnswers', icon: 'answered', number: t.firstAnswers, name: t.firstAnswers === 1 ? 'First answer' : 'First answers', line: `open ${t.firstAnswers === 1 ? 'question' : 'questions'} answered` });
   if (t.disagreements) cards.push({ key: 'disagreements', icon: 'disagrees', number: t.disagreements, name: t.disagreements === 1 ? 'Disagreement' : 'Disagreements', line: 'with earlier work' });
   if (t.newAngles) cards.push({ key: 'newAngles', icon: 'angle', number: t.newAngles, name: t.newAngles === 1 ? 'New angle' : 'New angles', line: 'not covered before' });
-  if (t.grouped) cards.push({ key: 'grouped', icon: 'grouped', number: t.grouped, name: 'Grouped', line: `under ${t.intermediates} new ${t.intermediates === 1 ? 'question' : 'questions'}` });
-  if (t.moved) cards.push({ key: 'moved', icon: 'moved', number: t.moved, name: 'Moved', line: 'to a different parent' });
-  const otherN = (t.reworded || 0) + (t.removed || 0) + (t.broughtBack || 0);
-  if (otherN) cards.push({ key: 'other', icon: 'reworded', number: otherN, name: 'Other edits', line: 'reworded, edited or removed' });
+  if (t.grouped) cards.push({ key: 'grouped', icon: 'grouped', number: t.grouped, name: 'Grouped', line: `under ${t.intermediates} new ${t.intermediates === 1 ? 'question' : 'questions'}`, causeLine: causeSummary(t.groupedBy) });
+  if (t.moved) cards.push({ key: 'moved', icon: 'moved', number: t.moved, name: 'Moved', line: 'to a different parent', causeLine: causeSummary(t.movedBy) });
+  const newTagGroupN = (digest.edits.newTagGroups || []).length;
+  const editOnlyN = (t.reworded || 0) + (t.removed || 0) + (t.broughtBack || 0);
+  const otherN = editOnlyN + newTagGroupN;
+  if (otherN) {
+    // When nothing but new tag groups, say so (a new tag group is one edit, not thousands).
+    const line = editOnlyN === 0 ? (newTagGroupN === 1 ? 'new tag group' : 'new tag groups') : 'reworded, edited or removed';
+    cards.push({ key: 'other', icon: 'reworded', number: otherN, name: 'Other edits', line });
+  }
   return cards;
 }
 
@@ -239,6 +266,7 @@ function IntermediateRow({ im }) {
     <div style={styles.intermediate}>
       <div style={styles.intermediateQ}><QLink conceptId={im.conceptId} path={im.path}>{im.text}</QLink></div>
       {im.reason && <div style={styles.finding}>Why: {im.reason}</div>}
+      {im.cause && CAUSES[im.cause] && im.cause !== 'unknown' && <div style={styles.because}>Because of: {CAUSES[im.cause].because}</div>}
       {im.questions.length > 0 && (
         <button style={styles.showBtn} onClick={() => setOpen((v) => !v)}>{open ? 'Hide' : `${im.questions.length} ${im.questions.length === 1 ? 'question' : 'questions'} under it`}</button>
       )}
@@ -262,6 +290,7 @@ function ListMoved({ moved }) {
             <div style={styles.kv}><strong>From:</strong> {m.fromGoalRemoved ? 'a question since removed' : (m.fromGoal || 'the top level')}</div>
             <div style={styles.kv}><strong>To:</strong> {m.toGoalConceptId != null ? <QLink conceptId={m.toGoalConceptId} path={m.toGoalPath}>{m.toGoal}</QLink> : 'the top level'}</div>
             {m.reason && <div style={styles.kv}><strong>Why:</strong> {m.reason}</div>}
+            {m.cause && CAUSES[m.cause] && m.cause !== 'unknown' && <div style={styles.kv}><strong>Because of:</strong> {CAUSES[m.cause].because}</div>}
           </Expandable>
         ))}
       </LimitedList>
@@ -300,7 +329,54 @@ function ListOther({ digest }) {
       {e.answersRemoved > 0 && <div style={styles.editRow}><ChangeIcon kind="removed" size={18} style={{ marginTop: '2px' }} /><span style={styles.editText}>{plur(e.answersRemoved, 'answer')} removed</span></div>}
       {e.questionsBroughtBack > 0 && <div style={styles.editRow}><ChangeIcon kind="added" size={18} style={{ marginTop: '2px' }} /><span style={styles.editText}>{plur(e.questionsBroughtBack, 'question')} brought back</span></div>}
       {e.tagsOrRaisedByChanged > 0 && <div style={styles.editRow}><span style={styles.muted}>{e.tagsOrRaisedByChanged} {e.tagsOrRaisedByChanged === 1 ? 'item' : 'items'} with tag or raised-by changes</span></div>}
+      {(e.newTagGroups || []).map((g, i) => (
+        <div key={`tg-${i}`} style={styles.editRow}>
+          <span style={styles.editText}>New tag group: {g.name}, on {g.count.toLocaleString('en-US')} {g.appliesTo === 'both' ? 'questions and answers' : g.appliesTo === 'answer' ? (g.count === 1 ? 'answer' : 'answers') : (g.count === 1 ? 'question' : 'questions')}</span>
+        </div>
+      ))}
     </>
+  );
+}
+
+// Phase 85c: the quiet "also tidied up" line below the columns, and its panel.
+function TidyLine({ tidied, onShow }) {
+  const bits = [];
+  if (tidied.grouped) bits.push(`${tidied.grouped} ${tidied.grouped === 1 ? 'question' : 'questions'} grouped under ${tidied.intermediates} new ${tidied.intermediates === 1 ? 'one' : 'ones'}`);
+  if (tidied.moved) bits.push(`${tidied.moved} moved`);
+  if (!bits.length) return null;
+  return (
+    <p style={styles.tidyLine}>
+      The graph was also tidied up: {bits.join(', ')}. <button style={styles.tidyBtn} onClick={onShow}>Show them</button>
+    </p>
+  );
+}
+
+function TidiedPanel({ tidied, onBack }) {
+  // "Show them" sits at the bottom of the page and this panel opens at the top, so bring
+  // its heading into view when it opened above what the reader is looking at.
+  const ref = useRef(null);
+  useEffect(() => {
+    if (ref.current && ref.current.getBoundingClientRect().top < 70) ref.current.scrollIntoView({ block: 'start' });
+  }, []);
+  return (
+    <section ref={ref} style={{ ...styles.panel, scrollMarginTop: '70px' }}>
+      <div style={styles.panelHead}>
+        <h2 style={styles.h2}>The graph was tidied up</h2>
+        <button style={styles.backToOverview} onClick={onBack}>{'←'} Back to overview</button>
+      </div>
+      {tidied.lists.grouped.length > 0 && (
+        <>
+          <h3 style={styles.h3}>Grouped</h3>
+          <ListGrouped groups={tidied.lists.grouped} />
+        </>
+      )}
+      {tidied.lists.moved.length > 0 && (
+        <>
+          <h3 style={styles.h3}>Moved</h3>
+          <ListMoved moved={tidied.lists.moved} />
+        </>
+      )}
+    </section>
   );
 }
 
@@ -481,6 +557,10 @@ function CommunityChanges({ onRequestLogin }) {
 
   const cards = wk === null ? [] : cardConfigs(digest);
   const openCard = show && cards.find((c) => c.key === show) ? show : null;
+  // Phase 85c: the folded tidying (grouped/moved whose cause is tidy_up).
+  const tidied = (wk !== null && digest.tidied) || null;
+  const hasTidied = !!(tidied && (tidied.grouped > 0 || tidied.moved > 0));
+  const showTidied = show === 'tidied' && hasTidied && !openCard;
   const cols = narrow ? '1fr' : 'minmax(0,1fr) 380px';
   const tileCols = narrow ? '1fr' : 'repeat(2, 1fr)';
   const cardStyle = isPhone ? { ...styles.card, flex: '1 1 46%', maxWidth: 'none' } : styles.card;
@@ -526,6 +606,7 @@ function CommunityChanges({ onRequestLogin }) {
                     <span style={styles.cardNumber}>{card.number}</span>
                     <span style={styles.cardName}>{card.name}</span>
                     {card.line && <span style={styles.cardLine}>{card.line}</span>}
+                    {card.causeLine && <span style={styles.cardCause}>{card.causeLine}</span>}
                   </span>
                 </button>
               );
@@ -546,12 +627,14 @@ function CommunityChanges({ onRequestLogin }) {
                   </div>
                   <OpenList cardKey={openCard} digest={digest} />
                 </section>
+              ) : showTidied ? (
+                <TidiedPanel tidied={tidied} onBack={() => goShow(null)} />
               ) : (
                 <div style={{ ...styles.tiles, gridTemplateColumns: tileCols }}>
                   {cards.filter((c) => TILE_ORDER.includes(c.key)).sort((a, b) => TILE_ORDER.indexOf(a.key) - TILE_ORDER.indexOf(b.key)).map((card) => (
                     <Tile key={card.key} card={card} digest={digest} onOpen={goShow} />
                   ))}
-                  {cards.length === 0 && <div style={styles.muted}>Nothing changed this week.</div>}
+                  {cards.length === 0 && <div style={styles.muted}>{hasTidied ? 'Nothing new this week.' : 'Nothing changed this week.'}</div>}
                 </div>
               )}
             </div>
@@ -565,6 +648,8 @@ function CommunityChanges({ onRequestLogin }) {
               </section>
             </div>
           </div>
+
+          {hasTidied && <TidyLine tidied={tidied} onShow={() => goShow('tidied')} />}
 
           {digest.sinceRemoved > 0 && (
             <p style={styles.note}>{digest.sinceRemoved} {digest.sinceRemoved === 1 ? 'item' : 'items'} from this week {digest.sinceRemoved === 1 ? 'has' : 'have'} since been removed.</p>
@@ -595,6 +680,7 @@ const styles = {
   cardNumber: { fontSize: '26px', lineHeight: 1.1 },
   cardName: { fontSize: '16px', color: '#1a1a1a' },
   cardLine: { fontSize: '14px', color: '#666' },
+  cardCause: { fontSize: '13px', color: '#888' },
   columns: { display: 'grid', gap: '20px', alignItems: 'start' },
   tiles: { display: 'grid', gap: '14px' },
   tile: { backgroundColor: '#fff', border: '1px solid #dcd8cf', borderRadius: '6px', padding: '14px 16px' },
@@ -609,12 +695,14 @@ const styles = {
   panel: { backgroundColor: '#fff', border: '1px solid #dcd8cf', borderRadius: '6px', padding: '16px 18px', marginBottom: '16px' },
   panelHead: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
   h2: { fontSize: '20px', fontWeight: 'normal', margin: '0 0 8px' },
+  h3: { fontSize: '17px', fontWeight: 'bold', margin: '14px 0 6px' },
   byParentIntro: { fontSize: '14px', color: '#777', marginTop: '-6px', marginBottom: '8px' },
   backToOverview: { padding: '8px 12px', minHeight: '40px', backgroundColor: 'transparent', color: '#1a1a1a', border: '1px solid #999', borderRadius: '4px', cursor: 'pointer', fontSize: '14px', fontFamily: FONT },
   listNote: { fontSize: '14px', color: '#555', marginBottom: '10px' },
   entry: { marginBottom: '12px' },
   entryQ: { fontSize: '17px' },
   finding: { fontSize: '15px', color: '#333', marginTop: '2px' },
+  because: { fontSize: '14px', color: '#777', marginTop: '2px' },
   paperMeta: { fontSize: '14px', color: '#666', marginTop: '2px' },
   angleGroup: { marginBottom: '14px', paddingLeft: '10px', borderLeft: '2px solid #e5e2da' },
   angleParent: { fontSize: '17px', fontWeight: 'bold' },
@@ -649,6 +737,8 @@ const styles = {
   paperLink: { color: '#333', textDecoration: 'underline' },
   muted: { color: '#666' },
   note: { fontSize: '14px', color: '#666', marginTop: '14px' },
+  tidyLine: { fontSize: '15px', color: '#777', marginTop: '18px' },
+  tidyBtn: { background: 'transparent', border: 'none', color: '#1a1a1a', textDecoration: 'underline', cursor: 'pointer', fontSize: '15px', fontFamily: FONT, padding: '0 2px' },
   chip: { display: 'inline-block', marginLeft: '8px', padding: '1px 8px', fontSize: '14px', color: '#555', backgroundColor: '#eceae4', border: '1px solid #d8d4cc', borderRadius: '10px' },
   moreBtn: { marginTop: '6px', padding: '8px 12px', minHeight: '40px', backgroundColor: 'transparent', color: '#1a1a1a', border: '1px solid #999', borderRadius: '4px', cursor: 'pointer', fontSize: '14px', fontFamily: FONT },
 };

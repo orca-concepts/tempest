@@ -59,6 +59,20 @@ const B = (s) => Buffer.byteLength(s, 'utf8');
 const safeUrl = (u) => (typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim() : null);
 const plur = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+// Phase 85c: the words for a cause on a grouped/moved count line. tidy_up is folded
+// away, so only new_work and by_hand ever appear here.
+const CAUSE_SHORT = { new_work: 'from new papers', by_hand: 'by hand' };
+// A " (…)" suffix from a { new_work, by_hand, unknown } breakdown: a single known cause
+// that accounts for every shown change shows its words alone; otherwise counts, largest
+// first; unknown is never mentioned; "" when none is known.
+function causeBracket(by, total) {
+  if (!by) return '';
+  const parts = ['new_work', 'by_hand'].filter((k) => by[k] > 0).sort((a, b) => by[b] - by[a]);
+  if (!parts.length) return '';
+  if (parts.length === 1 && by[parts[0]] === total) return ` (${CAUSE_SHORT[parts[0]]})`;
+  return ` (${parts.map((k) => `${by[k]} ${CAUSE_SHORT[k]}`).join(', ')})`;
+}
+
 function shortenName(name, max = 60) {
   const s = String(name == null ? '' : name).replace(/\s+/g, ' ').trim();
   if (s.length <= max) return s;
@@ -155,6 +169,7 @@ const ST = {
   finding: `${FF}font-size:15px;line-height:22px;color:#333;padding-top:2px;${WRAP}`,
   ansMeta: `${FF}font-size:13px;line-height:19px;color:#6b6b6b;padding-top:2px;${WRAP}`,
   summary: `${FF}font-size:16px;line-height:24px;color:#444;padding:2px 0 4px;${WRAP}`,
+  tidyLine: `${FF}font-size:14px;line-height:21px;color:#6b6b6b;padding:8px 0 0;${WRAP}`,
   buttonTd: 'padding:26px 0 0;',
   buttonBorder: 'border:1px solid #1a1a1a;border-radius:4px;',
   buttonA: `display:inline-block;padding:10px 18px;${FF}font-size:16px;color:#1a1a1a;text-decoration:none;`,
@@ -206,8 +221,9 @@ function renderCounts(section) {
   if (t.firstAnswers) lines.push({ kind: 'answered', html: `${bold(t.firstAnswers)} open ${t.firstAnswers === 1 ? 'question' : 'questions'} got a first answer`, text: `✓ ${t.firstAnswers} open ${t.firstAnswers === 1 ? 'question got' : 'questions got'} a first answer` });
   if (t.disagreements) lines.push({ kind: 'disagrees', html: `${bold(t.disagreements)} new ${t.disagreements === 1 ? 'disagreement' : 'disagreements'} with earlier work`, text: `≠ ${t.disagreements} new ${t.disagreements === 1 ? 'disagreement' : 'disagreements'} with earlier work` });
   // Phase 82d: grouped (⊞) just before moved (→); moved reads "to a different parent".
-  if (t.grouped) lines.push({ kind: 'grouped', html: `${bold(t.grouped)} ${t.grouped === 1 ? 'question' : 'questions'} grouped under ${t.intermediates} new intermediate ${t.intermediates === 1 ? 'question' : 'questions'}`, text: `⊞ ${plur(t.grouped, 'question')} grouped under ${t.intermediates} new intermediate ${t.intermediates === 1 ? 'question' : 'questions'}` });
-  if (t.moved) lines.push({ kind: 'moved', html: `${bold(t.moved)} ${t.moved === 1 ? 'question' : 'questions'} moved to a different parent`, text: `→ ${plur(t.moved, 'question')} moved to a different parent` });
+  // Phase 85c: the cause (from new papers / by hand) in brackets when it is known.
+  if (t.grouped) { const br = causeBracket(t.groupedBy, t.grouped); lines.push({ kind: 'grouped', html: `${bold(t.grouped)} ${t.grouped === 1 ? 'question' : 'questions'} grouped under ${t.intermediates} new intermediate ${t.intermediates === 1 ? 'question' : 'questions'}${br}`, text: `⊞ ${plur(t.grouped, 'question')} grouped under ${t.intermediates} new intermediate ${t.intermediates === 1 ? 'question' : 'questions'}${br}` }); }
+  if (t.moved) { const br = causeBracket(t.movedBy, t.moved); lines.push({ kind: 'moved', html: `${bold(t.moved)} ${t.moved === 1 ? 'question' : 'questions'} moved to a different parent${br}`, text: `→ ${plur(t.moved, 'question')} moved to a different parent${br}` }); }
   if (t.reworded) lines.push({ kind: 'reworded', html: `${bold(t.reworded)} ${t.reworded === 1 ? 'question or answer' : 'questions or answers'} reworded`, text: `Aa ${t.reworded} ${t.reworded === 1 ? 'question or answer' : 'questions or answers'} reworded` });
   if (t.removed) lines.push({ kind: 'removed', html: `${bold(t.removed)} ${t.removed === 1 ? 'question or answer' : 'questions or answers'} removed`, text: `− ${t.removed} ${t.removed === 1 ? 'question or answer' : 'questions or answers'} removed` });
   if (t.broughtBack) lines.push({ kind: 'added', html: `${bold(t.broughtBack)} ${t.broughtBack === 1 ? 'question' : 'questions'} brought back`, text: `+ ${plur(t.broughtBack, 'question')} brought back` });
@@ -216,6 +232,16 @@ function renderCounts(section) {
   for (const ln of lines) {
     html += iconRow(ln.kind, `<div style="${ST.countText}">${ln.html}</div>`, 'padding:4px 0;');
     text += `${ln.text}\n`;
+  }
+  // Phase 85c: one muted line (no icon) for the folded tidying, after the counts.
+  const td = section.digest.tidied;
+  if (td && (td.grouped || td.moved)) {
+    const bits = [];
+    if (td.grouped) bits.push(`${plur(td.grouped, 'question')} grouped`);
+    if (td.moved) bits.push(`${plur(td.moved, 'question')} moved`);
+    const line = `The graph was also tidied up: ${bits.join(', ')}.`;
+    html += row(ST.tidyLine, e(line));
+    text += `${line}\n`;
   }
   return { html, text };
 }

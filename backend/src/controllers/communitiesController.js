@@ -248,6 +248,8 @@ const communitiesController = {
         totals: full.totals,
         lists: full.lists,
         edits: editsRest,
+        // Phase 85c: the folded-up tidying (grouped/moved whose cause is tidy_up).
+        tidied: full.tidied,
         sinceRemoved: full.sinceRemoved,
       };
 

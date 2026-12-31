@@ -108,7 +108,7 @@ function replay(events, { until = null } = {}) {
 async function loadEvents(client, communityId) {
   const r = await client.query(
     `SELECT ce.id, ce.kind, ce.concept_id, ce.edge_id, ce.link_id, ce.path,
-            ce.before, ce.after, ce.created_at, ce.legal_removal_id, ce.reason, ce.new_angle, cb.source
+            ce.before, ce.after, ce.created_at, ce.legal_removal_id, ce.reason, ce.new_angle, ce.cause, cb.source
        FROM change_events ce
        JOIN change_batches cb ON cb.id = ce.batch_id
       WHERE ce.community_id = $1
@@ -356,10 +356,12 @@ function emptyResult() {
     highlights: { mostNewWork: [], mostNewWorkMore: 0, disputes: [], disputesMore: 0, firstAnswers: [], firstAnswersMore: 0, newGoals: [], newGoalsMore: 0 },
     topChanges: [],
     topChangesAreAll: true,
-    totals: { firstAnswers: 0, disagreements: 0, moved: 0, grouped: 0, intermediates: 0, newAngles: 0, reworded: 0, removed: 0, broughtBack: 0 },
+    totals: { firstAnswers: 0, disagreements: 0, moved: 0, grouped: 0, intermediates: 0, newAngles: 0, reworded: 0, removed: 0, broughtBack: 0, movedBy: { new_work: 0, by_hand: 0, unknown: 0 }, groupedBy: { new_work: 0, by_hand: 0, unknown: 0 } },
     lists: { disagreements: [], firstAnswers: [], newAngles: [], newQuestions: { papers: [], other: [] }, grouped: [], moved: [], byParent: [] },
     groups: [],
-    edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0 },
+    edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0, newTagGroups: [] },
+    // Phase 85c: moves and groupings whose cause is tidy_up, folded out of the above.
+    tidied: { grouped: 0, intermediates: 0, moved: 0, lists: { grouped: [], moved: [] } },
     sinceRemoved: 0,
   };
 }
@@ -432,6 +434,63 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   const effTo = effectiveState(stateTo, visibleEdgeIds, liveLink);
   const answeredFrom = answeredSet(effFrom);
   const answeredTo = answeredSet(effTo);
+
+  // ── Phase 85c: tag groups CREATED in the period ──
+  // A tag group is new when a tag_definitions_changed event with no `before` falls in
+  // the period and is not from a baseline/copy batch. Renames in the same period are
+  // chained by name (both names belong to it; the last is shown); a group deleted in the
+  // same period is dropped. Every name the group ever had goes into newGroupExcludeNames,
+  // so a question/answer that only gained a tag from a new group is NOT counted as a tag
+  // change (a new value in an OLDER group still is). The group is LISTED as one line only
+  // when at least one question/answer that existed at the start carries it now — a
+  // community that was just filled does not list its first tag groups.
+  const newGroupExcludeNames = new Set();
+  const trackedGroups = new Map(); // currentName -> { names:Set, appliesTo, finalName }
+  for (const ev of events) {
+    if (ev.kind !== 'tag_definitions_changed') continue;
+    if (ev.source === 'baseline' || ev.source === 'copy') continue;
+    const t = new Date(ev.created_at);
+    if (!(t >= from && t < to)) continue;
+    const before = ev.before, after = ev.after;
+    if (!before) {
+      if (after && after.group) {
+        trackedGroups.set(after.group, { names: new Set([after.group]), appliesTo: after.appliesTo, finalName: after.group });
+        newGroupExcludeNames.add(after.group);
+      }
+    } else if (trackedGroups.has(before.group)) {
+      const g = trackedGroups.get(before.group);
+      if (!after) { trackedGroups.delete(before.group); }      // deleted in the period
+      else {
+        if (after.group !== before.group) { trackedGroups.delete(before.group); g.finalName = after.group; trackedGroups.set(after.group, g); }
+        g.appliesTo = after.appliesTo;                          // value added / appliesTo change
+        g.names.add(after.group); newGroupExcludeNames.add(after.group);
+      }
+    }
+  }
+  const filterNewGroupTags = (tags) => (newGroupExcludeNames.size ? (tags || []).filter((t) => !newGroupExcludeNames.has(t.group)) : (tags || []));
+  // Build the listed new tag groups (only those a pre-existing, visible, in-scope item
+  // carries now). The count is the visible items carrying it at the end of the period.
+  const newTagGroups = [];
+  for (const g of trackedGroups.values()) {
+    let qCount = 0, aCount = 0, preExisting = false;
+    for (const [eid, node] of stateTo) {
+      if (!visibleEdgeIds.has(eid)) continue;
+      if (!inScope(edgeInfo.get(eid).path)) continue;
+      const existedStart = stateFrom.has(eid);
+      if ((node.tags || []).some((t) => g.names.has(t.group))) { qCount++; if (existedStart) preExisting = true; }
+      for (const [lid, ans] of node.answers) {
+        if (!liveLink.has(lid)) continue;
+        if ((ans.tags || []).some((t) => g.names.has(t.group))) {
+          aCount++;
+          const fromNode = stateFrom.get(eid);
+          if (fromNode && fromNode.answers.has(lid)) preExisting = true;
+        }
+      }
+    }
+    if (!preExisting) continue;
+    const count = g.appliesTo === 'answer' ? aCount : g.appliesTo === 'both' ? qCount + aCount : qCount;
+    newTagGroups.push({ name: g.finalName, appliesTo: g.appliesTo, count });
+  }
 
   // ── Classify questions ──
   const addedQuestions = [];   // edge ids (visible, genuinely new)
@@ -513,6 +572,36 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     return null;
   };
 
+  // Phase 85c: the cause of one change event. A user batch is always `by_hand`
+  // (whatever `cause` the event carries); an import event uses its stored `cause`
+  // (new_work / tidy_up); anything else — an imported event with no cause — is
+  // `unknown`. A legally-held event's cause is a count, not text, so it is read as
+  // normal (the reason/new_angle suppression does not apply to it).
+  const causeOf = (ev) => {
+    if (!ev) return 'unknown';
+    if (ev.source === 'user') return 'by_hand';
+    if (ev.cause === 'new_work') return 'new_work';
+    if (ev.cause === 'tidy_up') return 'tidy_up';
+    return 'unknown';
+  };
+  // A moved question's cause: its LAST question_moved event in the period.
+  const movedCauseOf = (eid) => {
+    const per = inPeriod(eid).filter((ev) => ev.kind === 'question_moved');
+    return per.length ? causeOf(per[per.length - 1]) : 'unknown';
+  };
+  // A grouped question's cause: the new question it now sits under (its intermediate),
+  // by that intermediate's LAST question_added / question_restored event in the period.
+  // Never the grouped question's own cause (a question placed long ago and now put
+  // under a new one still carries the cause of its own placing).
+  const groupedCauseCache = new Map();
+  const causeForIntermediate = (I) => {
+    if (groupedCauseCache.has(I)) return groupedCauseCache.get(I);
+    const per = inPeriod(I).filter((ev) => ev.kind === 'question_added' || ev.kind === 'question_restored');
+    const c = per.length ? causeOf(per[per.length - 1]) : 'unknown';
+    groupedCauseCache.set(I, c);
+    return c;
+  };
+
   // ── Moved / grouped, reworded, tag/raised-by changed (present in both, visible) ──
   const moved = [];
   const groupedRecords = []; // { edgeId, oldParent, intermediate, chain:[new edge ids] }
@@ -577,15 +666,32 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
       // erased to null ("earlier wording removed" handling in the page and email).
       reworded.push({ edgeId: eid, ...questionLink(info.path), from: fromNode.text, to: toNode.text, questionText: info.name });
     }
-    if (liveIn && (sortedTags(fromNode.tags) !== sortedTags(toNode.tags) || !sameRaisedBy(fromNode.raisedBy, toNode.raisedBy))) tagsOrRaisedByChanged++;
+    // Phase 85c: a tag from a group CREATED this period is left out of the comparison,
+    // so gaining such a tag is not counted as a change (that group is its own line).
+    if (liveIn && (sortedTags(filterNewGroupTags(fromNode.tags)) !== sortedTags(filterNewGroupTags(toNode.tags)) || !sameRaisedBy(fromNode.raisedBy, toNode.raisedBy))) tagsOrRaisedByChanged++;
     // answer tag changes
     if (liveIn) {
       for (const [lid, ans] of toNode.answers) {
         const prev = fromNode.answers.get(lid);
-        if (prev && liveLink.has(lid) && sortedTags(prev.tags) !== sortedTags(ans.tags)) tagsOrRaisedByChanged++;
+        if (prev && liveLink.has(lid) && sortedTags(filterNewGroupTags(prev.tags)) !== sortedTags(filterNewGroupTags(ans.tags))) tagsOrRaisedByChanged++;
       }
     }
   }
+
+  // ── Phase 85c: classify each move and grouping by cause, then fold the tidy_up ones
+  // into `tidied` so they leave the counts, lists, "All changes", edits and highlights.
+  // `intermediateSet` below still spans ALL groupedRecords (so answerless intermediates
+  // from folded groupings are still kept out of "new questions"); only the shown sets
+  // drive the counts and lists.
+  for (const m of moved) m.cause = movedCauseOf(m.edgeId);
+  for (const g of groupedRecords) g.cause = causeForIntermediate(g.intermediate);
+  const movedShown = moved.filter((m) => m.cause !== 'tidy_up');
+  const movedTidied = moved.filter((m) => m.cause === 'tidy_up');
+  const groupedShown = groupedRecords.filter((g) => g.cause !== 'tidy_up');
+  const groupedTidied = groupedRecords.filter((g) => g.cause === 'tidy_up');
+  const countBy = (records, causeFn) => { const by = { new_work: 0, by_hand: 0, unknown: 0 }; for (const r of records) by[causeFn(r)] = (by[causeFn(r)] || 0) + 1; return by; };
+  const movedBy = countBy(movedShown, (m) => m.cause);
+  const groupedBy = countBy(groupedShown, (g) => g.cause);
 
   // ── Papers (distinct trimmed URLs new to the community) ──
   const urlsAtFrom = new Set();
@@ -675,6 +781,11 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   // under Grouped, not as a new question.
   const intermediateSet = new Set();
   for (const g of groupedRecords) for (const c of g.chain) intermediateSet.add(c);
+  // Phase 85c: distinct intermediates for the shown and the folded (tidied) groupings.
+  const shownIntermediateSet = new Set();
+  for (const g of groupedShown) for (const c of g.chain) shownIntermediateSet.add(c);
+  const tidiedIntermediateSet = new Set();
+  for (const g of groupedTidied) for (const c of g.chain) tidiedIntermediateSet.add(c);
   const ownAnswerCount = (eid) => { const n = stateTo.get(eid); if (!n) return 0; let c = 0; for (const [lid] of n.answers) if (liveLink.has(lid)) c++; return c; };
   const answerlessIntermediate = (eid) => intermediateSet.has(eid) && ownAnswerCount(eid) === 0;
   const countedNewQuestions = addedQuestions.filter((eid) => !answerlessIntermediate(eid));
@@ -848,7 +959,7 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   // 5b. Grouped (Phase 82b): one entry per intermediate question (a new question that
   // existing questions were grouped under), its reason as the finding, largest first.
   const intermediateDirectCount = new Map();
-  for (const g of groupedRecords) intermediateDirectCount.set(g.intermediate, (intermediateDirectCount.get(g.intermediate) || 0) + 1);
+  for (const g of groupedShown) intermediateDirectCount.set(g.intermediate, (intermediateDirectCount.get(g.intermediate) || 0) + 1);
   const groupedEntries = [];
   for (const [I, n] of intermediateDirectCount) {
     const iinfo = edgeInfo.get(I); if (!iinfo) continue;
@@ -859,7 +970,7 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
 
   // 6. Moved questions, combined by destination goal. A single move shows its reason.
   const moveByDest = new Map();
-  for (const m of moved) { const k = m.toGoalEdgeId == null ? 'top' : m.toGoalEdgeId; if (!moveByDest.has(k)) moveByDest.set(k, { count: 0, m }); moveByDest.get(k).count++; }
+  for (const m of movedShown) { const k = m.toGoalEdgeId == null ? 'top' : m.toGoalEdgeId; if (!moveByDest.has(k)) moveByDest.set(k, { count: 0, m }); moveByDest.get(k).count++; }
   const movedEntries = [];
   for (const [k, v] of moveByDest) {
     const n = v.count;
@@ -1083,39 +1194,50 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   };
 
   // grouped: by old parent, largest first; intermediates (new questions existing ones
-  // were grouped under) largest first, each with its reason and its direct questions.
-  const byOldParent = new Map();
-  for (const g of groupedRecords) {
-    const k = g.oldParent == null ? 'top' : g.oldParent;
-    if (!byOldParent.has(k)) byOldParent.set(k, { parentEdgeId: g.oldParent, questions: new Set(), intermediateQs: new Map(), intermediates: new Set() });
-    const grp = byOldParent.get(k);
-    grp.questions.add(g.edgeId);
-    if (!grp.intermediateQs.has(g.intermediate)) grp.intermediateQs.set(g.intermediate, []);
-    grp.intermediateQs.get(g.intermediate).push(g.edgeId);
-    for (const c of g.chain) grp.intermediates.add(c);
-  }
-  const listGrouped = [];
-  for (const grp of byOldParent.values()) {
-    const intermediates = [];
-    for (const I of grp.intermediates) {
-      const iinfo = edgeInfo.get(I); if (!iinfo) continue;
-      const ilk = questionLink(iinfo.path);
-      const directQs = (grp.intermediateQs.get(I) || []).map((qe) => { const qi = edgeInfo.get(qe); const qlk = questionLink(qi.path); return { conceptId: qlk.conceptId, path: qlk.path, text: qi.name }; });
-      intermediates.push({ conceptId: ilk.conceptId, path: ilk.path, text: iinfo.name, reason: groupReasonOf(I), questions: directQs });
+  // were grouped under) largest first, each with its reason, cause and direct questions.
+  // Phase 85c: one builder, used for the shown groupings and the folded (tidied) ones.
+  const buildGroupedList = (records) => {
+    const byOld = new Map();
+    for (const g of records) {
+      const k = g.oldParent == null ? 'top' : g.oldParent;
+      if (!byOld.has(k)) byOld.set(k, { parentEdgeId: g.oldParent, questions: new Set(), intermediateQs: new Map(), intermediates: new Set() });
+      const grp = byOld.get(k);
+      grp.questions.add(g.edgeId);
+      if (!grp.intermediateQs.has(g.intermediate)) grp.intermediateQs.set(g.intermediate, []);
+      grp.intermediateQs.get(g.intermediate).push(g.edgeId);
+      for (const c of g.chain) grp.intermediates.add(c);
     }
-    intermediates.sort((a, b) => (b.questions.length - a.questions.length) || String(a.text).localeCompare(String(b.text)));
-    let parent = null;
-    if (grp.parentEdgeId != null) { const pinfo = edgeInfo.get(grp.parentEdgeId); if (pinfo) { const plk = questionLink(pinfo.path); parent = { conceptId: plk.conceptId, path: plk.path, text: pinfo.name }; } }
-    listGrouped.push({ parent, count: grp.questions.size, intermediates });
-  }
-  listGrouped.sort((a, b) => (b.count - a.count) || String((a.parent && a.parent.text) || '').localeCompare(String((b.parent && b.parent.text) || '')));
-
-  // moved list: those with a reason first, then by question text.
-  const listMoved = moved.slice().sort((a, b) => {
+    const list = [];
+    for (const grp of byOld.values()) {
+      const intermediates = [];
+      for (const I of grp.intermediates) {
+        const iinfo = edgeInfo.get(I); if (!iinfo) continue;
+        const ilk = questionLink(iinfo.path);
+        const directQs = (grp.intermediateQs.get(I) || []).map((qe) => { const qi = edgeInfo.get(qe); const qlk = questionLink(qi.path); return { conceptId: qlk.conceptId, path: qlk.path, text: qi.name }; });
+        intermediates.push({ conceptId: ilk.conceptId, path: ilk.path, text: iinfo.name, reason: groupReasonOf(I), cause: causeForIntermediate(I), questions: directQs });
+      }
+      intermediates.sort((a, b) => (b.questions.length - a.questions.length) || String(a.text).localeCompare(String(b.text)));
+      let parent = null;
+      if (grp.parentEdgeId != null) { const pinfo = edgeInfo.get(grp.parentEdgeId); if (pinfo) { const plk = questionLink(pinfo.path); parent = { conceptId: plk.conceptId, path: plk.path, text: pinfo.name }; } }
+      list.push({ parent, count: grp.questions.size, intermediates });
+    }
+    list.sort((a, b) => (b.count - a.count) || String((a.parent && a.parent.text) || '').localeCompare(String((b.parent && b.parent.text) || '')));
+    return { list, byOld };
+  };
+  // moved list: those with a reason first, then by question text. Each entry carries
+  // its `cause` (Phase 85c).
+  const buildMovedList = (moves) => moves.slice().sort((a, b) => {
     const ra = a.reason ? 0 : 1, rb = b.reason ? 0 : 1;
     if (ra !== rb) return ra - rb;
     return String(a.questionText || '').localeCompare(String(b.questionText || ''));
   });
+
+  const shownGrouped = buildGroupedList(groupedShown);
+  const listGrouped = shownGrouped.list;
+  const byOldParent = shownGrouped.byOld;     // drives "All changes" below
+  const listMoved = buildMovedList(movedShown);
+  const tidiedGroupedList = buildGroupedList(groupedTidied).list;
+  const tidiedMovedList = buildMovedList(movedTidied);
 
   // byParent: one row per question something changed directly beneath. `added` leaves
   // out disagreements (a question counted once). Grouped counts the questions but lists
@@ -1128,7 +1250,7 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     if (disputeByEdge.has(eid)) row.disagreeQ.add(eid); else row.addedQ.add(eid);
   }
   for (const grp of byOldParent.values()) { const row = bpGet(grp.parentEdgeId); row.groupedCount += grp.questions.size; for (const I of grp.intermediates) row.intermediates.add(I); }
-  for (const m of moved) bpGet(m.toGoalEdgeId == null ? null : m.toGoalEdgeId).movedQ.add(m.edgeId);
+  for (const m of movedShown) bpGet(m.toGoalEdgeId == null ? null : m.toGoalEdgeId).movedQ.add(m.edgeId);
   for (const r of reworded) bpGet(liveParentEdge(r.edgeId)).rewordedQ.add(r.edgeId);
   for (const ea of editedAnswers) bpGet(liveParentEdge(ea.edgeId)).rewordedQ.add(ea.edgeId);
   const itemFor = (eid, kind) => { const info = edgeInfo.get(eid); if (!info) return null; const lk = questionLink(info.path); return { kind, edgeId: eid, conceptId: lk.conceptId, path: lk.path, text: info.name }; };
@@ -1158,13 +1280,16 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   const totals = {
     firstAnswers: firstAnswersAll.length,
     disagreements: disputeByEdge.size,
-    moved: moved.length,
-    grouped: groupedRecords.length,
-    intermediates: intermediateSet.size,
+    moved: movedShown.length,
+    grouped: groupedShown.length,
+    intermediates: shownIntermediateSet.size,
     newAngles: listNewAngles.length,
     reworded: reworded.length + editedAnswers.length,
     removed: questionsRemoved + answersRemoved,
     broughtBack: questionsBroughtBack,
+    // Phase 85c: the shown moves/groupings split by cause (adds up to moved/grouped).
+    movedBy,
+    groupedBy,
   };
 
   const result = {
@@ -1196,13 +1321,22 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
     },
     groups: groupList,
     edits: {
-      moved,
+      moved: movedShown,
       reworded,
       editedAnswers: editedAnswers.map((e) => { const i = edgeInfo.get(e.edgeId); const lk = questionLink(i.path); return { edgeId: e.edgeId, linkId: e.linkId, conceptId: lk.conceptId, path: lk.path, questionText: i.name, fields: e.fields }; }),
       questionsRemoved,
       answersRemoved,
       questionsBroughtBack,
       tagsOrRaisedByChanged,
+      // Phase 85c: tag groups created in the period (one line each, not thousands of edits).
+      newTagGroups,
+    },
+    // Phase 85c: the moves/groupings folded away as "the graph was also tidied up".
+    tidied: {
+      grouped: groupedTidied.length,
+      intermediates: tidiedIntermediateSet.size,
+      moved: movedTidied.length,
+      lists: { grouped: tidiedGroupedList, moved: tidiedMovedList },
     },
     sinceRemoved: sinceRemovedQuestions + sinceRemovedAnswers,
   };

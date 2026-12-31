@@ -149,8 +149,9 @@ async function applyGraphExtras(client, { sourceId, communityId, userId, provide
     )).rows;
     for (const r of cur) if (want.get(r.id) !== r.code_url) toClear.push(r.id);
     if (toClear.length) await client.query(`UPDATE concept_links SET code_url = NULL WHERE id = ANY($1::int[])`, [toClear]);
+    const curMap = new Map(cur.map((r) => [r.id, r.code_url]));
     const ids = [], urls = [];
-    for (const [id, u] of want) { const row = cur.find((r) => r.id === id); if (!row || row.code_url !== u) { ids.push(id); urls.push(u); } }
+    for (const [id, u] of want) { if (curMap.get(id) !== u) { ids.push(id); urls.push(u); } }
     if (ids.length) {
       await client.query(`UPDATE concept_links cl SET code_url = v.u FROM unnest($1::int[], $2::text[]) AS v(id, u) WHERE cl.id = v.id`, [ids, urls]);
     }
@@ -177,8 +178,9 @@ async function applyGraphExtras(client, { sourceId, communityId, userId, provide
     const toClear = [];
     for (const r of cur) if (want.get(r.id) !== r.source_location) toClear.push(r.id);
     if (toClear.length) await client.query(`UPDATE concept_links SET source_location = NULL WHERE id = ANY($1::int[])`, [toClear]);
+    const curMap = new Map(cur.map((r) => [r.id, r.source_location]));
     const ids = [], locs = [];
-    for (const [id, w] of want) { const row = cur.find((r) => r.id === id); if (!row || row.source_location !== w) { ids.push(id); locs.push(w); } }
+    for (const [id, w] of want) { if (curMap.get(id) !== w) { ids.push(id); locs.push(w); } }
     if (ids.length) {
       await client.query(`UPDATE concept_links cl SET source_location = v.w FROM unnest($1::int[], $2::text[]) AS v(id, w) WHERE cl.id = v.id`, [ids, locs]);
     }

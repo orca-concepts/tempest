@@ -10,6 +10,7 @@ import SwapModal from '../components/SwapModal';
 import VoteSetBar from '../components/VoteSetBar';
 import RaisedByLine from '../components/RaisedByLine';
 import RaisedByPanel from '../components/RaisedByPanel';
+import { DrawnFromExpander } from '../components/GraphLinkControls';
 import CardLinksSection from '../components/CardLinksSection';
 import CardAnswerSection from '../components/CardAnswerSection';
 import HiddenConceptsView from '../components/HiddenConceptsView';
@@ -118,6 +119,8 @@ const Concept = ({
   const [currentTagValueIds, setCurrentTagValueIds] = useState(null);
   // Phase 75b: the current question's own raised-by papers (curated only).
   const [currentRaisedBy, setCurrentRaisedBy] = useState(null);
+  // Phase 85b: how many questions the current question was "Drawn from" (curated).
+  const [currentDrawnFromCount, setCurrentDrawnFromCount] = useState(0);
   // Phase 74b: the community's tag groups, and client-side filter/sort state
   // (per open tab; reset when the community changes).
   const [tagGroups, setTagGroups] = useState([]);
@@ -231,6 +234,7 @@ const Concept = ({
       setCurrentAnswers(response.data.currentAnswers || null);
       setCurrentTagValueIds(response.data.currentTagValueIds || null);
       setCurrentRaisedBy(response.data.currentRaisedBy || null);
+      setCurrentDrawnFromCount(response.data.currentDrawnFromCount || 0);
       setAltParentCount(response.data.altParentCount || 0);
       setTunnelLinkCount(response.data.tunnelLinkCount || 0);
       setError(null);
@@ -1160,9 +1164,18 @@ const Concept = ({
                 {/* Phase 75b: the current question's raised-by line (everyone) and,
                     in edit mode, the owner's raised-by editor. */}
                 {communityMode === 'curated' && currentEdgeId
-                  && ((currentRaisedBy && currentRaisedBy.length > 0) || (editing && canEditCurrentOwn)) && (
+                  && ((currentRaisedBy && currentRaisedBy.length > 0) || currentDrawnFromCount > 0 || (editing && canEditCurrentOwn)) && (
                   <div style={styles.ownTagRow} onClick={(e) => e.stopPropagation()}>
                     <RaisedByLine items={currentRaisedBy || []} onOpenPaper={(it) => openRaisedByPaper(it, null)} />
+                    {/* Phase 85b: "Drawn from N questions" on the question's own page.
+                        Keyed by the edge so navigating within the tab resets it (a
+                        still-loading list never shows on the next question). */}
+                    <DrawnFromExpander
+                      key={`df-${currentEdgeId}`}
+                      edgeId={currentEdgeId}
+                      count={currentDrawnFromCount}
+                      onOpenQuestion={(q) => openRaisedByPaper(q, null)}
+                    />
                     {editing && canEditCurrentOwn && (
                       <RaisedByPanel
                         edgeId={currentEdgeId}

@@ -4,6 +4,7 @@ const { orcidForDisplay } = require('../utils/orcidValidator');
 const { loadEdgeTagValueIds, loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
 const { loadSamePaperCounts } = require('../utils/samePaperReads');
+const graphLinkReads = require('../utils/graphLinkReads');
 const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
 const changeHistory = require('../utils/changeHistory');
 const { findLegallySuppressedConceptIds, isConceptLegallySuppressed, namesForIds } = require('../utils/legalVisibility');
@@ -45,6 +46,8 @@ async function attachCuratedRaisedBy(rows, communityId) {
       a.samePaperCount = spByLink.get(a.id) || 0;
     }
   }
+  // Phase 85b: drawnFromCount per question and code/named/bears-on per answer.
+  await graphLinkReads.attachGraphLinks(rows, communityId);
 }
 
 // ============================================================
@@ -960,6 +963,7 @@ const conceptsController = {
       let currentAnswers = null;
       let currentTagValueIds = null;
       let currentRaisedBy = null;
+      let currentDrawnFromCount = 0;
       let currentAddedByUsername = null;
       if (communityMode === 'curated' && currentEdgeId) {
         const m = await loadAnswersByEdge([currentEdgeId]);
@@ -975,11 +979,17 @@ const conceptsController = {
         const rqByLink = await loadRaisedQuestionsForLinks(currentAnswers.map((a) => a.id), concept.community_id);
         // Phase 83b: per-answer count of OTHER questions this paper answers.
         const spByLink = await loadSamePaperCounts(currentAnswers.map((a) => a.id), concept.community_id);
+        // Phase 85b: the page's own question drawnFromCount, and per-answer
+        // code/named/bears-on fields.
+        const cdfByEdge = await graphLinkReads.loadDrawnFromCounts([currentEdgeId], concept.community_id);
+        currentDrawnFromCount = cdfByEdge.get(currentEdgeId) || 0;
+        const glByLink = await graphLinkReads.loadAnswerGraphInfo(currentAnswers.map((a) => a.id), concept.community_id);
         for (const a of currentAnswers) {
           const rq = rqByLink.get(a.id) || { questions: [], count: 0 };
           a.raisedQuestions = rq.questions;
           a.raisedCount = rq.count;
           a.samePaperCount = spByLink.get(a.id) || 0;
+          graphLinkReads.applyAnswerGraphInfo(a, glByLink.get(a.id));
         }
         // Phase 77: "Added by <username>" for the page's own question and answers
         // when added by a contributor (not an owner).
@@ -1005,6 +1015,7 @@ const conceptsController = {
         currentAnswers,
         currentTagValueIds,
         currentRaisedBy,
+        currentDrawnFromCount,
         currentAddedByUsername,
         // Phase 77: whether the current question's edge was created by the caller
         // (gates a contributor's own-item edit controls on the question's own page).
@@ -1952,6 +1963,36 @@ const conceptsController = {
     } catch (error) {
       console.error('Error in getBatchChildrenForDiff:', error);
       res.status(500).json({ error: 'Failed to get batch children for diff' });
+    }
+  },
+
+  // Phase 85b: the source questions an AI-written question was "Drawn from". Opened
+  // on demand (optionalAuth). Same opaque-404 and open-community rules as same-paper:
+  // an unknown/hidden/deleted/held edge → 404; an open community → empty.
+  getDrawnFrom: async (req, res) => {
+    const edgeId = parseInt(req.params.edgeId, 10);
+    if (!Number.isFinite(edgeId)) return res.status(404).json({ error: 'Not found' });
+    try {
+      const t = await pool.query(
+        `SELECT e.graph_path, comm.id AS community_id, comm.mode
+           FROM edges e
+           JOIN concepts c ON c.id = e.child_id
+           JOIN communities comm ON comm.id = c.community_id
+          WHERE e.id = $1
+            AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+            AND c.legal_hold = false`,
+        [edgeId]
+      );
+      if (t.rowCount === 0) return res.status(404).json({ error: 'Not found' });
+      const row = t.rows[0];
+      if (row.mode !== 'curated') return res.json({ count: 0, questions: [] });
+      const targetParent = (row.graph_path && row.graph_path.length)
+        ? row.graph_path[row.graph_path.length - 1] : null;
+      const questions = await graphLinkReads.loadDrawnFromQuestions(edgeId, row.community_id, targetParent);
+      return res.json({ count: questions.length, questions: questions.slice(0, 50) });
+    } catch (err) {
+      console.error('getDrawnFrom error:', err);
+      return res.status(500).json({ error: 'Internal server error' });
     }
   },
 

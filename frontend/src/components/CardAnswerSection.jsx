@@ -6,6 +6,8 @@ import TagChips from './TagChips';
 import TagPicker from './TagPicker';
 import RaisedByExpander from './RaisedByExpander';
 import SamePaperExpander from './SamePaperExpander';
+import { NamedWorkLine, BearsOnExpander } from './GraphLinkControls';
+import { displayComment } from '../utils/trimRepeatedNamedWork';
 
 // Phase 72b: the answer section rendered inside a question card in curated
 // communities. Reader view shows each answer's title (external link), publication
@@ -220,11 +222,25 @@ const CardAnswerSection = ({
                   >
                     {a.publishedOn || 'set date'}
                   </EditableField>
+                  {/* Phase 85b: Code link, read-only even in edit mode. */}
+                  {a.codeUrl && (
+                    <>
+                      <span style={styles.answerMetaSep}>·</span>
+                      <a href={a.codeUrl} target="_blank" rel="noopener noreferrer" style={styles.codeLink}>Code</a>
+                    </>
+                  )}
                 </div>
               ) : (
-                (a.publisher || a.publishedOn) && (
+                (a.publisher || a.publishedOn || a.codeUrl) && (
                   <div style={styles.answerDate}>
                     {[a.publisher, a.publishedOn].filter(Boolean).join(' · ')}
+                    {/* Phase 85b: Code link, after the same separator. */}
+                    {a.codeUrl && (
+                      <>
+                        {(a.publisher || a.publishedOn) ? ' · ' : ''}
+                        <a href={a.codeUrl} target="_blank" rel="noopener noreferrer" style={styles.codeLink}>Code</a>
+                      </>
+                    )}
                   </div>
                 )
               )}
@@ -251,28 +267,6 @@ const CardAnswerSection = ({
                     </div>
                   )}
                 </div>
-              )}
-              {/* Phase 83b: the other questions this paper answers (everyone). */}
-              {a.samePaperCount > 0 && (
-                <SamePaperExpander
-                  linkId={a.id}
-                  count={a.samePaperCount}
-                  onOpenQuestion={(q) => onOpenInPlace && onOpenInPlace(
-                    { conceptId: q.conceptId, path: q.graphPath || [], answerId: q.linkId != null ? q.linkId : null },
-                    sourceCard
-                  )}
-                />
-              )}
-              {/* Phase 75b: the open questions this answer raised (everyone). */}
-              {a.raisedCount > 0 && (
-                <RaisedByExpander
-                  count={a.raisedCount}
-                  questions={a.raisedQuestions || []}
-                  onOpenQuestion={(cid, gp) => onOpenInPlace && onOpenInPlace(
-                    { conceptId: cid, path: gp || [], answerId: null },
-                    sourceCard
-                  )}
-                />
               )}
               {canEditAnswer(a) && (
                 <div style={styles.answerUrlRow}>
@@ -301,9 +295,70 @@ const CardAnswerSection = ({
                   </EditableField>
                 </div>
               ) : (
-                a.comment && (
-                  <LinkifiedText text={a.comment} lines={3} style={styles.answerComment} />
-                )
+                // Phase 85b: a named work shown on its own line below is not repeated
+                // in the comment. displayComment drops the trailing "Conflicts with:"/
+                // "Repeats:" sentence AS SHOWN only; the stored comment is unchanged
+                // (edit mode above uses the full a.comment).
+                (() => { const shown = displayComment(a.comment, a.namedWorks); return shown
+                  ? <LinkifiedText text={shown} lines={3} style={styles.answerComment} /> : null; })()
+              )}
+              {/* Phase 85b: the earlier work this answer disputes/replicates, directly
+                  below the comment (both view and edit mode; read-only). */}
+              {(a.namedWorks || []).map((w) => (
+                <NamedWorkLine
+                  key={w.id}
+                  work={w}
+                  onOpenQuestion={(q) => onOpenInPlace && onOpenInPlace(
+                    { conceptId: q.conceptId, path: q.graphPath || [], answerId: q.linkId != null ? q.linkId : null },
+                    sourceCard
+                  )}
+                />
+              ))}
+              {/* Phase 83b: the other questions this paper answers (everyone). */}
+              {a.samePaperCount > 0 && (
+                <SamePaperExpander
+                  linkId={a.id}
+                  count={a.samePaperCount}
+                  onOpenQuestion={(q) => onOpenInPlace && onOpenInPlace(
+                    { conceptId: q.conceptId, path: q.graphPath || [], answerId: q.linkId != null ? q.linkId : null },
+                    sourceCard
+                  )}
+                />
+              )}
+              {/* Phase 85b: later work that bears on this (earlier) answer, and this
+                  (later) answer's bearing on earlier ones. */}
+              {a.laterCount > 0 && (
+                <BearsOnExpander
+                  linkId={a.id}
+                  direction="later"
+                  count={a.laterCount}
+                  onOpenAnswer={(it) => onOpenInPlace && onOpenInPlace(
+                    { conceptId: it.conceptId, path: it.graphPath || [], answerId: it.linkId != null ? it.linkId : null },
+                    sourceCard
+                  )}
+                />
+              )}
+              {a.bearsOnCount > 0 && (
+                <BearsOnExpander
+                  linkId={a.id}
+                  direction="earlier"
+                  count={a.bearsOnCount}
+                  onOpenAnswer={(it) => onOpenInPlace && onOpenInPlace(
+                    { conceptId: it.conceptId, path: it.graphPath || [], answerId: it.linkId != null ? it.linkId : null },
+                    sourceCard
+                  )}
+                />
+              )}
+              {/* Phase 75b: the open questions this answer raised (everyone). */}
+              {a.raisedCount > 0 && (
+                <RaisedByExpander
+                  count={a.raisedCount}
+                  questions={a.raisedQuestions || []}
+                  onOpenQuestion={(cid, gp) => onOpenInPlace && onOpenInPlace(
+                    { conceptId: cid, path: gp || [], answerId: null },
+                    sourceCard
+                  )}
+                />
               )}
               {/* Phase 77: attribution for an answer added by a contributor. */}
               {a.addedByUsername && !canEditAnswer(a) && (
@@ -427,6 +482,7 @@ const styles = {
   answerDate: { fontSize: '12px', color: '#888', fontFamily: FONT, marginTop: '2px', overflowWrap: 'anywhere', wordBreak: 'break-word' },
   answerMetaEdit: { display: 'flex', alignItems: 'baseline', gap: '6px', marginTop: '2px', flexWrap: 'wrap' },
   answerMetaSep: { fontSize: '12px', color: '#aaa', fontFamily: FONT },
+  codeLink: { fontSize: '12px', color: '#888', fontFamily: FONT, textDecoration: 'underline' },
   answerComment: { fontSize: '13px', color: '#555', fontFamily: FONT, lineHeight: 1.4, marginTop: '3px', overflowWrap: 'anywhere', wordBreak: 'break-word' },
   answerUrlRow: { display: 'flex', alignItems: 'baseline', gap: '4px', marginTop: '3px' },
   answerUrlLabel: { fontSize: '11px', color: '#999', fontFamily: FONT, flexShrink: 0 },

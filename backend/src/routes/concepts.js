@@ -24,6 +24,9 @@ router.get('/:id/parents', optionalAuth, conceptsController.getConceptParents);
 router.get('/:id/votesets', optionalAuth, conceptsController.getVoteSets);
 router.get('/:id/subtree', optionalAuth, subtreeLimiter, conceptsController.getSubtree);
 router.get('/:id/bridges', optionalAuth, conceptsController.getConceptBridges);
+// Phase 85b: the source questions an AI question was "Drawn from" (read-only list).
+// Literal `/edges/...` segment, registered before `/:id`.
+router.get('/edges/:edgeId/drawn-from', optionalAuth, conceptsController.getDrawnFrom);
 router.get('/:id', optionalAuth, conceptsController.getConceptWithChildren);
 
 // Phase 14a: Batch children for diff modal (guest-accessible)

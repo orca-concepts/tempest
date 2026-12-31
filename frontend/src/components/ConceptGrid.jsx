@@ -8,6 +8,7 @@ import FeedbackPanel from './FeedbackPanel';
 import TagChips from './TagChips';
 import TagPicker from './TagPicker';
 import RaisedByLine from './RaisedByLine';
+import { DrawnFromExpander } from './GraphLinkControls';
 import RaisedByPanel from './RaisedByPanel';
 
 // Phase 72e-1: page-with-pencil feedback icon (inline SVG, not an emoji).
@@ -381,13 +382,22 @@ const ConceptGrid = ({
                     )}
                   </div>
                 )}
-                {/* Phase 75b: raised-by line (everyone) + owner editor (edit mode). */}
-                {showAnswers && ((concept.raisedBy && concept.raisedBy.length > 0) || (canEditTags && communityId && canManageCard(concept))) && (
+                {/* Phase 75b: raised-by line (everyone) + owner editor (edit mode).
+                    Phase 85b: "Drawn from N questions" (everyone), after raised-by. */}
+                {showAnswers && ((concept.raisedBy && concept.raisedBy.length > 0) || concept.drawnFromCount > 0 || (canEditTags && communityId && canManageCard(concept))) && (
                   <div style={styles.raisedByRow} onClick={(e) => e.stopPropagation()}>
                     <RaisedByLine
                       items={concept.raisedBy || []}
                       onOpenPaper={(it) => onOpenInPlace && onOpenInPlace(
                         { conceptId: it.conceptId, path: it.graphPath || [], answerId: it.linkId != null ? it.linkId : null },
+                        { conceptId: concept.id, path: concept.graph_path || [] }
+                      )}
+                    />
+                    <DrawnFromExpander
+                      edgeId={concept.edge_id}
+                      count={concept.drawnFromCount || 0}
+                      onOpenQuestion={(q) => onOpenInPlace && onOpenInPlace(
+                        { conceptId: q.conceptId, path: q.graphPath || [], answerId: q.linkId != null ? q.linkId : null },
                         { conceptId: concept.id, path: concept.graph_path || [] }
                       )}
                     />

@@ -105,6 +105,10 @@ export const conceptsAPI = {
   getConceptBridges: (id) =>
     api.get(`/concepts/${id}/bridges`),
 
+  // Phase 85b: the source questions an AI-written question was "Drawn from".
+  getDrawnFrom: (edgeId) =>
+    api.get(`/concepts/edges/${edgeId}/drawn-from`),
+
   // Phase 72d: whole-graph tree for the graph-view overlay. rootConceptId
   // optional (one root's graph vs. the whole community).
   getGraph: (communityId, rootConceptId) =>
@@ -444,6 +448,15 @@ export const votesAPI = {
   // Phase 83b: the other questions this paper answers in the community.
   getSamePaper: (linkId) =>
     api.get(`/votes/web-links/${linkId}/same-paper`),
+
+  // Phase 85b: the other questions a named work's paper answers.
+  getNamedWorkQuestions: (namedId) =>
+    api.get(`/votes/web-links/named/${namedId}/questions`),
+
+  // Phase 85b: the answers at the other end of bears_on links (direction =
+  // 'later' for later work on an earlier answer, 'earlier' for the reverse).
+  getBearsOn: (linkId, direction) =>
+    api.get(`/votes/web-links/${linkId}/bears-on`, { params: { direction } }),
 };
 
 // Moderation endpoints (Phase 16a)

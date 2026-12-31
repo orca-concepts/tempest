@@ -2328,4 +2328,90 @@ the first sample import **8.6 s**. The 74c (39), 75b (22), 75c (30), 78a (57), 7
   when not 0; "Your versions kept" and "Links left out" as openable lists; `npm run build`
   passes
 
+## Phase 85b — Links and code (reading the 85a links on answers and questions)
+
+Scripted coverage lives in `backend/phase85b-test.js` (54 checks, all passing), which
+spawns its OWN backend (`phase85a-launch.js`) on PORT 5092 against the shared dev
+database, imports the real December-28 file then the 85b sample
+(`..\question-extraction\tmp-out\orca-import-sample.json`, not in the repo) into a
+throwaway curated community, drives the read endpoints, and cleans up every row.
+Re-run: `node phase85b-test.js` (5092 free; dev DB migrated). Reading only — nothing
+here writes. Curated communities only. The 75b (22), 83 (22), 84 (64) and 85a (64)
+suites still pass unchanged; `frontend/ npm run build` passes. Browser-checked in
+Microsoft Edge (`playwright-core`, `channel: 'msedge'`, headless) against a production
+build on PORT 5097 (`DATABASE_URL` blank) at 1280×768 and 375×812, as a guest and a
+throwaway owner — 28 checks, all passing; screenshots in `backend/email-preview/85b/`.
+
+### 85b-1 — Backend reads (same fields on all three surfaces)
+- [ ] `graphLinkReads.js` is the one helper: `attachGraphLinks` adds `drawnFromCount`
+  to question rows and `{ codeUrl, namedWorks:[{ id, relation, text, title, url,
+  otherQuestionCount }], laterCount, bearsOnCount }` to each answer; `attachCuratedRaisedBy`,
+  `getConceptWithChildren` (currentAnswers + `currentDrawnFromCount`) and `getWebLinks`
+  all call it, so `/concepts/root`, `/concepts/:id` and `/votes/web-links/:edgeId` emit
+  the same shape. A FIXED number of queries per page (verified: a 9-child page and a
+  1-question page both run 6 queries)
+- [ ] One visibility rule for both ends of every link, exported from `samePaperReads.js`
+  (`answerVisibleSql`/`edgeVisibleSql`): a link appears only when the answer is not
+  legally held and its placement and question are not hidden/deleted/held. Hiding,
+  deleting or legally-holding either end (its answer, its placement, or its question)
+  drops the link from both the count and the list on BOTH sides, and it returns on undo
+- [ ] `getSamePaper` is unchanged in behaviour (now via the shared `shapeQuestionRows`);
+  `otherQuestionCount` and every list stay scoped to the community (no cross-community
+  leakage)
+
+### 85b-2 — The on-demand lists (optionalAuth, ≤ 50 rows, opaque 404)
+- [ ] `GET /votes/web-links/:linkId/bears-on?direction=later|earlier` →
+  `{ count, items:[{ linkId, edgeId, conceptId, name, graphPath, parentName, sameParent,
+  text, relation, answerTitle, publishedOn }] }`, newest publication date first (null
+  last); any other direction → 400; unknown/hidden/deleted/held answer → 404; open
+  community → `{ count: 0, items: [] }`
+- [ ] `GET /votes/web-links/named/:namedId/questions` and
+  `GET /concepts/edges/:edgeId/drawn-from` → the same shape as `same-paper`
+  (`{ count, questions }`); drawn-from keeps the file's stored order (`linkId` null, no
+  answer to scroll to); named-work scopes same-paper to the named work's url excluding
+  the answer's own edge; both 404 opaque, empty in open communities; registered before
+  the `/web-links/:edgeId` and `/:id` catch-alls
+- [ ] For every answer/question with a non-zero number, the endpoint's count equals its
+  list length (checked for ALL of them, not a sample); guest, reader and owner get the
+  same answer
+
+### 85b-3 — The test file (`..\question-extraction\tmp-out\orca-import-sample.json`)
+- [ ] `o528` `c35:arxiv-2501.16615`: Disputes once + later work (3); `c94:arxiv-2502.12892`:
+  later work (4); `c653:arxiv-2510.07364`: Code + later work (1) + Bears on (1);
+  `o800`: Drawn from 2 questions (`c35`, `c349`)
+- [ ] `o533` `c93:arxiv-2606.02061`: "Disputes: Fel et al. (2025) …" with the title as a
+  link, and "That paper answers 4 other questions here"
+- [ ] `c2:arxiv-2409.14507`: later work (5); each of the 5 later answers has "Bears on"
+  at its own end
+- [ ] `o662`: Drawn from 4 questions, then 3 after `c166` is deleted (number and list)
+- [ ] Totals over the community: later-work numbers sum to 164, bears-on numbers sum to
+  164, drawn-from numbers sum to 936 on 260 questions, 45 named works, 53 answers with
+  Code, and no answer shows the same dispute twice
+- [ ] A copy of the community: its links open questions in the copy, never the original
+
+### 85b-4 — Interface
+- [ ] `GraphLinkList.jsx` is the shared opened-list base (loading / error / "Try again");
+  `SamePaperExpander` is refactored onto it and looks and works as before; the four new
+  controls (`NamedWorkLine`, `BearsOnExpander` ×2, `DrawnFromExpander`) are built on it
+- [ ] `CardAnswerSection.jsx`: "Code" after the same `·` beside publication/date (view
+  and edit, read-only, new tab `noopener noreferrer`); "Disputes:"/"Repeats:" line(s)
+  directly below the comment with the title as a link when there is an address and a
+  "That paper answers N other questions here" control when N > 0; "This paper answers
+  N"; "Later work bears on this (N)" and "Bears on N earlier answers" (each with an
+  "AI-written comparison" header); "Raised N open questions"; the comment shown WITHOUT
+  the repeated "Conflicts with:"/"Repeats:" sentence (`utils/trimRepeatedNamedWork.js`,
+  end-only), while edit mode shows and edits the full stored comment
+- [ ] `trimRepeatedNamedWork.displayComment`: on the sample, 43 of the 45 named answers
+  are trimmed and 2 are not (`c38:arxiv-2505.20063`, `c93:arxiv-2606.02061`); a comment
+  that is only the sentence → empty; the same sentence in the middle stays; the previous
+  sentence's own full stop is kept
+- [ ] `ConceptGrid.jsx` and `Concept.jsx`: "Drawn from N questions" where "Raised by"
+  sits (card and own page), after "Raised by" when both are present, and shown when a
+  question has no "Raised by"; the own-page expander is keyed by the edge so a
+  still-loading list never shows on the next question (Stale-State Guard)
+- [ ] Every list opens a question through the existing `onOpenInPlace` with the same
+  `sourceCard`, so Back works as for "Raised by"; all controls are `<button>`s (outside
+  links `<a>`), inline styles with explicit `fontFamily`, no colored buttons, emoji or
+  italics; `npm run build` passes
+
 **END OF TESTING CHECKLIST**

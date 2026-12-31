@@ -28,6 +28,8 @@ router.get('/web-links/preview-title', authenticateToken, votesController.previe
 router.get('/web-links/votes/me', authenticateToken, votesController.getMyLinkVotes); // Phase 58d-2 — must be before :edgeId
 router.get('/web-links/:linkId/location', optionalAuth, votesController.getWebLinkLocation); // Phase 65a — must be before :edgeId
 router.get('/web-links/:linkId/same-paper', optionalAuth, votesController.getSamePaper); // Phase 83b — must be before :edgeId
+router.get('/web-links/named/:namedId/questions', optionalAuth, votesController.getNamedWorkQuestions); // Phase 85b — must be before :edgeId
+router.get('/web-links/:linkId/bears-on', optionalAuth, votesController.getBearsOn); // Phase 85b — must be before :edgeId
 router.get('/web-links/:edgeId', optionalAuth, votesController.getWebLinks);
 router.post('/web-links/add', authenticateToken, webLinkAddLimiter, votesController.addWebLink);
 router.post('/web-links/copy', authenticateToken, votesController.copyWebLink);

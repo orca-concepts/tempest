@@ -6,7 +6,8 @@ const { orcidForDisplay } = require('../utils/orcidValidator');
 const communityAccess = require('../utils/communityAccess');
 const { loadLinkTagValueIds } = require('../utils/tagReads');
 const { loadRaisedQuestionsForLinks } = require('../utils/raisedByReads');
-const { loadSamePaperCounts, loadSamePaperQuestions } = require('../utils/samePaperReads');
+const { loadSamePaperCounts, loadSamePaperQuestions, shapeQuestionRows } = require('../utils/samePaperReads');
+const graphLinkReads = require('../utils/graphLinkReads');
 const changeHistory = require('../utils/changeHistory');
 const { namesForIds } = require('../utils/legalVisibility');
 
@@ -1501,6 +1502,7 @@ const votesController = {
       let linkTags = new Map();
       let raisedByLink = new Map();
       let samePaper = new Map();
+      let graphInfo = new Map();
       if (linkIds.length > 0) {
         const community = await communityAccess.getCommunityForEdge(parseInt(edgeId, 10));
         if (community && community.mode === 'curated') {
@@ -1508,6 +1510,8 @@ const votesController = {
           raisedByLink = await loadRaisedQuestionsForLinks(linkIds, community.id);
           // Phase 83b: how many OTHER questions this paper answers in the community.
           samePaper = await loadSamePaperCounts(linkIds, community.id);
+          // Phase 85b: code/named/bears-on fields per answer.
+          graphInfo = await graphLinkReads.loadAnswerGraphInfo(linkIds, community.id);
         }
       }
 
@@ -1534,6 +1538,15 @@ const votesController = {
             ? { raisedQuestions: raisedByLink.get(row.id).questions, raisedCount: raisedByLink.get(row.id).count }
             : {}),
           ...(samePaper.has(row.id) ? { samePaperCount: samePaper.get(row.id) } : {}),
+          // Phase 85b: codeUrl / namedWorks / laterCount / bearsOnCount (curated only).
+          ...(graphInfo.has(row.id)
+            ? {
+                codeUrl: graphInfo.get(row.id).codeUrl,
+                namedWorks: graphInfo.get(row.id).namedWorks,
+                laterCount: graphInfo.get(row.id).laterCount,
+                bearsOnCount: graphInfo.get(row.id).bearsOnCount,
+              }
+            : {}),
         }))
       });
     } catch (error) {
@@ -2836,39 +2849,84 @@ const votesController = {
       const rows = await loadSamePaperQuestions(row.url, row.edge_id, row.community_id);
       const targetParent = (row.graph_path && row.graph_path.length)
         ? row.graph_path[row.graph_path.length - 1] : null;
-      // parentName via namesForIds so a legally-removed parent reads "Removed question".
-      const parentIds = rows
-        .map((r) => (r.graph_path && r.graph_path.length ? r.graph_path[r.graph_path.length - 1] : null))
-        .filter((n) => n != null);
-      const nameMap = await namesForIds(parentIds);
-      const questions = rows.map((r) => {
-        const gp = (r.graph_path || []).map(Number);
-        const parentId = gp.length ? gp[gp.length - 1] : null;
-        return {
-          linkId: r.link_id,
-          edgeId: r.edge_id,
-          conceptId: r.concept_id,
-          name: r.name,
-          graphPath: gp,
-          parentName: parentId != null ? (nameMap.get(parentId) || null) : null,
-          // sameParent drives the "on this page" line on the client.
-          sameParent: parentId === targetParent,
-        };
-      });
-      // Same parent as the target first, then by path (lexicographic on ids).
-      questions.sort((a, b) => {
-        const sa = a.sameParent ? 0 : 1;
-        const sb = b.sameParent ? 0 : 1;
-        if (sa !== sb) return sa - sb;
-        const pa = a.graphPath, pb = b.graphPath;
-        const n = Math.min(pa.length, pb.length);
-        for (let i = 0; i < n; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
-        return pa.length - pb.length;
-      });
+      // Shared shaping/sort (parentName legal-safe; same parent first, then by path).
+      const questions = await shapeQuestionRows(rows, targetParent, { sort: true });
       const count = questions.length;
       return res.json({ count, questions: questions.slice(0, 50) });
     } catch (err) {
       console.error('getSamePaper error:', err);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 85b: the other questions a NAMED work's paper answers in this community.
+  // namedId = a graph_links row of kind 'names'. Same shape and rules as same-paper:
+  // open community / unknown / not-visible answer → opaque empties or 404.
+  getNamedWorkQuestions: async (req, res) => {
+    const namedId = parseInt(req.params.namedId, 10);
+    if (!Number.isFinite(namedId)) return res.status(404).json({ error: 'Not found' });
+    try {
+      // The named-work row + its answer (from_link), with the same VISIBLE rule the
+      // page count used. A held/hidden/deleted/held answer or question → 404.
+      const t = await pool.query(
+        `SELECT gl.url, fl.edge_id, e.graph_path, comm.id AS community_id, comm.mode
+           FROM graph_links gl
+           JOIN concept_links fl ON fl.id = gl.from_link_id
+           JOIN edges e ON e.id = fl.edge_id
+           JOIN concepts c ON c.id = e.child_id
+           JOIN communities comm ON comm.id = c.community_id
+          WHERE gl.id = $1 AND gl.kind = 'names'
+            AND fl.legal_hold = false
+            AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+            AND c.legal_hold = false`,
+        [namedId]
+      );
+      if (t.rowCount === 0) return res.status(404).json({ error: 'Not found' });
+      const row = t.rows[0];
+      if (row.mode !== 'curated') return res.json({ count: 0, questions: [] });
+      const targetParent = (row.graph_path && row.graph_path.length)
+        ? row.graph_path[row.graph_path.length - 1] : null;
+      const questions = await graphLinkReads.loadNamedWorkQuestions(row.url, row.edge_id, row.community_id, targetParent);
+      return res.json({ count: questions.length, questions: questions.slice(0, 50) });
+    } catch (err) {
+      console.error('getNamedWorkQuestions error:', err);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 85b: the answers at the other end of bears_on links. ?direction=later →
+  // the later answers that bear on THIS (earlier) answer; ?direction=earlier → the
+  // earlier answers THIS (later) answer bears on. Any other direction → 400. Same
+  // opaque-404 / open-community rules as same-paper.
+  getBearsOn: async (req, res) => {
+    const linkId = parseInt(req.params.linkId, 10);
+    const direction = req.query.direction;
+    if (!Number.isFinite(linkId)) return res.status(404).json({ error: 'Not found' });
+    if (direction !== 'later' && direction !== 'earlier') {
+      return res.status(400).json({ error: 'direction must be "later" or "earlier"' });
+    }
+    try {
+      const t = await pool.query(
+        `SELECT t.edge_id, e.graph_path, comm.id AS community_id, comm.mode
+           FROM concept_links t
+           JOIN edges e ON e.id = t.edge_id
+           JOIN concepts c ON c.id = e.child_id
+           JOIN communities comm ON comm.id = c.community_id
+          WHERE t.id = $1
+            AND t.legal_hold = false
+            AND e.is_hidden = false AND e.deleted_at IS NULL AND e.legal_hold = false
+            AND c.legal_hold = false`,
+        [linkId]
+      );
+      if (t.rowCount === 0) return res.status(404).json({ error: 'Not found' });
+      const row = t.rows[0];
+      if (row.mode !== 'curated') return res.json({ count: 0, items: [] });
+      const targetParent = (row.graph_path && row.graph_path.length)
+        ? row.graph_path[row.graph_path.length - 1] : null;
+      const items = await graphLinkReads.loadBearsOn(linkId, direction, row.community_id, targetParent);
+      return res.json({ count: items.length, items: items.slice(0, 50) });
+    } catch (err) {
+      console.error('getBearsOn error:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   },

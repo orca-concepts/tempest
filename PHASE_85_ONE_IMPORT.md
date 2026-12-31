@@ -4,7 +4,7 @@ December 30, 2026. Every field the To-Do List asks for, in one change to the imp
 
 **Good enough:** the test file below imports with the counts in the table, a second import of it changes nothing, an owner's changes are kept without being reported as conflicts, and each new thing is visible on one page with real data. Then stop.
 
-**Order.** 85a is specified in full. 85b to 85d are outlines: each is worked out after the one before it is reviewed. Nothing here goes live until all four are done, and nothing is imported into the live community before the new papers are placed.
+**Order.** 85a is built and reviewed (December 30). 85b is specified in full. 85c and 85d are outlines: each is worked out after the one before it is reviewed. Nothing here goes live until all four are done, and nothing is imported into the live community before the new papers are placed.
 
 | Part | What | Where |
 |---|---|---|
@@ -16,7 +16,7 @@ December 30, 2026. Every field the To-Do List asks for, in one change to the imp
 
 ## Decided
 
-1. **Two more facts from each paper** (evidence behind an answer; what the authors expected) are tested on 30 papers first, in `question-extraction` (`scripts/pilot-fields.js`). Only a field stated by a third of papers, and right 9 times in 10, is added here, as 85e. Hardware, funding and team are left out.
+1. **Two more facts from each paper** (evidence behind an answer; what the authors expected) are tested on 30 papers first, in `question-extraction` (`scripts/pilot-fields.js`). Only a field stated by a third of papers, and right 9 times in 10, is added here, as 85e. Hardware, funding and team are left out. **Result (December 30):** the names of the models (97% of papers) and datasets (83%) passed, 47 of 48 checked answers right. They become a `tested_on` field in 85e, later. Repeat runs and expectations did not pass and are dropped.
 2. **Code links:** the authors' own repository only. No news, talks or social posts as sources.
 3. **Tags:** "What was measured" and "Tested on", for filtering, not shown on cards. They need no format change.
 4. **Links:** all three. Later work that changes how an answer reads is published only if at least 9 in 10 of those Claude checks are right.
@@ -125,13 +125,54 @@ In a test community that already holds the December 28 file:
 4. Import a file without `provides`: every new row is still there.
 5. Remove one approach, one link of each kind and one code link from a copy of the file: exactly those go, and the remaining approaches keep their colors.
 
-## 85b. Links and code (outline)
+## 85b. Links and code
 
-- **On an earlier answer:** "Later work bears on this (2)", an expander like `SamePaperExpander`. Each row: the later question, which opens its card in place (`showCardInPlace`), and the sentence. **On the later answer:** "Bears on 3 earlier answers". "AI-written" once in the opened list.
-- **On an answer that names earlier work:** "Disputes: Wu et al. (2025) AxBench found SAE steering substantially worse than..." or "Repeats: ...". The work's title is a link when there is an address. When that paper is in the graph, its questions here can be opened, as with "This paper answers N other questions here".
-- **On an AI-written question:** "Drawn from 4 questions", in the place where a paper-raised question shows "Raised by".
-- **"Code"** beside the answer's date.
-- One visibility rule for both ends (hidden, deleted, legally held), shared by counts and lists, as in `samePaperReads.js`.
+What readers see of the links stored in 85a. Reading only: nothing here can be edited, and nothing is written. Curated communities only; an open community's responses do not change. Everyone who can see the question sees these, signed in or not.
+
+### On an answer
+
+From top to bottom, in `CardAnswerSection.jsx`:
+
+1. **"Code"**, a link beside the publication and date, after the same `·`: "arXiv · 2026-05-04 · Code". New tab, `rel="noopener noreferrer"`. It also shows when there is no publication or date, and in edit mode (not editable).
+2. **"Disputes: ..." or "Repeats: ..."**, one line for each named work, directly below the comment, in the comment's size. After the label comes the stored `text`, unchanged. When there is an address, a second muted line has the work's title as a link (the address's host if there is no title), in a new tab.
+   - When that work also answers **other** visible questions in this community: "That paper answers N other questions here", a control that opens like "This paper answers N other questions here", with the same rows. "Other" leaves out the question this answer is on. Nothing is shown when N is 0.
+   - **Never the same sentence twice.** Today 43 of the 45 answers already end their comment with it, as "Conflicts with: <text>" or "Repeats: <text>". When a comment ends with exactly that (a last full stop may be there or not), leave it out of the comment **as shown**. Compare the end of the comment only. The stored comment is not changed, and in edit mode the owner sees and edits all of it. If the comment is nothing but that sentence, show only the new line.
+3. **"Later work bears on this (N)"**, on the earlier answer, and **"Bears on N earlier answers"** ("1 earlier answer"), on the later one. Two controls below "This paper answers N other questions here". An answer can have both.
+   - Each row, when opened: the question at the other end, which opens its card in place, scrolled to that answer (exactly as `SamePaperExpander` does it); below it the stored sentence; below that, muted, the other answer's title and date and "on this page" or "under: <parent>".
+   - "AI-written comparison" once, muted, at the top of the opened list.
+   - Newest publication date first for later work, and the same for earlier answers; answers without a date last.
+   - The kind (`qualifies`, `scope_gap`) is not shown: the sentence says it. It is in the response.
+
+### On a question
+
+**"Drawn from N questions"** ("1 question"), where a question from a paper shows "Raised by", on its card and on its own page. It opens like the others: each question, which opens its card in place, with "on this page" or "under: <parent>", in the stored order. If a question has both, "Raised by" is first. No "AI-written" here: these questions already carry the tag "AI-written open question".
+
+### Loading
+
+- The numbers and the named works come with the page, from one new helper file `backend/src/utils/graphLinkReads.js`, with a **fixed number of queries for a page**, however many questions it has. The answers are put together in three places today (`attachCuratedRaisedBy` and `getConceptWithChildren` in `conceptsController.js`, `getWebLinks` in `votesController.js`); all three call the same function.
+  - On an answer: `codeUrl` (or null), `namedWorks: [{ id, relation, text, title, url, otherQuestionCount }]`, `laterCount`, `bearsOnCount`. On a question row, and beside `currentRaisedBy` for the page's own question: `drawnFromCount`.
+- The lists load when a reader opens them, with `optionalAuth`:
+  - `GET /api/votes/web-links/:linkId/bears-on?direction=later|earlier` → `{ count, items: [{ linkId, edgeId, conceptId, name, graphPath, parentName, sameParent, text, relation, answerTitle, publishedOn }] }`. Any other direction: 400.
+  - `GET /api/votes/web-links/named/:namedId/questions` → the same shape as `same-paper`.
+  - `GET /api/concepts/edges/:edgeId/drawn-from` → the same shape as `same-paper`, without an answer to scroll to.
+  - An unknown, hidden, deleted or held answer or question: 404, as `same-paper` does. Open community: count 0 and an empty list. At most 50 rows.
+
+### One rule for what is visible
+
+A link is shown only when **both** its ends are visible: the answer is not legally held, and its placement and question are not hidden, deleted or held. One predicate, used by every count and every list, so that a number never differs from the list it opens. The rule already in `samePaperReads.js` is exported and used here, not copied.
+
+### Checked with the test file
+
+In a test community that holds the December 28 file and then the test file:
+
+| Page | What it must show |
+|---|---|
+| `o528` (how much latents differ across random initializations) | `c35:arxiv-2501.16615`: "Disputes" once, and later work (3). `c94:arxiv-2502.12892`: later work (4). `c653:arxiv-2510.07364`: "Code", later work (1) and "Bears on". `o800`: "Drawn from 2 questions", `c35` and `c349` |
+| `o533` (which changes make dictionaries more stable) | `c93:arxiv-2606.02061`: "Disputes: Fel et al. (2025) ...", the title as a link, "That paper answers 4 other questions here" |
+| the page of `c2` | `c2:arxiv-2409.14507`: later work (5); each of the 5 has "Bears on" at its own end |
+| `o662` | "Drawn from 4 questions"; 3 after `c166` is deleted, in the number and in the list |
+
+Over the whole community, before anything is deleted: the later-work numbers add up to 164, and so do the bears-on numbers; the drawn-from numbers add up to 936 on 260 questions; 45 named works; 53 answers with "Code"; and no answer shows the same dispute twice.
 
 ## 85c. "What changed" (outline)
 

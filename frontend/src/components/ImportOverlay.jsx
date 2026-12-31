@@ -47,6 +47,7 @@ const EXTRA_COUNT_LABELS = [
   ['named', 'Disputes and replications named'],
   ['bearsOn', 'Later-work links'],
   ['codeLinks', 'Code links'],
+  ['sourceLocations', 'Answers that say where in the paper'],
   ['questionsWithApproaches', 'Questions with approaches'],
   ['linksLeftOut', 'Links left out'],
 ];

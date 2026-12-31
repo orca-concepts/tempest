@@ -64,7 +64,7 @@ async function loadAnswersByEdge(edgeIds) {
   const result = await pool.query(
     `SELECT cl.id, cl.edge_id, cl.url, cl.title, cl.comment,
             to_char(cl.published_on, 'YYYY-MM-DD') AS published_on, cl.publisher,
-            cl.created_at, cl.added_by
+            cl.source_location, cl.created_at, cl.added_by
        FROM concept_links cl
       WHERE cl.edge_id = ANY($1::int[]) AND cl.legal_hold = false
       ORDER BY cl.published_on DESC NULLS LAST, cl.created_at DESC`,
@@ -80,6 +80,8 @@ async function loadAnswersByEdge(edgeIds) {
       comment: row.comment,
       publishedOn: row.published_on,
       publisher: row.publisher,
+      // Phase 85e: where in the paper this answer comes from (null when not set).
+      sourceLocation: row.source_location,
       createdAt: row.created_at,
       addedBy: row.added_by,
     });

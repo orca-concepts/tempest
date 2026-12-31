@@ -1459,6 +1459,7 @@ const votesController = {
           cl.updated_at,
           to_char(cl.published_on, 'YYYY-MM-DD') AS published_on,
           cl.publisher,
+          cl.source_location,
           COUNT(clv.id) AS vote_count,
           BOOL_OR(clv.user_id = $2) AS user_voted,
           array_agg(DISTINCT clv.user_id) FILTER (WHERE clv.user_id IS NOT NULL) AS voter_user_ids
@@ -1466,7 +1467,7 @@ const votesController = {
         LEFT JOIN concept_link_votes clv ON clv.concept_link_id = cl.id
         LEFT JOIN users u ON u.id = cl.added_by
         WHERE cl.edge_id = $1 AND cl.legal_hold = false
-        GROUP BY cl.id, cl.edge_id, cl.url, cl.title, cl.added_by, u.username, u.orcid_id, cl.created_at, cl.comment, cl.updated_at, cl.published_on, cl.publisher
+        GROUP BY cl.id, cl.edge_id, cl.url, cl.title, cl.added_by, u.username, u.orcid_id, cl.created_at, cl.comment, cl.updated_at, cl.published_on, cl.publisher, cl.source_location
         ${orderClause}`,
         [parseInt(edgeId, 10), userId]
       );
@@ -1529,6 +1530,9 @@ const votesController = {
           updatedAt: row.updated_at,
           publishedOn: row.published_on,
           publisher: row.publisher,
+          // Phase 85e: where in the paper (only when set, so open responses are
+          // unchanged — source_location is only written by curated imports).
+          ...(row.source_location ? { sourceLocation: row.source_location } : {}),
           voteCount: parseInt(row.vote_count),
           userVoted: row.user_voted || false,
           voterUserIds: row.voter_user_ids || [],

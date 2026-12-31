@@ -74,7 +74,7 @@ export const styles = {
   wrap: { marginTop: '4px', fontFamily: FONT },
   toggle: { fontSize: '12px', color: '#777', fontFamily: FONT, border: 'none', background: 'none', padding: 0, cursor: 'pointer', textDecoration: 'underline', textAlign: 'left' },
   list: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px', paddingLeft: '12px' },
-  note: { fontSize: '11px', color: '#aaa', fontFamily: FONT },
+  note: { fontSize: '11px', color: '#777', fontFamily: FONT },
   status: { fontSize: '12px', color: '#999', fontFamily: FONT },
   retry: { fontSize: '12px', color: '#555', fontFamily: FONT, border: 'none', background: 'none', padding: 0, cursor: 'pointer', textDecoration: 'underline' },
   item: { display: 'flex', flexDirection: 'column', gap: '1px' },

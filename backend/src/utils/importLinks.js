@@ -1,5 +1,5 @@
 // Phase 85a: the set-based writes for the import fields gated by `provides`
-// (drawn_from, names, bears_on, code_url, approaches), plus the colour logic for
+// (drawn_from, names, bears_on, code_url, where, approaches), plus the colour logic for
 // approaches. Validation of these fields lives in importController.validateFile
 // (so a wrong shape stops the import and changes nothing); this module only applies
 // the already-validated, already-normalized data.
@@ -155,6 +155,34 @@ async function applyGraphExtras(client, { sourceId, communityId, userId, provide
       await client.query(`UPDATE concept_links cl SET code_url = v.u FROM unnest($1::int[], $2::text[]) AS v(id, u) WHERE cl.id = v.id`, [ids, urls]);
     }
     counts.codeLinks = want.size;
+  }
+
+  // ── where (source_location: a column on the answer's concept_link) ──
+  // Written exactly as code_url: set-based, touching only rows that change. Not an
+  // address, so no Safe Browsing check.
+  if (provides.has('where')) {
+    const want = new Map(); // linkId → source_location
+    for (const a of data.aById.values()) {
+      if (!a.sourceLocation) continue;
+      const fl = aLinkId.get(a.id);
+      if (!fl) { leftOut(lists, counts, { kind: 'where', from: a.id, reason: 'the answer is unavailable in Orca' }); continue; }
+      want.set(fl, a.sourceLocation);
+    }
+    const cur = (await client.query(
+      `SELECT id, source_location FROM concept_links
+        WHERE id IN (SELECT link_id FROM import_map WHERE source_id = $1 AND kind = 'answer' AND link_id IS NOT NULL)
+          AND source_location IS NOT NULL`,
+      [sourceId]
+    )).rows;
+    const toClear = [];
+    for (const r of cur) if (want.get(r.id) !== r.source_location) toClear.push(r.id);
+    if (toClear.length) await client.query(`UPDATE concept_links SET source_location = NULL WHERE id = ANY($1::int[])`, [toClear]);
+    const ids = [], locs = [];
+    for (const [id, w] of want) { const row = cur.find((r) => r.id === id); if (!row || row.source_location !== w) { ids.push(id); locs.push(w); } }
+    if (ids.length) {
+      await client.query(`UPDATE concept_links cl SET source_location = v.w FROM unnest($1::int[], $2::text[]) AS v(id, w) WHERE cl.id = v.id`, [ids, locs]);
+    }
+    counts.sourceLocations = want.size;
   }
 
   // ── approaches (colour groups on a question) ──

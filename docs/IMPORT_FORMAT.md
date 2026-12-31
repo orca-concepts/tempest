@@ -7,7 +7,8 @@ file is the source of truth.
 
 Phase 74c. December 17, 2026. Phase 85a (December 30, 2026) adds the optional
 top-level `provides` array and the optional `drawn_from`, `cause`, `approaches` fields
-on questions and `code_url`, `names`, `bears_on` fields on answers — all additive, so a
+on questions and `code_url`, `names`, `bears_on` fields on answers. Phase 85e
+(December 31, 2026) adds the optional `where` field on answers — all additive, so a
 file without them imports exactly as before.
 
 ## At a glance
@@ -85,7 +86,7 @@ Must be exactly `"orca-import/1"`. Any other value stops the import.
 
 ### `provides` (optional, top-level array; Phase 85a)
 Lists which of the link/approach/code kinds — `"drawn_from"`, `"names"`, `"bears_on"`,
-`"code_url"`, `"approaches"` — this file carries **in full**. For a listed kind the file
+`"code_url"`, `"approaches"`, `"where"` — this file carries **in full**. For a listed kind the file
 is the whole truth for this source: whatever an earlier import of the same source stored
 and this file does not hold is removed. A kind **not** listed is left exactly as it is;
 if items in the file carry that kind anyway, it is ignored with one warning. An unknown
@@ -194,6 +195,11 @@ Each answer is a paper attached to one question. It becomes a curated **answer**
   repository. `http://`/`https://`, ≤2048 characters. Checked by Safe Browsing (an unsafe
   one is skipped and listed; the rest of the answer stays). **Not** part of the answer's
   change hash — a changed `code_url` does not make an answer "changed" on re-import.
+- `where` (optional, string; Phase 85e; gated by `provides`): where in the paper the
+  answer comes from, e.g. `"Section 5.1, Table 4"`. Plain text, 1–200 characters after
+  trimming (line breaks collapse to spaces). Not an address, so it is not Safe-Browsing
+  checked. Like `code_url`, it is **not** part of the answer's change hash — a changed
+  `where` does not make an answer "changed" on re-import.
 - `names` (optional, array; Phase 85a; gated by `provides`): **1–5** of
   `{ "kind": "disputes" | "replicates", "text": <1–400>, "url"?: <http(s)>, "title"?: <1–255> }`
   — the earlier work this answer says it disputes or repeats. `text` is required (most
@@ -251,7 +257,8 @@ with its id, text, and the reason):
    sub-questions of the bearing question; `code_url` is an http(s) URL ≤2048; `names` is
    1–5 items with a valid `kind`, 1–400 `text`, and optional valid `url`/`title`;
    `bears_on` is 1–20 items each naming another answer in the file with a valid `kind`
-   and 1–400 `text`. A wrong shape or an id not in the file stops the import.
+   and 1–400 `text`; (Phase 85e) `where` is a string of 1–200 characters after trimming.
+   A wrong shape or an id not in the file stops the import.
 
 ## Re-imports (how the importer treats each item)
 
@@ -313,7 +320,8 @@ re-apply.
 
 A copied community keeps the record of its original's imports, so a newer file with
 the same `source.key` **updates** the copy instead of adding everything a second time.
-It also carries the Phase 85a extras: `code_url` on each answer, the graph links whose
+It also carries the Phase 85a/85e extras: `code_url` and `where` (source location) on
+each answer, the graph links whose
 **both ends were copied** (a `drawn_from` needs both questions, a `bears_on` both
 answers; a `names` link needs only its answer), and each approach set with its questions
 and colours (an approach with no copied question is left out, and so is a set left with

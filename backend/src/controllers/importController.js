@@ -30,7 +30,9 @@ const { applyPathRewrite } = conceptsController._restructure;
 // Phase 85a: the link/approach/code_url kinds a file may carry "in full" via the
 // top-level `provides` array. `cause` is NOT one of these — it is stored on change
 // events like `reason`, never gated by `provides`.
-const KNOWN_PROVIDES = ['drawn_from', 'names', 'bears_on', 'code_url', 'approaches'];
+// Phase 85e: `where` (source_location) joins the list — like code_url, a listed kind
+// makes the file the whole truth for it.
+const KNOWN_PROVIDES = ['drawn_from', 'names', 'bears_on', 'code_url', 'approaches', 'where'];
 
 // Phase 78a: the file's tags object → ordered [{ group, value }] labels for the
 // given side, from the already-validated groupByKey. Used to fold a new item's tags
@@ -391,6 +393,17 @@ function validateFile(file, removeIds) {
       else if (u.length > URL_MAX) add(id, title, `Answer "${id}" code_url is too long (max ${URL_MAX}).`);
       else codeUrl = u;
     }
+    // Phase 85e: where (source_location) — plain text, 1–200 chars after trimming,
+    // line breaks collapsed to spaces. Not an address, so no Safe Browsing check.
+    let sourceLocation = null;
+    if (a.where !== undefined && a.where !== null) {
+      if (typeof a.where !== 'string') add(id, title, `Answer "${id}" where must be a string.`);
+      else {
+        const w = a.where.replace(/[\r\n]+/g, ' ').trim();
+        if (w.length < 1 || w.length > 200) add(id, title, `Answer "${id}" where must be 1–200 characters.`);
+        else sourceLocation = w;
+      }
+    }
     // Phase 85a: names — 1–5 of { kind disputes/replicates, text 1–400, url?, title? }.
     let names = null;
     if (a.names !== undefined && a.names !== null) {
@@ -425,7 +438,7 @@ function validateFile(file, removeIds) {
       comment: normComment(a.comment),
       publisher: publisher || null,
       tags: a.tags || null,
-      codeUrl, names, bearsOnRaw: a.bears_on, bearsOn: null,
+      codeUrl, sourceLocation, names, bearsOnRaw: a.bears_on, bearsOn: null,
     });
     checkTags({ id, text: title }, a.tags, 'answer');
   }
@@ -715,6 +728,8 @@ const importController = {
         tagsChanged: 0, raisedByChanged: 0, reasonsFilled: 0, conflicts: 0, notInSource: 0, unsafeUrls: 0,
         // Phase 85a
         versionsKept: 0, drawnFrom: 0, named: 0, bearsOn: 0, codeLinks: 0, questionsWithApproaches: 0, linksLeftOut: 0,
+        // Phase 85e
+        sourceLocations: 0,
       };
       const lists = { conflicts: [], notInSource: [], unsafeUrls: [], warnings: [], versionsKept: [], linksLeftOut: [], fileWarning: null };
       if (Array.isArray(file.warnings)) for (const w of file.warnings) if (typeof w === 'string') lists.warnings.push(w);
@@ -725,9 +740,9 @@ const importController = {
       // One warning per kind that appears on items but is not listed in `provides`
       // (it is then ignored).
       {
-        const present = { drawn_from: false, approaches: false, code_url: false, names: false, bears_on: false };
+        const present = { drawn_from: false, approaches: false, code_url: false, names: false, bears_on: false, where: false };
         for (const q of data.qById.values()) { if (q.drawnFrom) present.drawn_from = true; if (q.approaches) present.approaches = true; }
-        for (const a of data.aById.values()) { if (a.codeUrl) present.code_url = true; if (a.names && a.names.length) present.names = true; if (a.bearsOn && a.bearsOn.length) present.bears_on = true; }
+        for (const a of data.aById.values()) { if (a.codeUrl) present.code_url = true; if (a.sourceLocation) present.where = true; if (a.names && a.names.length) present.names = true; if (a.bearsOn && a.bearsOn.length) present.bears_on = true; }
         for (const k of KNOWN_PROVIDES) if (present[k] && !provides.has(k)) lists.warnings.push(`The file carries ${k} data but does not list it in "provides", so it was ignored.`);
       }
 

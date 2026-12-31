@@ -244,6 +244,12 @@ const CardAnswerSection = ({
                   </div>
                 )
               )}
+              {/* Phase 85e: where in the paper this answer comes from, one muted line
+                  below the publication and date. A place to look, shown as it is (both
+                  view and edit mode; read-only). Nothing shown when empty. */}
+              {a.sourceLocation && (
+                <div style={styles.sourceLocation}>In the paper: {a.sourceLocation}</div>
+              )}
               {tagGroups.length > 0 && ((a.tagValueIds && a.tagValueIds.length > 0) || tagEditable(a)) && (
                 <div style={styles.tagRow} onClick={(e) => e.stopPropagation()}>
                   <TagChips groups={tagGroups} valueIds={a.tagValueIds || []} />
@@ -483,6 +489,7 @@ const styles = {
   answerMetaEdit: { display: 'flex', alignItems: 'baseline', gap: '6px', marginTop: '2px', flexWrap: 'wrap' },
   answerMetaSep: { fontSize: '12px', color: '#aaa', fontFamily: FONT },
   codeLink: { fontSize: '12px', color: '#888', fontFamily: FONT, textDecoration: 'underline' },
+  sourceLocation: { fontSize: '12px', color: '#888', fontFamily: FONT, marginTop: '2px', overflowWrap: 'anywhere', wordBreak: 'break-word' },
   answerComment: { fontSize: '13px', color: '#555', fontFamily: FONT, lineHeight: 1.4, marginTop: '3px', overflowWrap: 'anywhere', wordBreak: 'break-word' },
   answerUrlRow: { display: 'flex', alignItems: 'baseline', gap: '4px', marginTop: '3px' },
   answerUrlLabel: { fontSize: '11px', color: '#999', fontFamily: FONT, flexShrink: 0 },

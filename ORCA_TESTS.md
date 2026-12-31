@@ -2414,4 +2414,47 @@ throwaway owner — 28 checks, all passing; screenshots in `backend/email-previe
   links `<a>`), inline styles with explicit `fontFamily`, no colored buttons, emoji or
   italics; `npm run build` passes
 
+## Phase 85e — Where in the paper each answer comes from
+
+Scripted coverage lives in `backend/phase85e-test.js` (30 checks, all passing), which
+runs `migrate.js` twice, then spawns its OWN backend (`phase85a-launch.js`) on PORT 5093
+against the shared dev database, imports the sample and sample-where files
+(`..\question-extraction\tmp-out\orca-import-sample.json` and
+`orca-import-sample-where.json`, neither in git) into a throwaway curated community, and
+cleans up every row. Re-run: `node phase85e-test.js` (5093 free; dev DB migrated).
+Reading `where` follows `code_url` everywhere; no change event, not part of the answer
+hash. The 84 (64), 85a (64) and 85b (54) suites still pass (85b's one flaky
+query-count check — a `childEdges` query with no `ORDER BY`, unrelated to 85e — passes
+on re-run); `frontend/ npm run build` passes. Browser-checked in Microsoft Edge
+(`playwright-core`, `channel: 'msedge'`, headless) against a production build on PORT
+5097 at 1280×768 and 375×812, as a guest and a throwaway owner — 22 checks, all passing;
+screenshots in `backend/email-preview/85e/`.
+
+### Storage, importer, copies
+- [ ] `migrate.js` runs twice cleanly; `concept_links.source_location VARCHAR(200)`
+  exists beside `code_url`
+- [ ] `where` joins `provides` (KNOWN_PROVIDES): a listed `where` makes the file the whole
+  truth for the column; a file that does not list `where` leaves the stored ones alone
+- [ ] Importing the sample then the sample-where file stores 2,263 source locations, with
+  **no** answer counted as changed and **no** new change batch; c93 stores "Sections 5
+  and 6, Figure 1, Table 3"; a re-import changes nothing
+- [ ] A file that lists `where` and omits five answers' `where` clears exactly those five
+- [ ] An answer whose wording an owner changed keeps the owner's wording (versionsKept)
+  and still gets its `source_location`
+- [ ] Validation (stops the import, changes nothing): `where` as a number, an empty
+  string, and 201 characters; a valid 1–200 value imports and line breaks collapse to
+  spaces; the new preview count "Answers that say where in the paper" is shown when not 0
+- [ ] A copy carries each answer's `source_location` (same count as the source)
+- [ ] An open community's `GET /votes/web-links/:edgeId` answers carry no `sourceLocation`
+  key (unchanged); `loadAnswersByEdge` (grid + own page) and `getWebLinks` add it with no
+  new query
+
+### Interface
+- [ ] `CardAnswerSection` shows one muted "In the paper: …" line below the publication
+  and date, on cards and on the question's own page, in view and edit mode (read-only),
+  wrapping; nothing shown when empty; no sideways scroll at 375px; no console errors
+- [ ] `GraphLinkList` note colour is `#777` (was `#aaa`); `npm run build` passes
+- [ ] `docs/IMPORT_FORMAT.md` documents `where`, its place in `provides`, and that copies
+  take it
+
 **END OF TESTING CHECKLIST**

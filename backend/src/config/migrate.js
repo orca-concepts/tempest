@@ -869,6 +869,11 @@ const createTables = async () => {
     // answer "changed" on re-import.
     await client.query(`ALTER TABLE concept_links ADD COLUMN IF NOT EXISTS code_url VARCHAR(2048)`);
 
+    // Phase 85e: where in the paper an answer comes from (import field `where`), e.g.
+    // "Section 5.1, Table 4". Like code_url: not part of the answer hash, so a changed
+    // value does not make an answer "changed" on re-import.
+    await client.query(`ALTER TABLE concept_links ADD COLUMN IF NOT EXISTS source_location VARCHAR(200)`);
+
     // ============================================================
     // Concept Link Votes table (Phase 6)
     // Simple upvote system for web links. One vote per user per

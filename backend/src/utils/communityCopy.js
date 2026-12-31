@@ -239,15 +239,15 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
     `CREATE TEMP TABLE lmap ON COMMIT DROP AS
        SELECT cl.id AS old_link,
               nextval(pg_get_serial_sequence('concept_links', 'id'))::int AS new_link,
-              em.new_edge, cl.url, cl.title, cl.comment, cl.published_on, cl.publisher, cl.code_url,
+              em.new_edge, cl.url, cl.title, cl.comment, cl.published_on, cl.publisher, cl.code_url, cl.source_location,
               COALESCE(cl.original_added_by, cl.added_by) AS original_added_by
          FROM concept_links cl
          JOIN emap em ON em.old_edge = cl.edge_id
         WHERE cl.legal_hold = false`
   );
   await client.query(
-    `INSERT INTO concept_links (id, edge_id, url, title, comment, published_on, publisher, code_url, added_by, original_added_by)
-     SELECT new_link, new_edge, url, title, comment, published_on, publisher, code_url, $1, original_added_by FROM lmap`,
+    `INSERT INTO concept_links (id, edge_id, url, title, comment, published_on, publisher, code_url, source_location, added_by, original_added_by)
+     SELECT new_link, new_edge, url, title, comment, published_on, publisher, code_url, source_location, $1, original_added_by FROM lmap`,
     [userId]
   );
 

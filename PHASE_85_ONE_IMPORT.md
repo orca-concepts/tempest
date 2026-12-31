@@ -4,7 +4,7 @@ December 30, 2026. Every field the To-Do List asks for, in one change to the imp
 
 **Good enough:** the test file below imports with the counts in the table, a second import of it changes nothing, an owner's changes are kept without being reported as conflicts, and each new thing is visible on one page with real data. Then stop.
 
-**Order.** 85a (December 30) and 85b (December 31) are built and reviewed. 85e (where in the paper) was added on December 31 and is specified in full; it is next. 85c and 85d are outlines: each is worked out after the one before it is reviewed. Nothing here goes live until all five are done, and nothing is imported into the live community before the new papers are placed.
+**Order.** 85a (December 30), 85b and 85e (December 31) are built and reviewed. 85c is specified in full and is next. 85d is an outline: it is worked out after 85c is reviewed. Nothing here goes live until all five are done, and nothing is imported into the live community before the new papers are placed.
 
 | Part | What | Where |
 |---|---|---|
@@ -175,10 +175,70 @@ In a test community that holds the December 28 file and then the test file:
 
 Over the whole community, before anything is deleted: the later-work numbers add up to 164, and so do the bears-on numbers; the drawn-from numbers add up to 936 on 260 questions; 45 named works; 53 answers with "Code"; and no answer shows the same dispute twice.
 
-## 85c. "What changed" (outline)
+## 85c. "What changed": why questions moved
 
-- The Grouped and Moved cards say how many came from new work, how many from a tidy-up, and how many an owner did (from the batch's source). The lists can be narrowed to one of them. The email uses the same words.
-- **A new tag group is one line, not thousands of edits.** The events are still written, so the history stays complete. When the week is worked out, tags from a group created in that same week are left out of the comparison, and the page says "New tag group: What was measured, on 1,760 questions".
+The page mixes two things: the field moving, and the tool putting the graph in order. A reader must be able to tell them apart. A replay of the live history (the exports of December 20 to 28) is the example: 444 questions grouped (443 on the live page) and 70 moved look like a lot of news, and 512 of those 514 were tidying up.
+
+Reading only: no new table or column, no change to the importer. Curated communities, as today.
+
+### The four causes
+
+Always in these words, on the page and in the email:
+
+| Cause | Words | From |
+|---|---|---|
+| `new_work` | from new papers | the event's `cause` |
+| `tidy_up` | from tidying up | the event's `cause` |
+| `by_hand` | by hand | the event's batch has `source` = `user`, whatever its `cause` |
+| `unknown` | cause not recorded | an imported event without a `cause` |
+
+- **A moved question:** its **last** `question_moved` event in the period.
+- **A grouped question:** the new question it now sits under (`intermediate` in `groupedRecords`), by that question's last `question_added` or `question_restored` event in the period. **Never the grouped question's own `cause`**: a file gives each question the cause of its own placing, so a question placed months ago and now put under a new one still says `new_work`. In the example, the question's own cause would report 387 of 444 as coming from new papers; the right number is 1.
+
+### In the digest (`changeDigest.js`)
+
+- `loadEvents` also reads `ce.cause`.
+- `totals.movedBy` and `totals.groupedBy`: `{ new_work, tidy_up, by_hand, unknown }`. They add up to `totals.moved` and `totals.grouped`.
+- `cause` on every entry of `lists.moved`, and on every intermediate in `lists.grouped`.
+- `edits.newTagGroups`: `[{ name, appliesTo, count }]`, see below.
+- `emptyResult()` has the same keys.
+
+### On the page (`CommunityChanges.jsx`)
+
+- **Cards.** A second muted line on Grouped and Moved, with the causes that are not 0, largest first: "69 from tidying up, 1 from new papers". With one cause: "all from tidying up" (for a single question, only the words). If every one is `unknown`, no line, as today.
+- **Lists.** When a list has two or more causes, buttons above it: "All 70", "From tidying up 69", "From new papers 1". They narrow the list, and "Show all N" then counts the narrowed list. In Grouped, intermediates are narrowed, parents left with none disappear, and the numbers in each row follow. The choice goes back to "All" when another list or week is opened.
+- **An opened Moved row** has one more line: "**Because of:** new papers", "tidying up" or "an edit by hand". Nothing when it is `unknown`. Under each intermediate in Grouped, the same line after "Why".
+
+### In the email (`updateEmail.js`)
+
+The two lines get the same words in brackets: "70 questions moved to a different parent (69 from tidying up, 1 from new papers)"; with one cause "(all from tidying up)", for a single question "(from tidying up)". HTML and plain text. Nothing when all are `unknown`. The subject, the short summary and the rule for whether an email is sent do not change.
+
+### A new tag group is one line, not thousands of edits
+
+The events are still written, so the history stays complete.
+
+- **New in the period** means a `tag_definitions_changed` event with no `before`, inside the period, not from a `baseline` or `copy` batch. If the group is renamed in the same period, both names belong to it and the last one is shown. If it is deleted in the same period, it is not listed.
+- Its tags are left out when the tags of the two states are compared, for questions and for answers. So `tagsOrRaisedByChanged` counts only real changes. A new **value** in an older group is a real change.
+- "New tag group: What was measured, on 1,760 questions" (or "answers"), at the end of "Other edits". The number is what carries it at the end of the period and is visible, within the followed question in a per-question digest.
+- Listed only if at least one question or answer that **was already there** at the start carries it. A community that was just filled does not list its first tag groups.
+- "Other edits" counts each new tag group as one, so its card is there even when nothing else changed; its line then says "new tag group".
+- Not in the email, and not a reason to send one.
+
+### Checked with real history
+
+Import `question-extraction/tmp-out/orca-import-dec20.json` (the export of December 20), move that import's batch and events 10 days back, then import `orca-import-sample.json`. The digest of the last two days:
+
+| | Number | By cause |
+|---|---|---|
+| Moved | 70 | 69 tidying up, 1 new papers |
+| Grouped | 444, under 89 new questions | 443 tidying up, 1 new papers |
+| Tag or raised-by changes | 0 (1,760 before this phase) | |
+| New tag group | What was measured, on 1,760 questions | |
+| New questions | 210, as before this phase | |
+
+The one from new papers is "Does masked-token training improve out-of-distribution probing performance ...", now under "Should an ideal sparse autoencoder ... outperform dense linear probes ...?".
+
+**In the extractor:** the export should give a question the cause of whatever last arranged it, and being put under a new intermediate question counts. This belongs to the extractor phase; Orca's rule above does not depend on it.
 
 ## 85d. Approaches (outline)
 

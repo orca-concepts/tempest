@@ -4,7 +4,7 @@ December 30, 2026. Every field the To-Do List asks for, in one change to the imp
 
 **Good enough:** the test file below imports with the counts in the table, a second import of it changes nothing, an owner's changes are kept without being reported as conflicts, and each new thing is visible on one page with real data. Then stop.
 
-**Order.** 85a is built and reviewed (December 30). 85b is specified in full. 85c and 85d are outlines: each is worked out after the one before it is reviewed. Nothing here goes live until all four are done, and nothing is imported into the live community before the new papers are placed.
+**Order.** 85a (December 30) and 85b (December 31) are built and reviewed. 85e (where in the paper) was added on December 31 and is specified in full; it is next. 85c and 85d are outlines: each is worked out after the one before it is reviewed. Nothing here goes live until all five are done, and nothing is imported into the live community before the new papers are placed.
 
 | Part | What | Where |
 |---|---|---|
@@ -12,11 +12,12 @@ December 30, 2026. Every field the To-Do List asks for, in one change to the imp
 | **85b** | Links on answers and questions, and the code link | question cards and pages |
 | **85c** | New work or tidy-up; new tag groups not read as edits | "What changed", emails |
 | **85d** | Approaches in color | question pages |
+| **85e** | Where in the paper each answer comes from (right after 85b) | format, importer, answers |
 | Extractor phase | Writes the fields. Needs its own spec, once the search work in `question-extraction` pauses | `question-extraction` |
 
 ## Decided
 
-1. **Two more facts from each paper** (evidence behind an answer; what the authors expected) are tested on 30 papers first, in `question-extraction` (`scripts/pilot-fields.js`). Only a field stated by a third of papers, and right 9 times in 10, is added here, as 85e. Hardware, funding and team are left out. **Result (December 30):** the names of the models (97% of papers) and datasets (83%) passed, 47 of 48 checked answers right. They become a `tested_on` field in 85e, later. Repeat runs and expectations did not pass and are dropped.
+1. **Two more facts from each paper** (evidence behind an answer; what the authors expected) are tested on 30 papers first, in `question-extraction` (`scripts/pilot-fields.js`). Only a field stated by a third of papers, and right 9 times in 10, is added here, as 85f. Hardware, funding and team are left out. **Result (December 30):** the names of the models (97% of papers) and datasets (83%) passed, 47 of 48 checked answers right. They become a `tested_on` field in 85f, later. Repeat runs and expectations did not pass and are dropped.
 2. **Code links:** the authors' own repository only. No news, talks or social posts as sources.
 3. **Tags:** "What was measured" and "Tested on", for filtering, not shown on cards. They need no format change.
 4. **Links:** all three. Later work that changes how an answer reads is published only if at least 9 in 10 of those Claude checks are right.
@@ -137,7 +138,7 @@ From top to bottom, in `CardAnswerSection.jsx`:
 2. **"Disputes: ..." or "Repeats: ..."**, one line for each named work, directly below the comment, in the comment's size. After the label comes the stored `text`, unchanged. When there is an address, a second muted line has the work's title as a link (the address's host if there is no title), in a new tab.
    - When that work also answers **other** visible questions in this community: "That paper answers N other questions here", a control that opens like "This paper answers N other questions here", with the same rows. "Other" leaves out the question this answer is on. Nothing is shown when N is 0.
    - **Never the same sentence twice.** Today 43 of the 45 answers already end their comment with it, as "Conflicts with: <text>" or "Repeats: <text>". When a comment ends with exactly that (a last full stop may be there or not), leave it out of the comment **as shown**. Compare the end of the comment only. The stored comment is not changed, and in edit mode the owner sees and edits all of it. If the comment is nothing but that sentence, show only the new line.
-3. **"Later work bears on this (N)"**, on the earlier answer, and **"Bears on N earlier answers"** ("1 earlier answer"), on the later one. Two controls below "This paper answers N other questions here". An answer can have both.
+3. **"Later work bears on this (N)"**, on the earlier answer, and **"Bears on N earlier answers"** ("1 earlier answer"), on the later one. Two controls below "This paper answers N other questions here". As built, all of an answer's links stand together below its comment: the disputed or repeated work, "This paper answers", later work, earlier answers, "Raised N open questions". An answer can have both.
    - Each row, when opened: the question at the other end, which opens its card in place, scrolled to that answer (exactly as `SamePaperExpander` does it); below it the stored sentence; below that, muted, the other answer's title and date and "on this page" or "under: <parent>".
    - "AI-written comparison" once, muted, at the top of the opened list.
    - Newest publication date first for later work, and the same for earlier answers; answers without a date last.
@@ -184,3 +185,23 @@ Over the whole community, before anything is deleted: the later-work numbers add
 The design is in `ORCA_STATUS.md`, To-Do List task 11: a row for each approach with its dot, name, description and counts above the cards; click to filter; "Group by approach"; colors that stay distinct with color blindness; the name always beside or behind the dot; "AI-written" once beside the heading; "Positions" when the rivals are claims.
 - A question that has moved to another parent loses its dot on the old page. An approach whose questions are all gone is not shown, and a page left with one shows none.
 - Questions without a color are needed whichever approach wins, or fit none. With a filter on, a line says how many of them are hidden.
+
+## 85e. Where in the paper
+
+Decided December 31. Orca cannot check how an imported file was made, so readers must be able to check the answers. The extractor already records where in the paper each answer comes from ("Section 5.1, Table 4"), for all 2,263 answers in the live graph, but never exported it. No paper has to be read again.
+
+**Format.** On an answer: `where`, optional, 1 to 200 characters of plain text (the longest today is 145). `where` joins the names allowed in `provides`, with the same meaning: when it is listed, the file is the whole truth for it.
+
+**Storage.** `concept_links.source_location VARCHAR(200)`.
+
+**Importing.** Exactly as `code_url`: not part of the answer's hash, no change event, a new value does not make an answer "changed", and an answer whose wording the owner kept still gets it. New count in the preview, shown when it is not 0: "Answers that say where in the paper". Copies take it.
+
+**What readers see.** On an answer, one muted line below the publication and date: "In the paper: Section 5.1, Table 4". Everyone sees it, on cards and on the question's own page. Nothing is shown when it is empty. The text is shown as it is: it is a place to look, not a quotation. In edit mode it is shown and cannot be edited.
+
+**Not now.** Adding or editing it by hand; showing it in search, "What changed", emails or the download.
+
+**Checked with** a second test file, `question-extraction/tmp-out/orca-import-sample-where.json`: the first test file plus `where` on every answer. It exists since December 31 (not in git). The import stores 2,263 of them (fewer only by answers that are left out, each with its reason), a second import changes nothing, and the page of `c93` shows "In the paper: Sections 5 and 6, Figure 1, Table 3" on `c93:arxiv-2606.02061`.
+
+**Also in 85e:** the note "AI-written comparison" above a list of later work is too faint to read (`#aaa`); it becomes `#777`.
+
+**In the extractor:** `src/export-orca.js` writes `evidence_anchor` as `where`. This belongs to the extractor phase, with the other new fields.

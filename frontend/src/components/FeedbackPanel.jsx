@@ -21,6 +21,7 @@ const KIND_LABEL = {
   edit_answer: 'Suggested answer change',
   general: 'Comment',
   new_child: 'New sub-question',
+  new_answer: 'Suggested paper',
 };
 
 const STATUS_LABEL = { open: 'Open', incorporated: 'Incorporated', declined: 'Declined' };
@@ -180,6 +181,90 @@ const FeedbackForm = ({ concept, initial, onSubmit, onCancel }) => {
   );
 };
 
+// Phase 86b: "Suggest a paper that answers this." Address and "what does the paper
+// answer?" are required; the rest the owner fills in on accept. A paper already on the
+// question (same trimmed address) cannot be suggested.
+const NewAnswerForm = ({ concept, initial, onSubmit, onCancel }) => {
+  const p = (initial && initial.proposal) || {};
+  const [url, setUrl] = useState(p.url || '');
+  const [whatAnswers, setWhatAnswers] = useState(p.comment || '');
+  const [title, setTitle] = useState(p.title || '');
+  const [publisher, setPublisher] = useState(p.publisher || '');
+  const [date, setDate] = useState(p.publishedOn || '');
+  const [ownerComment, setOwnerComment] = useState((initial && initial.comment) || '');
+  const [isAuthor, setIsAuthor] = useState(!!p.isAuthor);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const answers = concept.answers || [];
+  const dup = url.trim() && answers.some((a) => (a.url || '').trim() === url.trim());
+
+  const submit = async () => {
+    if (busy) return;
+    setError(null);
+    if (!url.trim()) { setError('Enter the paper address.'); return; }
+    if (!whatAnswers.trim()) { setError('Say what the paper answers.'); return; }
+    if (dup) { setError('This paper already answers this question.'); return; }
+    setBusy(true);
+    try {
+      await onSubmit({
+        kind: 'new_answer',
+        comment: ownerComment.trim(),
+        proposal: {
+          url: url.trim(), comment: whatAnswers.trim(),
+          title: title.trim() || undefined, publisher: publisher.trim() || undefined,
+          publishedOn: date || undefined, isAuthor: isAuthor || undefined,
+        },
+      });
+    } catch (err) {
+      setError(err?.response?.data?.error || 'Could not submit');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div style={styles.form}>
+      <label style={styles.fieldLabel}>
+        <span style={styles.fieldLabelText}>Paper address</span>
+        <input type="text" value={url} onChange={(e) => setUrl(e.target.value)} style={styles.input} placeholder="https://..." />
+      </label>
+      {dup && <div style={styles.muted}>This paper already answers this question.</div>}
+      <label style={styles.fieldLabel}>
+        <span style={styles.fieldLabelText}>What does the paper answer?</span>
+        <textarea value={whatAnswers} onChange={(e) => setWhatAnswers(e.target.value)} style={styles.textarea} rows={2} maxLength={2000} />
+      </label>
+      <div style={styles.optionalHint}>The owner fills in what is missing.</div>
+      <label style={styles.fieldLabel}>
+        <span style={styles.fieldLabelText}>Title (optional)</span>
+        <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} style={styles.input} maxLength={255} />
+      </label>
+      <label style={styles.fieldLabel}>
+        <span style={styles.fieldLabelText}>Published in (optional)</span>
+        <input type="text" value={publisher} onChange={(e) => setPublisher(e.target.value)} style={styles.input} placeholder="Journal, book, or outlet" maxLength={200} />
+      </label>
+      <label style={styles.fieldLabel}>
+        <span style={styles.fieldLabelText}>Publication date (optional)</span>
+        <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={styles.dateInput} />
+      </label>
+      <label style={styles.fieldLabel}>
+        <span style={styles.fieldLabelText}>A comment for the owner (optional)</span>
+        <textarea value={ownerComment} onChange={(e) => setOwnerComment(e.target.value)} style={styles.textarea} rows={2} maxLength={2000} />
+      </label>
+      <label style={styles.checkboxLabel}>
+        <input type="checkbox" checked={isAuthor} onChange={(e) => setIsAuthor(e.target.checked)} style={styles.checkbox} />
+        <span style={styles.checkboxText}>I am an author of this paper</span>
+      </label>
+      {error && <div style={styles.error}>{error}</div>}
+      <div style={styles.formButtons}>
+        <button type="button" onClick={submit} disabled={busy || dup} style={styles.primaryBtn}>
+          {busy ? 'Submitting…' : (initial ? 'Save' : 'Suggest this paper')}
+        </button>
+        <button type="button" onClick={onCancel} disabled={busy} style={styles.cancelBtn}>Cancel</button>
+      </div>
+    </div>
+  );
+};
+
 const timeStr = (d) => {
   try { return new Date(d).toLocaleDateString(); } catch { return ''; }
 };
@@ -208,6 +293,7 @@ const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, on
     }
   };
 
+  const EditForm = item.kind === 'new_answer' ? NewAnswerForm : FeedbackForm;
   const vote = () => run(() => feedbackAPI.vote(item.id));
   const del = () => run(() => feedbackAPI.remove(item.id));
   const hide = (hidden) => run(() => feedbackAPI.hide(item.id, hidden));
@@ -278,7 +364,7 @@ const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, on
       </div>
 
       {editing && (
-        <FeedbackForm
+        <EditForm
           concept={{ name: item.snapshot?.questionText, edge_id: null, answers: [] }}
           initial={item}
           onSubmit={async (payload) => {
@@ -376,6 +462,7 @@ const FeedbackPanel = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [showForm, setShowForm] = useState(false);
+  const [showPaper, setShowPaper] = useState(false);
   const reqGen = useRef(0);
 
   const edgeId = concept.edge_id;
@@ -433,13 +520,14 @@ const FeedbackPanel = ({
         </div>
         <div style={styles.subHeader}>Reader feedback</div>
 
-        {/* Suggest a change */}
+        {/* Suggest a change, or suggest a paper that answers this (Phase 86b) */}
         <div style={styles.suggestSection}>
           {isGuest ? (
-            <button type="button" onClick={requestLogin} style={styles.primaryBtn}>Log in to suggest a change</button>
-          ) : !showForm ? (
-            <button type="button" onClick={() => setShowForm(true)} style={styles.primaryBtn}>Suggest a change</button>
-          ) : (
+            <div style={styles.suggestButtons}>
+              <button type="button" onClick={requestLogin} style={styles.primaryBtn}>Suggest a change</button>
+              <button type="button" onClick={requestLogin} style={styles.secondaryBtn}>Suggest a paper that answers this</button>
+            </div>
+          ) : showForm ? (
             <FeedbackForm
               concept={concept}
               onSubmit={async (payload) => {
@@ -449,6 +537,21 @@ const FeedbackPanel = ({
               }}
               onCancel={() => setShowForm(false)}
             />
+          ) : showPaper ? (
+            <NewAnswerForm
+              concept={concept}
+              onSubmit={async (payload) => {
+                await feedbackAPI.create({ edgeId, ...payload });
+                setShowPaper(false);
+                await refresh();
+              }}
+              onCancel={() => setShowPaper(false)}
+            />
+          ) : (
+            <div style={styles.suggestButtons}>
+              <button type="button" onClick={() => setShowForm(true)} style={styles.primaryBtn}>Suggest a change</button>
+              <button type="button" onClick={() => setShowPaper(true)} style={styles.secondaryBtn}>Suggest a paper that answers this</button>
+            </div>
           )}
         </div>
 
@@ -495,6 +598,12 @@ const styles = {
   closeBtn: { fontSize: '16px', color: '#888', border: 'none', background: 'none', cursor: 'pointer', fontFamily: FONT, lineHeight: 1, flexShrink: 0 },
   subHeader: { fontSize: '13px', color: '#888', fontFamily: FONT, marginTop: '2px', marginBottom: '14px' },
   suggestSection: { marginBottom: '18px', borderBottom: '1px solid #e8e4dc', paddingBottom: '16px' },
+  suggestButtons: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
+  secondaryBtn: { fontSize: '13px', color: '#333', cursor: 'pointer', fontFamily: FONT, border: '1px solid #333', background: 'white', padding: '6px 14px', borderRadius: '3px' },
+  optionalHint: { fontSize: '12px', color: '#888', fontFamily: FONT },
+  checkboxLabel: { display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', marginTop: '2px' },
+  checkbox: { marginTop: '3px', flexShrink: 0 },
+  checkboxText: { fontSize: '13px', color: '#555', fontFamily: FONT },
   form: { display: 'flex', flexDirection: 'column', gap: '8px' },
   fieldLabel: { display: 'flex', flexDirection: 'column', gap: '3px' },
   fieldLabelText: { fontSize: '12px', color: '#666', fontFamily: FONT },

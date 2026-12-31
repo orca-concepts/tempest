@@ -23,6 +23,7 @@ const KIND_LABEL = {
   edit_answer: 'Answer change',
   new_child: 'New question',
   general: 'Comment',
+  new_answer: 'Paper',
 };
 const FILTERS = [
   { key: 'open', label: 'Open' },
@@ -33,21 +34,8 @@ const FILTERS = [
 
 const timeStr = (d) => { try { return new Date(d).toLocaleDateString(); } catch { return ''; } };
 
-// Read-only view of a suggested-question tree (new_child), so the owner sees what
-// was suggested in the inbox.
-const NodeView = ({ node, depth }) => (
-  <div style={{ marginLeft: depth > 0 ? 16 : 0, marginTop: '4px' }}>
-    <div style={styles.nodeName}>{node.name}</div>
-    {node.answer && (
-      <div style={styles.nodeAnswer}>
-        <a href={node.answer.url} target="_blank" rel="noopener noreferrer" style={styles.nodeAnswerTitle}>{node.answer.title || node.answer.url}</a>
-        {node.answer.publishedOn && <span style={styles.nodeAnswerDate}>{node.answer.publishedOn}</span>}
-      </div>
-    )}
-    {node.answer && node.answer.comment && <LinkifiedText text={node.answer.comment} lines={3} style={styles.nodeAnswerComment} />}
-    {(node.children || []).map((c) => <NodeView key={c.id} node={c} depth={depth + 1} />)}
-  </div>
-);
+// New questions suggested for the community's root list, not below a question.
+const atTop = (item) => item.kind === 'new_child' && !!item.nav && item.nav.parentEdgeId === null;
 
 const FeedbackInboxOverlay = ({ communityId, onBack, onNavigate, onAccepted }) => {
   const [data, setData] = useState(null);
@@ -250,19 +238,13 @@ const FeedbackInboxOverlay = ({ communityId, onBack, onNavigate, onAccepted }) =
                   <div style={styles.aboutWrap}>
                     <div style={styles.aboutLabel}>
                       {item.kind === 'edit_answer' ? `On “${item.snapshot?.answer?.title || item.snapshot?.answer?.url || 'an answer'}”, an answer to`
-                        : item.kind === 'new_child' ? 'Under' : 'About'}
+                        : item.kind === 'new_child' ? (atTop(item) ? 'At the top of the graph' : 'Under') : item.kind === 'new_answer' ? 'For' : 'About'}
                     </div>
-                    <div style={styles.about}>{item.snapshot?.questionText || '(unknown)'}</div>
+                    {!atTop(item) && <div style={styles.about}>{item.snapshot?.questionText || '(unknown)'}</div>}
                   </div>
                 )}
+                {item.kind === 'new_child' && (item.nodes || []).length > 0 && <div style={styles.aboutLabel}>Suggested</div>}
                 <FeedbackChange item={item} />
-
-                {item.kind === 'new_child' && (item.nodes || []).length > 0 && (
-                  <div>
-                    <div style={styles.aboutLabel}>Suggested</div>
-                    {item.nodes.map((n) => <NodeView key={n.id} node={n} depth={0} />)}
-                  </div>
-                )}
 
                 {item.comment && <div style={styles.said}><LinkifiedText text={item.comment} lines={4} style={styles.comment} /></div>}
 

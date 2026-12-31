@@ -1655,41 +1655,18 @@ const votesController = {
       let result;
       try {
         await client.query('BEGIN');
-        result = await client.query(
-          `INSERT INTO concept_links (edge_id, url, title, added_by, comment, published_on, publisher)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id, edge_id, url, title, added_by, created_at, comment, updated_at,
-                     to_char(published_on, 'YYYY-MM-DD') AS published_on, publisher`,
-          [edgeId, trimmedUrl, resolvedTitle, userId, trimmedComment, resolvedPublishedOn, resolvedPublisher]
-        );
-
-        // Auto-upvote the link by the person who added it â€” but NOT in curated
-        // communities, where links are answers and voting is disabled entirely.
-        if (!isCurated) {
-          await client.query(
-            `INSERT INTO concept_link_votes (user_id, concept_link_id)
-             VALUES ($1, $2)
-             ON CONFLICT (user_id, concept_link_id) DO NOTHING`,
-            [userId, result.rows[0].id]
-          );
-        }
-
-        // Phase 78a: answer_added (curated only). Rule 7 — a new answer carries its
-        // (empty) tags. change_events.path = graph_path || child_id.
-        if (isCurated) {
-          const eRow = (await client.query(
-            'SELECT e.graph_path, e.child_id, c.name FROM edges e JOIN concepts c ON c.id = e.child_id WHERE e.id = $1',
-            [edgeId]
-          )).rows[0];
-          const row = result.rows[0];
-          const rec = changeHistory.startBatch(client, { communityId: community.id, userId, source: 'user', action: 'add_answer' });
-          rec.add({
-            kind: 'answer_added', conceptId: eRow.child_id, edgeId, linkId: row.id,
-            path: [...(eRow.graph_path || []), eRow.child_id], questionText: eRow.name,
-            after: { url: row.url, title: row.title, comment: row.comment, publishedOn: row.published_on, publisher: row.publisher, tags: [] },
-          });
-          await rec.flush();
-        }
+        // Phase 86b: the INSERT, auto-upvote and (curated) answer_added recording now
+        // live in applyEdits.applyAddAnswer, shared with the feedback "Accept" endpoint.
+        // Behaviour is unchanged: curated → record (one 'add_answer' batch), no vote;
+        // open → the adder's upvote, no record.
+        const rec = isCurated ? changeHistory.startBatch(client, { communityId: community.id, userId, source: 'user', action: 'add_answer' }) : null;
+        const added = await applyEdits.applyAddAnswer(client, rec, {
+          edgeId, isCurated, userId,
+          url: trimmedUrl, title: resolvedTitle, comment: trimmedComment,
+          publishedOn: resolvedPublishedOn, publisher: resolvedPublisher,
+        });
+        result = { rows: [added.row] };
+        if (rec) await rec.flush();
         await client.query('COMMIT');
       } catch (e) {
         await client.query('ROLLBACK');

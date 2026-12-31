@@ -4,6 +4,7 @@ import { feedbackAPI } from '../services/api';
 import LinkifiedText from './LinkifiedText';
 import OrcidBadge from './OrcidBadge';
 import FeedbackDecision from './FeedbackDecision';
+import FeedbackChange from './FeedbackChange';
 
 // Phase 72e-2: page-level reader feedback for a curated page — branch (new_child)
 // suggestions. A modal overlay (Escape closes, portal to body so it stacks above
@@ -44,6 +45,7 @@ const toPayload = (nodes) => nodes.map((n) => {
     out.answer = {
       url: n.answer.url.trim(),
       title: n.answer.title ? n.answer.title.trim() : undefined,
+      publisher: n.answer.publisher ? n.answer.publisher.trim() : undefined,
       publishedOn: n.answer.publishedOn || undefined,
       comment: n.answer.comment ? n.answer.comment.trim() : undefined,
     };
@@ -55,7 +57,7 @@ const toPayload = (nodes) => nodes.map((n) => {
 const toDraft = (nodes) => (nodes || []).map((n) => ({
   name: n.name || '',
   answer: n.answer ? {
-    url: n.answer.url || '', title: n.answer.title || '',
+    url: n.answer.url || '', title: n.answer.title || '', publisher: n.answer.publisher || '',
     publishedOn: n.answer.publishedOn || '', comment: n.answer.comment || '',
   } : null,
   children: toDraft(n.children),
@@ -67,7 +69,7 @@ const NodeEditor = ({ node, path, onChange, onRemove, depth }) => {
     onChange((prev) => updateAt(prev, path, (n) => ({ ...n, answer: { ...(n.answer || {}), [field]: value } })));
   const addChild = () => onChange((prev) => updateAt(prev, path, (n) => ({ ...n, children: [...n.children, emptyNode()] })));
   const toggleAnswer = () =>
-    onChange((prev) => updateAt(prev, path, (n) => ({ ...n, answer: n.answer ? null : { url: '', title: '', publishedOn: '', comment: '' } })));
+    onChange((prev) => updateAt(prev, path, (n) => ({ ...n, answer: n.answer ? null : { url: '', title: '', publisher: '', publishedOn: '', comment: '' } })));
 
   return (
     <div style={{ ...styles.nodeEditor, marginLeft: depth > 0 ? 16 : 0 }}>
@@ -90,6 +92,7 @@ const NodeEditor = ({ node, path, onChange, onRemove, depth }) => {
         <div style={styles.answerFields}>
           <input type="text" value={node.answer.url} onChange={(e) => setAnswer('url', e.target.value)} placeholder="Answer URL (https://…)" style={styles.input} />
           <input type="text" value={node.answer.title} onChange={(e) => setAnswer('title', e.target.value)} placeholder="Answer title (optional)" style={styles.input} maxLength={255} />
+          <input type="text" value={node.answer.publisher || ''} onChange={(e) => setAnswer('publisher', e.target.value)} placeholder="Published in (optional)" style={styles.input} maxLength={200} />
           <input type="date" value={node.answer.publishedOn} onChange={(e) => setAnswer('publishedOn', e.target.value)} style={styles.dateInput} />
           <textarea value={node.answer.comment} onChange={(e) => setAnswer('comment', e.target.value)} placeholder="Answer comment (optional)" style={styles.textarea} rows={2} maxLength={2000} />
         </div>
@@ -153,28 +156,6 @@ const BranchBuilder = ({ initialNodes, initialComment, onSubmit, onCancel, submi
 
 const hasEmptyName = (node) => !node.name.trim() || node.children.some(hasEmptyName);
 
-// ─── Display of a submitted branch's nodes ──────────────────────────────────
-const NodeView = ({ node, depth }) => (
-  <div style={{ ...styles.nodeView, marginLeft: depth > 0 ? 16 : 0 }}>
-    <div style={styles.nodeViewName}>{node.name}</div>
-    {node.answer && (
-      <div style={styles.answerView}>
-        <span style={styles.answerIcon}>{'↗'}</span>
-        <div style={styles.answerBody}>
-          <div style={styles.answerTitleRow}>
-            <a href={node.answer.url} target="_blank" rel="noopener noreferrer" style={styles.answerTitle} title={node.answer.url}>
-              {node.answer.title || node.answer.url}
-            </a>
-            {node.answer.publishedOn && <span style={styles.answerDate}>{node.answer.publishedOn}</span>}
-          </div>
-          {node.answer.comment && <LinkifiedText text={node.answer.comment} lines={2} style={styles.answerComment} />}
-        </div>
-      </div>
-    )}
-    {(node.children || []).map((c) => <NodeView key={c.id} node={c} depth={depth + 1} />)}
-  </div>
-);
-
 const timeStr = (d) => { try { return new Date(d).toLocaleDateString(); } catch { return ''; } };
 
 const BranchItem = ({ item, isOwner, canModerate, onChanged, onPageRefresh, onAccepted, isGuest, onRequestLogin, onStale }) => {
@@ -231,7 +212,7 @@ const BranchItem = ({ item, isOwner, canModerate, onChanged, onPageRefresh, onAc
       </div>
 
       <div style={styles.nodesWrap}>
-        {(item.nodes || []).map((n) => <NodeView key={n.id} node={n} depth={0} />)}
+        <FeedbackChange item={item} />
       </div>
 
       {item.comment && <LinkifiedText text={item.comment} lines={6} style={styles.comment} />}

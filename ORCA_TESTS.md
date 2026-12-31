@@ -2670,12 +2670,15 @@ the importer, the Terms, the Privacy Policy or InfoPage.
   lists the `accept_feedback` batch
 
 ### 86a-4 — Interface (build + browser)
-- [ ] `components/FeedbackDecision.jsx` (with `utils/wordDiff.js`) shows the block in the
-  inbox, a card's panel and a page's panel: Now / Suggested with changed words
-  underlined (not coloured), only the differing answer fields, the special-case notes,
-  the affirmation when the address changes, and Accept / Decline / Mark incorporated /
-  Reply / (inbox) Open the question; after a decision the item stays and says what
-  happened
+- [ ] `components/FeedbackChange.jsx` (with `utils/wordDiff.js`) shows what would change,
+  the same for owners and readers: Now / Suggested with changed words underlined (not
+  coloured) for an owner, Before / Suggested for a reader or a decided item, only the
+  answer fields that differ from the snapshot, and the special-case notes. Used in the
+  inbox and both panels
+- [ ] `components/FeedbackDecision.jsx` shows the owner's buttons in the inbox, a card's
+  panel and a page's panel: the affirmation when the address changes, and Accept /
+  Decline / Mark incorporated / Reply / (inbox) Open the question; after a decision the
+  item stays and says what happened
 - [ ] The affirmation sentence is one shared constant (`LINK_AFFIRMATION`) used by
   `CardAnswerSection`, `CardLinksSection` and `FeedbackDecision`
 - [ ] For everyone, an answer suggestion lists only the fields that differ from the
@@ -2684,5 +2687,83 @@ the importer, the Terms, the Privacy Policy or InfoPage.
   rename-by-hand signal); leaving the inbox shows the changed page; all controls are
   `<button>`s, inline styles with explicit fontFamily, no colored buttons, emoji or
   italics; `npm run build` passes
+
+## Phase 86b — Suggest a paper, accept papers and new questions
+
+Scripted API coverage lives in `backend/phase86b-test.js` (71 checks, all passing),
+which spawns its OWN backend (`phase86b-launch.js`, stubbing Safe Browsing + the OG
+title fetch and neutralising the per-user/IP limiters) on PORT 5094, builds throwaway
+users/communities/graphs with real question/answer text from
+`..\question-extraction\tmp-out\orca-import-sample.json`, drives the HTTP endpoints,
+and cleans up every row. Re-run: `node phase86b-test.js` (5094 free; dev DB migrated).
+Owner-only; curated communities only. The phase73 (49), 75c (30), 77 (46), 78a (57),
+78b (47), 74c, 75b, 79a, 80b, 80c, 82, 84, 85a, 85b, 85d, 85e, 86a and security suites
+and `frontend/ npm run build` still pass.
+
+### 86b-1 — Schema and shared write core
+- [ ] `npm run migrate` runs twice cleanly; `feedback_items`' kind CHECK allows
+  `new_answer` and every kind already present in rows (the live table's older, wider
+  check is not narrowed); `feedback_suggested_nodes` has `answer_publisher VARCHAR(200)`
+- [ ] `utils/applyEdits.js` gains `applyAddAnswer`, `applyCreateChild`, `applyCreateRoot`
+  — the locked write-and-record core of adding an answer, a child question and a root
+  question, each taking the caller's client and a `recorder` (so several adds share one
+  batch). `addWebLink`, `createChildConcept` and `createRootConcept` call them and behave
+  exactly as before (open communities too); the phase73/75c/77/78a/78b/security suites
+  pass unchanged
+
+### 86b-2 — `new_answer`: a paper that answers the question
+- [ ] A reader can suggest a paper (kind `new_answer`, proposal `{ url, comment, title?,
+  publishedOn?, publisher?, isAuthor? }`): address and comment required, the rest
+  optional; the URL rides Safe Browsing. A paper already on the question (same trimmed
+  address) → 409 `already_answers`, and the card form says so and does not post
+- [ ] An owner accepts (403 `curated_owner_only` for a reader, a contributor and the site
+  admin who is not an owner; 401 for a guest): the paper becomes an answer owned by the
+  accepting owner, one `answer_added` event in one `accept_feedback` batch, the item
+  `incorporated` with `applied_at`/`applied_batch_id`; the same paper added by hand
+  records the same event. Accept without the affirmation → 400 `affirm_required`
+- [ ] A paper with only an address and comment: accept without the date/venue → 400
+  `fields_missing`; with them filled in (`filled.answer = { publishedOn, publisher }`) it
+  is added; a missing title is fetched from the page
+- [ ] A paper added between suggesting and accepting is not added a second time (the plan
+  says already there; a tx race says `changed_meanwhile`)
+
+### 86b-3 — New questions (`new_child`): accept a branch
+- [ ] A branch of three levels with two answers is added in one `accept_feedback` batch
+  (3 `question_added` + 2 `answer_added`), each question at the right path, each answer on
+  the right question; on the community root list too (new roots; response `rootList`)
+- [ ] The spec's table: a question already on the page (`here`) is reused, its answer and
+  sub-questions go below the existing one and it is not added again; one deleted there
+  before (`restored`) is brought back; one that stands elsewhere → blocked
+  `exists_elsewhere`; the same question twice → blocked `suggested_twice`; a legally-held
+  question → blocked `legal_hold`; all of it already there → action `done`, `alreadyThere`
+- [ ] A failure at the last question of a branch rolls the whole accept back (nothing
+  added, the suggestion stays open); two owners accepting at once → one 200, one 409, one
+  batch; the same address twice in one suggestion is checked and fetched once (both added)
+- [ ] `planDecisions` runs the same number of queries for an inbox of 1 and of 30 items;
+  `needs` and `state` appear in no response to a reader, a contributor or a guest
+
+### 86b-4 — The importer must not add the same paper twice
+- [ ] Importing the sample without two answers, adding those two papers by hand with other
+  comments, then importing the whole file: each file answer CONNECTS to the existing one
+  (mapped to its link id), Orca's wording stays, the file's tags/links apply, it counts as
+  kept ("already added in Orca") with no conflict and no second copy; the same file again
+  changes nothing; after the owner deletes one, a re-import leaves it deleted
+
+### 86b-5 — Interface (build + browser)
+- [ ] `FeedbackChange.jsx` renders a suggested paper (`new_answer`: title linked, venue ·
+  date, comment, author note) and a branch's suggested questions (`new_child`) as a tree
+  with per-node state notes ("Already here", "This was removed here before…", "already in
+  the graph under another question") from the owner's decision — one component for the
+  inbox and the page panel (the duplicate `NodeView`s removed)
+- [ ] `FeedbackDecision.jsx` shows, for an add, the fields still needed ("Published in,
+  needed to accept" / "Publication date, needed to accept"), the affirmation once, Accept,
+  and the message afterwards ("Accepted. The paper was added…" / "Accepted. N questions
+  and M answers were added…")
+- [ ] `FeedbackPanel.jsx` has a second button, "Suggest a paper that answers this" (guests
+  are sent to log in), opening a form (address, "What does the paper answer?", optional
+  title / Published in / date / a comment for the owner, an "I am an author" tick)
+- [ ] `PageFeedbackPanel.jsx`'s branch answer editor has a "Published in" field (stored on
+  `feedback_suggested_nodes.answer_publisher`); the page behind reloads in place after an
+  accept, including the root list; `npm run build` passes
 
 **END OF TESTING CHECKLIST**

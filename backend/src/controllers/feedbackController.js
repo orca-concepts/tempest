@@ -18,9 +18,13 @@ const communityAccess = require('../utils/communityAccess');
 const safeBrowsing = require('../utils/safeBrowsing');
 const applyEdits = require('../utils/applyEdits');
 const feedbackPlan = require('../utils/feedbackPlan');
+const changeHistory = require('../utils/changeHistory');
+const { fetchOgTitle } = require('../utils/ogTitleFetcher');
 
 const KINDS = new Set([
   'edit_question', 'edit_answer', 'new_child', 'general',
+  // Phase 86b: a reader suggests a paper that answers the card's question.
+  'new_answer',
 ]);
 const STATUSES = new Set(['open', 'incorporated', 'declined']);
 const MAX_COMMENT = 2000;
@@ -117,6 +121,41 @@ async function buildProposal(kind, proposalInput, userId) {
     if (!any) return { ok: false, status: 400, code: 'empty_proposal', error: 'Suggest at least one change to the answer.' };
     return { ok: true, proposal: p };
   }
+  if (kind === 'new_answer') {
+    // Phase 86b: "a paper that answers this question." Address and comment ("what does
+    // the paper answer?") are required; title / "Published in" / date are optional and
+    // the owner fills what is missing when accepting. isAuthor is the reader's claim.
+    const url = (src.url == null ? '' : String(src.url)).trim();
+    if (!url) return { ok: false, status: 400, code: 'url_required', error: 'A paper address is required.' };
+    if (!/^https?:\/\/.+/i.test(url)) return { ok: false, status: 400, code: 'invalid_url', error: 'URL must start with http:// or https://' };
+    if (url.length > 2048) return { ok: false, status: 400, code: 'invalid_url', error: 'URL is too long (max 2048 characters).' };
+    const sb = await safeBrowsing.checkUrl(url);
+    if (!sb.safe) {
+      const urlHash = crypto.createHash('sha256').update(url.toLowerCase()).digest('hex');
+      await pool.query(
+        `INSERT INTO safe_browsing_rejections (attempted_by_user_id, url_hash, threat_types, source) VALUES ($1, $2, $3, $4)`,
+        [userId, urlHash, sb.threats, 'feedback']
+      );
+      return { ok: false, status: 403, code: 'unsafe_url', error: 'This URL was flagged by Google Safe Browsing and cannot be posted.' };
+    }
+    const comment = (src.comment == null ? '' : String(src.comment)).trim();
+    if (!comment) return { ok: false, status: 400, code: 'comment_required', error: 'Say what the paper answers.' };
+    if (comment.length > MAX_COMMENT) return { ok: false, status: 400, code: 'comment_too_long', error: `Comment is too long (max ${MAX_COMMENT} characters).` };
+    const p = { url, comment };
+    if (src.title !== undefined && String(src.title).trim() !== '') p.title = String(src.title).trim().substring(0, 255);
+    if (src.publishedOn !== undefined && String(src.publishedOn).trim() !== '') {
+      const v = validatePublishedOn(String(src.publishedOn).trim());
+      if (!v.ok) return { ok: false, status: 400, code: 'invalid_published_on', error: v.error };
+      p.publishedOn = v.value;
+    }
+    if (src.publisher !== undefined && String(src.publisher).trim() !== '') {
+      const venue = String(src.publisher).trim();
+      if (venue.length > 200) return { ok: false, status: 400, code: 'publisher_too_long', error: 'Publication venue is too long (max 200 characters).' };
+      p.publisher = venue;
+    }
+    if (src.isAuthor === true || src.isAuthor === 'true') p.isAuthor = true;
+    return { ok: true, proposal: p };
+  }
   return { ok: true, proposal: null };
 }
 
@@ -175,6 +214,9 @@ async function validateSuggestedNodes(nodes, userId) {
         if (ans.title != null && String(ans.title).length > 255) {
           return { ok: false, status: 400, code: 'title_too_long', error: 'An answer title is too long (max 255 characters).' };
         }
+        if (ans.publisher != null && String(ans.publisher).trim().length > 200) {
+          return { ok: false, status: 400, code: 'publisher_too_long', error: 'A publication venue is too long (max 200 characters).' };
+        }
       }
       const r = await walk(node.children);
       if (!r.ok) return r;
@@ -199,11 +241,13 @@ async function insertSuggestedNodes(client, feedbackId, nodes, parentNodeId) {
     const title = hasUrl && ans.title != null && String(ans.title).trim() !== '' ? String(ans.title).trim().substring(0, 255) : null;
     const publishedOn = hasUrl && ans.publishedOn != null && String(ans.publishedOn).trim() !== '' ? String(ans.publishedOn).trim() : null;
     const comment = hasUrl && ans.comment != null && String(ans.comment).trim() !== '' ? String(ans.comment).trim().substring(0, MAX_COMMENT) : null;
+    // Phase 86b: optional "Published in" venue on a suggested answer.
+    const publisher = hasUrl && ans.publisher != null && String(ans.publisher).trim() !== '' ? String(ans.publisher).trim().substring(0, 200) : null;
     const inserted = await client.query(
       `INSERT INTO feedback_suggested_nodes
-         (feedback_id, parent_node_id, name, answer_url, answer_title, answer_published_on, answer_comment, position)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [feedbackId, parentNodeId, name, url, title, publishedOn, comment, position]
+         (feedback_id, parent_node_id, name, answer_url, answer_title, answer_published_on, answer_comment, answer_publisher, position)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [feedbackId, parentNodeId, name, url, title, publishedOn, comment, publisher, position]
     );
     position += 1;
     await insertSuggestedNodes(client, feedbackId, node.children, inserted.rows[0].id);
@@ -218,7 +262,7 @@ async function loadSuggestedNodesByItem(itemIds) {
   const r = await pool.query(
     `SELECT id, feedback_id, parent_node_id, name, answer_url, answer_title,
             to_char(answer_published_on, 'YYYY-MM-DD') AS answer_published_on,
-            answer_comment, position
+            answer_comment, answer_publisher, position
        FROM feedback_suggested_nodes
       WHERE feedback_id = ANY($1::int[])
       ORDER BY position ASC, id ASC`,
@@ -237,7 +281,7 @@ async function loadSuggestedNodesByItem(itemIds) {
         id: row.id,
         name: row.name,
         answer: row.answer_url
-          ? { url: row.answer_url, title: row.answer_title, publishedOn: row.answer_published_on, comment: row.answer_comment }
+          ? { url: row.answer_url, title: row.answer_title, publishedOn: row.answer_published_on, comment: row.answer_comment, publisher: row.answer_publisher }
           : null,
         children: [],
       });
@@ -394,11 +438,77 @@ async function decisionsForOwner(rows, isCommunityOwner) {
   const out = new Map();
   if (!isCommunityOwner) return out;
   const open = rows.filter((r) => r.status === 'open' && !r._removed
-    && (r.kind === 'edit_question' || r.kind === 'edit_answer' || r.kind === 'general' || r.kind === 'new_child'));
+    && (r.kind === 'edit_question' || r.kind === 'edit_answer' || r.kind === 'general' || r.kind === 'new_child' || r.kind === 'new_answer'));
   if (open.length === 0) return out;
   const plans = await feedbackPlan.planDecisions(open);
   for (const r of open) if (plans.has(r.id)) out.set(r.id, plans.get(r.id));
   return out;
+}
+
+// Phase 86b: add a suggested-question tree (new_child) during Accept, inside the
+// caller's transaction. Every write+record goes through applyEdits (one shared
+// recorder → one accept_feedback batch). `placement` = { parentId, graphPath } of the
+// node's edge (root-to-parent inclusive). A question already visible at its placement
+// is reused ("Already here"); a soft-deleted one is restored; otherwise it is created
+// — but a name visible ELSEWHERE in the graph throws `exists_elsewhere` (never a second
+// placement). `answerFor(nodeId)` returns resolved answer fields (or null); an answer
+// already on the edge (same trimmed url) is not added again. `counts` tallies additions.
+async function addSuggestedTree(client, recorder, { nodes, placement, communityId, attributeId, userId, answerFor, counts }) {
+  for (const node of (nodes || [])) {
+    if (!node || !node.name) continue;
+    const name = String(node.name).trim();
+    const isRoot = placement.parentId == null && (placement.graphPath || []).length === 0;
+    const pathLiteral = '{' + (placement.graphPath || []).join(',') + '}';
+
+    const sel = await client.query(
+      `SELECT c.id AS concept_id, c.legal_hold,
+              e.id AS edge_id, e.deleted_at, e.is_hidden
+         FROM concepts c
+         LEFT JOIN edges e ON e.child_id = c.id
+              AND e.parent_id IS NOT DISTINCT FROM $2
+              AND e.graph_path = $3::int[]
+              AND e.attribute_id = $4
+        WHERE c.community_id = $5 AND LOWER(c.name) = LOWER($1)`,
+      [name, placement.parentId, pathLiteral, attributeId, communityId]
+    );
+    let conceptExists = false, conceptLegal = false, edgeId = null, deleted = false, hidden = false, conceptId = null;
+    for (const row of sel.rows) {
+      conceptExists = true; conceptId = row.concept_id; conceptLegal = row.legal_hold;
+      if (row.edge_id != null) { edgeId = row.edge_id; deleted = !!row.deleted_at; hidden = !!row.is_hidden; break; }
+    }
+    if (conceptExists && conceptLegal) throw { code: 'legal_hold' };
+
+    let thisConceptId, thisEdgeId;
+    if (edgeId != null && !deleted && !hidden) {
+      thisConceptId = conceptId; thisEdgeId = edgeId; // reuse — already here
+    } else {
+      if (conceptExists && !(edgeId != null && deleted)) {
+        // No usable edge at this placement; if the name is visible elsewhere, refuse.
+        const vis = await client.query('SELECT 1 FROM edges WHERE child_id = $1 AND is_hidden = false AND deleted_at IS NULL LIMIT 1', [conceptId]);
+        if (vis.rows.length) throw { code: 'exists_elsewhere' };
+      }
+      const created = isRoot
+        ? await applyEdits.applyCreateRoot(client, recorder, { name, attributeId, communityId, isCurated: true, userId })
+        : await applyEdits.applyCreateChild(client, recorder, { name, parentId: placement.parentId, graphPath: placement.graphPath, attributeId, communityId, isCurated: true, userId });
+      if (!created.ok) throw { code: created.code || 'conflict' };
+      thisConceptId = created.concept.id; thisEdgeId = created.edge.id; counts.questions += 1;
+    }
+
+    const ans = answerFor(node.id);
+    if (ans && ans.url) {
+      const present = await client.query('SELECT 1 FROM concept_links WHERE edge_id = $1 AND legal_hold = false AND btrim(url) = btrim($2) LIMIT 1', [thisEdgeId, ans.url]);
+      if (!present.rows.length) {
+        await applyEdits.applyAddAnswer(client, recorder, { edgeId: thisEdgeId, isCurated: true, userId, url: ans.url, title: ans.title, comment: ans.comment, publishedOn: ans.publishedOn, publisher: ans.publisher });
+        counts.answers += 1;
+      }
+    }
+
+    await addSuggestedTree(client, recorder, {
+      nodes: node.children,
+      placement: { parentId: thisConceptId, graphPath: [...(placement.graphPath || []), thisConceptId] },
+      communityId, attributeId, userId, answerFor, counts,
+    });
+  }
 }
 
 const feedbackController = {
@@ -441,7 +551,7 @@ const feedbackController = {
       // Redact snapshots of any item whose referenced answer was legally removed (the
       // card's own question is already not held — we 404 above — but a snapshotted
       // answer may since have been taken down). edge_id is implied by the query.
-      for (const row of itemsResult.rows) row.edge_id = eid;
+      for (const row of itemsResult.rows) { row.edge_id = eid; row.community_id = edge.community_id; }
       await redactRemovedSnapshots(itemsResult.rows);
       const items = shapeItems(itemsResult.rows, { repliesByItem, userId, canModerate, archived });
 
@@ -522,6 +632,18 @@ const feedbackController = {
 
       const prop = await buildProposal(kind, proposal, userId);
       if (!prop.ok) return res.status(prop.status).json({ error: prop.error, code: prop.code });
+
+      // Phase 86b: a "paper that answers this" suggestion is pointless if the paper is
+      // already an answer here (same trimmed address) — do not post it.
+      if (kind === 'new_answer') {
+        const dup = await pool.query(
+          'SELECT 1 FROM concept_links WHERE edge_id = $1 AND legal_hold = false AND btrim(url) = btrim($2) LIMIT 1',
+          [eid, prop.proposal.url]
+        );
+        if (dup.rows.length > 0) {
+          return res.status(409).json({ error: 'This paper already answers this question.', code: 'already_answers' });
+        }
+      }
 
       const inserted = await pool.query(
         `INSERT INTO feedback_items
@@ -667,12 +789,14 @@ const feedbackController = {
       const repliesByItem = await loadRepliesByItem(itemIds);
       const nodesByItem = await loadSuggestedNodesByItem(itemIds);
       // Redact snapshots for a legally-removed parent question / referenced answer.
-      for (const row of itemsResult.rows) row.edge_id = hasParent ? parentEdgeId : null;
+      for (const row of itemsResult.rows) { row.edge_id = hasParent ? parentEdgeId : null; row.community_id = cid; }
       await redactRemovedSnapshots(itemsResult.rows);
       const items = shapeItems(itemsResult.rows, { repliesByItem, nodesByItem, userId, canModerate, archived });
 
-      // Phase 86a: owner `decision` on open items (new_child suggestions plan to
-      // 'done' — Accept for those is 86b).
+      // Phase 86b: the plan for a branch suggestion needs its suggested-question tree.
+      for (const row of itemsResult.rows) if (row.kind === 'new_child') row._nodes = nodesByItem.get(row.id) || [];
+      // Phase 86a/86b: owner `decision` on open items (branch suggestions and papers
+      // now plan to Accept).
       const decisions = archived ? new Map() : await decisionsForOwner(itemsResult.rows, isCommunityOwner);
       for (const item of items) if (decisions.has(item.id)) item.decision = decisions.get(item.id);
 
@@ -732,6 +856,8 @@ const feedbackController = {
       const nodesByItem = await loadSuggestedNodesByItem(newChildIds);
       const decisions = new Map();
       const openForDecision = result.rows.filter((r) => !r.deleted_at && r.status === 'open' && !r._removed);
+      // Phase 86b: the plan needs each row's community and (for a branch) its tree.
+      for (const row of openForDecision) { row.community_id = cid; if (row.kind === 'new_child') row._nodes = nodesByItem.get(row.id) || []; }
       if (openForDecision.length) {
         const plans = await feedbackPlan.planDecisions(openForDecision);
         for (const r of openForDecision) if (plans.has(r.id)) decisions.set(r.id, plans.get(r.id));
@@ -943,7 +1069,7 @@ const feedbackController = {
         if (item.kind === 'general' && !c) return res.status(400).json({ error: 'A comment is required.', code: 'comment_required' });
         sets.push(`comment = $${i++}`); vals.push(c || null);
       }
-      if (proposal !== undefined && (item.kind === 'edit_question' || item.kind === 'edit_answer')) {
+      if (proposal !== undefined && (item.kind === 'edit_question' || item.kind === 'edit_answer' || item.kind === 'new_answer')) {
         const prop = await buildProposal(item.kind, proposal, userId);
         if (!prop.ok) return res.status(prop.status).json({ error: prop.error, code: prop.code });
         sets.push(`proposal = $${i++}`); vals.push(prop.proposal ? JSON.stringify(prop.proposal) : null);
@@ -1155,12 +1281,12 @@ const feedbackController = {
       const id = parseInt(req.params.id, 10);
       if (!id || isNaN(id)) return res.status(400).json({ error: 'Invalid id' });
       const userId = req.user.userId;
-      const { seen, affirmed, reply } = req.body;
+      const { seen, affirmed, reply, filled } = req.body;
 
       const r = await pool.query(
         `SELECT fi.id, fi.community_id, fi.edge_id, fi.kind, fi.target_link_id,
                 fi.proposal, fi.snapshot, fi.status, fi.is_hidden,
-                e.child_id, e.deleted_at
+                e.child_id, e.graph_path, e.attribute_id, e.deleted_at
            FROM feedback_items fi
            LEFT JOIN edges e ON e.id = fi.edge_id
           WHERE fi.id = $1`,
@@ -1173,7 +1299,8 @@ const feedbackController = {
       if (!(await communityAccess.isOwner(item.community_id, userId))) {
         return res.status(403).json({ error: 'Only community owners can accept a suggestion.', code: 'curated_owner_only' });
       }
-      if (item.kind !== 'edit_question' && item.kind !== 'edit_answer') {
+      const ADDS = item.kind === 'new_answer' || item.kind === 'new_child';
+      if (item.kind !== 'edit_question' && item.kind !== 'edit_answer' && !ADDS) {
         return res.status(400).json({ error: 'There is no change Orca can apply for this suggestion.', code: 'nothing_to_apply' });
       }
       if (item.edge_id != null && item.deleted_at) {
@@ -1182,6 +1309,14 @@ const feedbackController = {
       if (item.is_hidden) return res.status(409).json({ error: 'This suggestion is hidden. Show it again before accepting.', code: 'hidden' });
       if (item.status !== 'open') return res.status(409).json({ error: 'This suggestion is not open.', code: 'not_open' });
 
+      // Phase 86b: a branch suggestion needs its suggested-question tree for the plan
+      // and the add.
+      let suggestedNodes = [];
+      if (item.kind === 'new_child') {
+        suggestedNodes = (await loadSuggestedNodesByItem([id])).get(id) || [];
+        item._nodes = suggestedNodes;
+      }
+
       // Plan — the same code the reads use.
       const plans = await feedbackPlan.planDecisions([item]);
       const plan = plans.get(item.id);
@@ -1189,6 +1324,9 @@ const feedbackController = {
         return res.status(409).json({ error: plan.blocked.message, code: plan.blocked.code });
       }
       if (!plan || plan.action !== 'accept') {
+        // Two owners at the same moment: the other one's change is already in, so say so.
+        const again = await pool.query('SELECT status FROM feedback_items WHERE id = $1', [id]);
+        if (!again.rows[0] || again.rows[0].status !== 'open') return res.status(409).json({ error: 'This suggestion is not open.', code: 'not_open' });
         return res.status(400).json({ error: 'There is nothing to apply.', code: 'nothing_to_apply' });
       }
       if (plan.needsAffirm && !(affirmed === true || affirmed === 'true')) {
@@ -1211,12 +1349,75 @@ const feedbackController = {
         }
       }
 
+      // Phase 86b: resolve the answers an add would create (new_answer: one; new_child:
+      // every node with an answer url), filling in what the owner supplied, checking
+      // what is missing, and doing Safe Browsing + the title fetch once per address,
+      // all before the transaction.
+      let answerEntries = [];
+      const filledObj = (filled && typeof filled === 'object') ? filled : {};
+      if (item.kind === 'new_answer') {
+        const p = item.proposal || {};
+        answerEntries.push({ key: 'answer', nodeId: null, url: String(p.url).trim(), comment: (p.comment != null && String(p.comment).trim()) ? String(p.comment).trim() : null, title: p.title || null, publishedOn: p.publishedOn || null, publisher: p.publisher || null });
+      } else if (item.kind === 'new_child') {
+        const flat = []; const f = (ns) => { for (const n of (ns || [])) { flat.push(n); f(n.children); } }; f(suggestedNodes);
+        for (const n of flat) if (n.answer && n.answer.url) {
+          answerEntries.push({ key: String(n.id), nodeId: n.id, url: String(n.answer.url).trim(), comment: (n.answer.comment != null && String(n.answer.comment).trim()) ? String(n.answer.comment).trim() : null, title: n.answer.title || null, publishedOn: n.answer.publishedOn || null, publisher: n.answer.publisher || null });
+      }
+      }
+      if (ADDS) {
+        // Apply the owner's filled-in values.
+        for (const a of answerEntries) {
+          const fv = filledObj[a.key] || {};
+          if (!a.publishedOn && fv.publishedOn != null && String(fv.publishedOn).trim() !== '') {
+            const v = validatePublishedOn(String(fv.publishedOn).trim());
+            if (!v.ok) return res.status(400).json({ error: v.error, code: 'invalid_published_on' });
+            a.publishedOn = v.value;
+          }
+          if (!a.publisher && fv.publisher != null && String(fv.publisher).trim() !== '') {
+            const s = String(fv.publisher).trim();
+            if (s.length > 200) return res.status(400).json({ error: 'Publication venue is too long (max 200 characters).', code: 'publisher_too_long' });
+            a.publisher = s;
+          }
+          if (!a.title && fv.title != null && String(fv.title).trim() !== '') a.title = String(fv.title).trim().substring(0, 255);
+        }
+        // What the plan said is still required (an answer being added needs a date and
+        // a venue). A missing title is fetched below, not asked for.
+        const missing = [];
+        for (const need of (plan.needs || [])) {
+          const key = need.nodeId == null ? 'answer' : String(need.nodeId);
+          const a = answerEntries.find((x) => x.key === key);
+          for (const field of need.fields) if (!a || !a[field]) missing.push({ key, field });
+        }
+        if (missing.length) return res.status(400).json({ error: 'Some answers still need a publication date and venue.', code: 'fields_missing', missing });
+
+        // Safe Browsing, each address once.
+        const urls = [...new Set(answerEntries.map((a) => a.url))];
+        if (urls.length) {
+          const unsafe = await safeBrowsing.checkUrls(urls);
+          const bad = urls.find((u) => unsafe.has(u));
+          if (bad) {
+            const urlHash = crypto.createHash('sha256').update(bad.toLowerCase()).digest('hex');
+            await pool.query(`INSERT INTO safe_browsing_rejections (attempted_by_user_id, url_hash, threat_types, source) VALUES ($1, $2, $3, $4)`, [userId, urlHash, [], 'feedback']);
+            return res.status(403).json({ error: 'A paper address was flagged by Google Safe Browsing and cannot be posted.', code: 'unsafe_url' });
+          }
+        }
+        // Title fetch (once per address) for answers with no title.
+        const titleByUrl = new Map();
+        for (const a of answerEntries) {
+          if (a.title) continue;
+          if (!titleByUrl.has(a.url)) titleByUrl.set(a.url, (await fetchOgTitle(a.url)) || null);
+          a.title = titleByUrl.get(a.url) || a.url.substring(0, 255);
+        }
+      }
+
       const replyBody = reply != null ? String(reply).trim() : '';
       if (replyBody.length > MAX_COMMENT) return res.status(400).json({ error: `Reply is too long (max ${MAX_COMMENT} characters).`, code: 'body_too_long' });
 
       const seenObj = seen && typeof seen === 'object' ? seen : {};
       const conceptId = item.child_id;
+      const rootList = item.kind === 'new_child' && item.edge_id == null;
       let renamed = null;
+      const added = { questions: 0, answers: 0 };
 
       const client = await pool.connect();
       try {
@@ -1229,7 +1430,44 @@ const feedbackController = {
 
         let batchId = null;
 
-        if (item.kind === 'edit_question') {
+        if (item.kind === 'new_answer' || item.kind === 'new_child') {
+          // One accept_feedback batch covers every question and answer added.
+          const rec = changeHistory.startBatch(client, { communityId: item.community_id, userId, source: 'user', action: 'accept_feedback' });
+          if (item.kind === 'new_answer') {
+            const a = answerEntries[0];
+            // Re-check the paper was not added meanwhile (no second copy).
+            const present = await client.query('SELECT 1 FROM concept_links WHERE edge_id = $1 AND legal_hold = false AND btrim(url) = btrim($2) LIMIT 1', [item.edge_id, a.url]);
+            if (present.rows.length) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'This paper was added a moment ago, so nothing was accepted.', code: 'changed_meanwhile' }); }
+            await applyEdits.applyAddAnswer(client, rec, { edgeId: item.edge_id, isCurated: true, userId, url: a.url, title: a.title, comment: a.comment, publishedOn: a.publishedOn, publisher: a.publisher });
+            added.answers = 1;
+          } else {
+            // Branch of questions. attribute: the parent graph's (page) or 'question'
+            // (root list).
+            let attributeId = item.attribute_id;
+            if (attributeId == null) {
+              const attr = await client.query("SELECT id FROM attributes WHERE name = 'question'");
+              attributeId = attr.rows[0] ? attr.rows[0].id : null;
+            }
+            const base = item.edge_id == null
+              ? { parentId: null, graphPath: [] }
+              : { parentId: item.child_id, graphPath: [...(item.graph_path || []), item.child_id] };
+            const answerFor = (nodeId) => answerEntries.find((x) => x.nodeId === nodeId) || null;
+            try {
+              await addSuggestedTree(client, rec, { nodes: suggestedNodes, placement: base, communityId: item.community_id, attributeId, userId, answerFor, counts: added });
+            } catch (blockErr) {
+              if (blockErr && typeof blockErr.code === 'string') {
+                await client.query('ROLLBACK');
+                const msg = blockErr.code === 'exists_elsewhere' ? 'A suggested question is already in the graph under another question.'
+                  : blockErr.code === 'legal_hold' ? 'This is held for legal reasons.'
+                  : blockErr.code === 'suggested_twice' ? 'A question is suggested twice.'
+                  : 'The graph changed since this was suggested, so nothing was accepted.';
+                return res.status(409).json({ error: msg, code: blockErr.code === 'conflict' ? 'changed_meanwhile' : blockErr.code });
+              }
+              throw blockErr;
+            }
+          }
+          batchId = await rec.flush();
+        } else if (item.kind === 'edit_question') {
           const newName = String(item.proposal.name).trim();
           // Seen check: the live wording must match what the owner saw.
           const liveNameRow = await client.query('SELECT name, legal_hold, community_id FROM concepts WHERE id = $1 FOR UPDATE', [conceptId]);
@@ -1312,7 +1550,7 @@ const feedbackController = {
         client.release();
       }
 
-      res.json({ message: 'Accepted', kind: item.kind, conceptId, renamed });
+      res.json({ message: 'Accepted', kind: item.kind, conceptId, renamed, rootList, added });
     } catch (error) {
       console.error('Error accepting feedback:', error);
       res.status(500).json({ error: 'Internal server error' });

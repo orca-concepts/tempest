@@ -1,12 +1,16 @@
 import React from 'react';
 import { newWords } from '../utils/wordDiff';
+import LinkifiedText from './LinkifiedText';
 
-// Phase 86a: what a suggestion would change, the same in the inbox and in a card's
-// panel, for owners and readers. With an owner's `decision` that has changes, the left
-// side is today's text ("Now"); otherwise (readers, decided items, a suggestion that
-// cannot be accepted) it is the text the suggestion was written against ("Before").
-// New words are underlined, never coloured. `showAnswer` names the answer, where the
-// surroundings do not already do so.
+// Phase 86a/86b: what a suggestion would change or add, the same in the inbox and in a
+// card's or page's panel, for owners and readers.
+//  - edit_question / edit_answer (86a): "Now" vs "Suggested" (owners) or "Before" vs
+//    "Suggested" (readers / decided items); new words underlined.
+//  - new_answer (86b): the suggested paper — title (linked), venue · date, the comment,
+//    and an "author" note.
+//  - new_child (86b): the suggested questions as a tree, each with its state note
+//    ("Already here", "This was removed here before…") when the owner's decision is present. One component for the
+//    inbox and the page panel, so the two never drift.
 const FONT = '"EB Garamond", Georgia, serif';
 const FIELDS = [
   ['title', 'Title'], ['url', 'URL'], ['publisher', 'Published in'], ['publishedOn', 'Date'], ['comment', 'Comment'],
@@ -34,9 +38,89 @@ function changesOf(item) {
   };
 }
 
+// The suggested paper (new_answer).
+const PaperView = ({ proposal }) => {
+  const p = proposal || {};
+  const date = p.publishedOn || null;
+  const venue = p.publisher || null;
+  const line = [venue, date].filter(Boolean).join(' · ');
+  return (
+    <div style={styles.wrap}>
+      <div style={styles.label}>Paper</div>
+      <div style={styles.answerTitleRow}>
+        <a href={p.url} target="_blank" rel="noopener noreferrer" style={styles.answerTitle} title={p.url}>{p.title || p.url}</a>
+        {line && <span style={styles.answerDate}>{line}</span>}
+      </div>
+      {p.comment && <LinkifiedText text={p.comment} lines={4} style={styles.answerComment} />}
+      {p.isAuthor && <div style={styles.note}>Suggested by someone who says they are an author of this paper.</div>}
+    </div>
+  );
+};
+
+// One suggested question in a branch, with its state note (from the owner's decision).
+const STATE_NOTE = {
+  here: 'Already here.',
+  restored: 'This was removed here before. Accepting brings it back.',
+};
+const SuggestedNode = ({ node, depth, states }) => {
+  const state = states ? states[node.id] : null;
+  return (
+    <div style={{ ...styles.nodeView, marginLeft: depth > 0 ? 16 : 0 }}>
+      <div style={styles.nodeName}>{node.name}</div>
+      {state && STATE_NOTE[state] && (
+        <div style={styles.stateNote}>
+          {STATE_NOTE[state]}{state === 'here' && (node.answer || (node.children || []).length > 0) ? ' What is suggested below it is added to the one that is there.' : ''}
+        </div>
+      )}
+      {node.answer && (
+        <div style={styles.answerRow}>
+          <a href={node.answer.url} target="_blank" rel="noopener noreferrer" style={styles.answerTitle} title={node.answer.url}>
+            {node.answer.title || node.answer.url}
+          </a>
+          {[node.answer.publisher, node.answer.publishedOn].filter(Boolean).length > 0 && (
+            <span style={styles.answerDate}>{[node.answer.publisher, node.answer.publishedOn].filter(Boolean).join(' · ')}</span>
+          )}
+        </div>
+      )}
+      {node.answer && node.answer.comment && <LinkifiedText text={node.answer.comment} lines={3} style={styles.answerComment} />}
+      {(node.children || []).map((c) => <SuggestedNode key={c.id} node={c} depth={depth + 1} states={states} />)}
+    </div>
+  );
+};
+
 const FeedbackChange = ({ item, showAnswer = false }) => {
-  if (item.kind !== 'edit_question' && item.kind !== 'edit_answer') return null;
   const d = item.decision;
+
+  if (item.kind === 'new_answer') {
+    const notes = [];
+    if (d) {
+      if (d.alreadyThere) notes.push('This is already in the graph.');
+      if (d.blocked) notes.push(d.blocked.message);
+    }
+    return (
+      <>
+        <PaperView proposal={item.proposal} />
+        {notes.map((n) => <div key={n} style={styles.note}>{n}</div>)}
+      </>
+    );
+  }
+
+  if (item.kind === 'new_child') {
+    const states = d && !d.alreadyThere ? d.states : null;
+    const notes = [];
+    if (d) {
+      if (d.alreadyThere) notes.push('This is already in the graph.');
+      if (d.blocked) notes.push(d.blocked.message);
+    }
+    return (
+      <div style={styles.wrap}>
+        {(item.nodes || []).map((n) => <SuggestedNode key={n.id} node={n} depth={0} states={states} />)}
+        {notes.map((n) => <div key={n} style={styles.note}>{n}</div>)}
+      </div>
+    );
+  }
+
+  if (item.kind !== 'edit_question' && item.kind !== 'edit_answer') return null;
   const { now, list } = changesOf(item);
   const side = now ? 'now' : 'before';
   const ans = (item.snapshot && item.snapshot.answer) || {};
@@ -94,6 +178,14 @@ const styles = {
   text: { fontSize: '15px', color: '#333', fontFamily: FONT, lineHeight: 1.4, overflowWrap: 'anywhere', whiteSpace: 'pre-line' },
   newWord: { textDecoration: 'underline', textDecorationThickness: '2px', textUnderlineOffset: '3px' },
   note: { fontSize: '14px', color: '#555', fontFamily: FONT },
+  stateNote: { fontSize: '13px', color: '#777', fontFamily: FONT, marginTop: '1px' },
+  nodeView: { marginTop: '5px' },
+  nodeName: { fontSize: '15px', color: '#333', fontFamily: FONT, lineHeight: 1.4, overflowWrap: 'anywhere' },
+  answerRow: { display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap', marginTop: '2px', marginLeft: '8px' },
+  answerTitleRow: { display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' },
+  answerTitle: { fontSize: '14px', fontFamily: FONT, color: '#444', textDecoration: 'underline', wordBreak: 'break-word' },
+  answerDate: { fontSize: '12px', color: '#999', fontFamily: FONT, flexShrink: 0 },
+  answerComment: { fontSize: '13px', fontFamily: FONT, color: '#666', lineHeight: 1.4, marginTop: '2px', marginLeft: '8px', overflowWrap: 'anywhere' },
 };
 
 export default FeedbackChange;

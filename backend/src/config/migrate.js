@@ -1268,6 +1268,24 @@ const createTables = async () => {
     await client.query(`ALTER TABLE feedback_items ADD COLUMN IF NOT EXISTS applied_at TIMESTAMP;`);
     await client.query(`ALTER TABLE feedback_items ADD COLUMN IF NOT EXISTS applied_batch_id INTEGER REFERENCES change_batches(id) ON DELETE SET NULL;`);
 
+    // Phase 86b: a reader can suggest "a paper that answers this question" — a new
+    // feedback kind, `new_answer`. Rebuild feedback_items' kind CHECK so it allows
+    // new_answer AND every kind already present in rows (the live table still carries
+    // the older, wider check from before November 8, 2026 — do not narrow it and lose
+    // a retired kind that still sits in a row). Built from a literal list because a
+    // CHECK definition cannot take bound parameters; kinds are escaped defensively.
+    {
+      const base = ['edit_question', 'edit_answer', 'new_child', 'general', 'new_answer'];
+      const existing = (await client.query('SELECT DISTINCT kind FROM feedback_items')).rows.map((r) => r.kind).filter((k) => k != null);
+      const all = [...new Set([...base, ...existing])];
+      const literal = all.map((k) => `'${String(k).replace(/'/g, "''")}'`).join(', ');
+      await client.query('ALTER TABLE feedback_items DROP CONSTRAINT IF EXISTS feedback_items_kind_check');
+      await client.query(`ALTER TABLE feedback_items ADD CONSTRAINT feedback_items_kind_check CHECK (kind IN (${literal}))`);
+    }
+    // Phase 86b: an optional "Published in" venue on a suggested answer inside a
+    // branch suggestion (new_child), mirroring concept_links.publisher.
+    await client.query(`ALTER TABLE feedback_suggested_nodes ADD COLUMN IF NOT EXISTS answer_publisher VARCHAR(200);`);
+
     // ============================================================
     // Phase 85a: links inside the graph, and approaches (colour groups).
     // These reference import_sources, edges and concept_links, so they must come

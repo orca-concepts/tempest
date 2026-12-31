@@ -353,7 +353,12 @@ const AppShell = () => {
     if (info && info.renamed && info.renamed.conceptId != null && info.renamed.name != null) {
       handleConceptRenamed(info.renamed.conceptId, info.renamed.name);
     } else if (info && info.conceptId != null) {
+      // Phase 86b: a new answer or a branch added under a page — reload the page that
+      // shows that question (newName null leaves tab labels alone).
       setRenamedConcept({ conceptId: Number(info.conceptId), newName: null, nonce: Date.now() });
+    } else if (info && info.rootList) {
+      // Phase 86b: a branch added to the community root list — reload the root grid.
+      setRenamedConcept({ conceptId: -1, newName: null, reloadRoots: true, nonce: Date.now() });
     }
   }, [handleConceptRenamed]);
 

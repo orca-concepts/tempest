@@ -204,6 +204,8 @@ const Root = ({
   // (renamed in this or another tab), so its card title updates without a reload.
   useEffect(() => {
     if (!renamedConcept) return;
+    // Phase 86b: a branch accepted onto the root list reloads the grid outright.
+    if (renamedConcept.reloadRoots) { reloadInPlace(); return; }
     const cid = Number(renamedConcept.conceptId);
     if (concepts.some((c) => Number(c.id) === cid)) reloadInPlace();
   }, [renamedConcept]); // eslint-disable-line react-hooks/exhaustive-deps

@@ -1507,114 +1507,31 @@ const conceptsController = {
         return res.status(400).json({ error: 'Invalid attribute on root edge' });
       }
 
+      const isCurated = !!(commModeRow.rows[0] && commModeRow.rows[0].mode === 'curated');
       const client = await pool.connect();
 
       try {
         await client.query('BEGIN');
 
-        let conceptResult = await client.query(
-          'SELECT * FROM concepts WHERE LOWER(name) = LOWER($1) AND community_id = $2',
-          [name, communityId]
-        );
-
-        let conceptId;
-        if (conceptResult.rows.length > 0) {
-          conceptId = conceptResult.rows[0].id;
-          // Security sweep (item 6): never create a new placement of a legally-held
-          // question by reusing its concept row.
-          if (conceptResult.rows[0].legal_hold) {
-            await client.query('ROLLBACK');
-            return res.status(409).json({
-              error: 'A question with that name is held for legal reasons.', code: 'legal_hold'
-            });
-          }
-          if (graphPath.includes(conceptId)) {
-            await client.query('ROLLBACK');
-            return res.status(400).json({
-              error: 'Cannot add concept: would create a cycle in the graph'
-            });
-          }
-        } else {
-          conceptResult = await client.query(
-            'INSERT INTO concepts (name, created_by, community_id) VALUES ($1, $2, $3) RETURNING *',
-            [name, req.user.userId, communityId]
-          );
-          conceptId = conceptResult.rows[0].id;
-        }
-
-        const existingEdge = await client.query(
-          'SELECT * FROM edges WHERE parent_id = $1 AND child_id = $2 AND graph_path = $3 AND attribute_id = $4',
-          [parentId, conceptId, graphPath, attributeId]
-        );
-
-        if (existingEdge.rows.length > 0) {
-          // Phase 72c-1: re-adding a soft-deleted question under the same
-          // parent+path restores just that one edge (not its former subtree),
-          // rather than colliding with the unique constraint.
-          if (existingEdge.rows[0].deleted_at) {
-            const restored = await client.query(
-              `UPDATE edges
-                  SET deleted_at = NULL, deleted_by = NULL, delete_batch_id = NULL, is_hidden = false
-                WHERE id = $1
-                RETURNING *`,
-              [existingEdge.rows[0].id]
-            );
-            // Phase 78a: record a question_restored (curated only). change_events.path
-            // is root-to-this-question inclusive (graph_path || child_id).
-            if (commModeRow.rows[0] && commModeRow.rows[0].mode === 'curated') {
-              const qText = conceptResult.rows[0].name;
-              // Rule: a restored question brings back its tags, raised-by and own
-              // answers (read after the edge is un-hidden above).
-              const payload = await changeHistory.restoredPayload(client, existingEdge.rows[0].id, conceptId);
-              const rec = changeHistory.startBatch(client, { communityId, userId: req.user.userId, source: 'user', action: 'add_question' });
-              rec.add({ kind: 'question_restored', conceptId, edgeId: existingEdge.rows[0].id, path: [...graphPath, conceptId], questionText: qText, after: payload });
-              await rec.flush();
-            }
-            await client.query('COMMIT');
-            const attrName = (await pool.query('SELECT name FROM attributes WHERE id = $1', [attributeId])).rows[0].name;
-            return res.status(201).json({
-              message: 'Child concept restored',
-              concept: conceptResult.rows[0],
-              edge: restored.rows[0],
-              attribute: { id: parseInt(attributeId), name: attrName },
-              restored: true,
-            });
-          }
-          if (existingEdge.rows[0].is_hidden) {
-            await client.query('ROLLBACK');
-            return res.status(409).json({
-              error: 'This concept exists but has been hidden by the community'
-            });
-          }
+        // Phase 86b: the reuse/create/restore + record core now lives in
+        // applyEdits.applyCreateChild, shared with the feedback "Accept" endpoint. One
+        // 'add_question' batch per create (curated only); behaviour is unchanged.
+        const rec = isCurated ? changeHistory.startBatch(client, { communityId, userId: req.user.userId, source: 'user', action: 'add_question' }) : null;
+        const r = await applyEdits.applyCreateChild(client, rec, { name, parentId, graphPath, attributeId, communityId, isCurated, userId: req.user.userId });
+        if (!r.ok) {
           await client.query('ROLLBACK');
-          return res.status(400).json({
-            error: 'This concept with this attribute is already a child in this context'
-          });
+          return res.status(r.status).json({ error: r.error, ...(r.code ? { code: r.code } : {}) });
         }
-
-        const edgeResult = await client.query(
-          'INSERT INTO edges (parent_id, child_id, graph_path, attribute_id, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-          [parentId, conceptId, graphPath, attributeId, req.user.userId]
-        );
-
-        // Phase 78a: record a question_added (curated only). Rule 7 — a new question
-        // carries its (empty) tags and raised-by in the added event.
-        if (commModeRow.rows[0] && commModeRow.rows[0].mode === 'curated') {
-          const qText = conceptResult.rows[0].name;
-          const rec = changeHistory.startBatch(client, { communityId, userId: req.user.userId, source: 'user', action: 'add_question' });
-          rec.add({ kind: 'question_added', conceptId, edgeId: edgeResult.rows[0].id, path: [...graphPath, conceptId], questionText: qText, after: { text: qText, tags: [], raisedBy: [] } });
-          await rec.flush();
-        }
-
+        if (rec) await rec.flush();
         await client.query('COMMIT');
 
         const attrName = (await pool.query('SELECT name FROM attributes WHERE id = $1', [attributeId])).rows[0].name;
-
         res.status(201).json({
-          message: 'Child concept added successfully',
-          concept: conceptResult.rows[0],
-          edge: edgeResult.rows[0],
-          attribute: { id: parseInt(attributeId), name: attrName }
+          message: r.restored ? 'Child concept restored' : 'Child concept added successfully',
+          concept: r.concept,
+          edge: r.edge,
+          attribute: { id: parseInt(attributeId), name: attrName },
+          ...(r.restored ? { restored: true } : {}),
         });
       } catch (error) {
         await client.query('ROLLBACK');
@@ -1695,98 +1612,30 @@ const conceptsController = {
         return res.status(400).json({ error: 'Invalid attribute' });
       }
 
+      const isCurated = !!(communityCheck.rows[0] && communityCheck.rows[0].mode === 'curated');
       const client = await pool.connect();
 
       try {
         await client.query('BEGIN');
 
-        const existingConcept = await client.query(
-          'SELECT id, name, legal_hold FROM concepts WHERE LOWER(name) = LOWER($1) AND community_id = $2',
-          [name, cid]
-        );
-
-        let conceptId;
-        let conceptRow;
-
-        if (existingConcept.rows.length > 0) {
-          conceptId = existingConcept.rows[0].id;
-          conceptRow = existingConcept.rows[0];
-
-          // Security sweep (item 6): never create a new placement of a legally-held
-          // question by reusing its concept row.
-          if (existingConcept.rows[0].legal_hold) {
-            await client.query('ROLLBACK');
-            return res.status(409).json({
-              error: 'A question with that name is held for legal reasons.', code: 'legal_hold'
-            });
-          }
-
-          const existingRootEdge = await client.query(
-            'SELECT id, deleted_at FROM edges WHERE parent_id IS NULL AND child_id = $1 AND attribute_id = $2',
-            [conceptId, attributeId]
-          );
-          if (existingRootEdge.rows.length > 0) {
-            // Phase 72c-1: re-adding a soft-deleted root question restores that
-            // single root edge instead of colliding with the unique constraint.
-            if (existingRootEdge.rows[0].deleted_at) {
-              await client.query(
-                `UPDATE edges
-                    SET deleted_at = NULL, deleted_by = NULL, delete_batch_id = NULL, is_hidden = false
-                  WHERE id = $1`,
-                [existingRootEdge.rows[0].id]
-              );
-              // Phase 78a: record a question_restored (curated only). path for a
-              // root question is just [conceptId] (graph_path '{}' || child_id).
-              if (communityCheck.rows[0] && communityCheck.rows[0].mode === 'curated') {
-                const payload = await changeHistory.restoredPayload(client, existingRootEdge.rows[0].id, conceptId);
-                const rec = changeHistory.startBatch(client, { communityId: cid, userId: req.user.userId, source: 'user', action: 'add_question' });
-                rec.add({ kind: 'question_restored', conceptId, edgeId: existingRootEdge.rows[0].id, path: [conceptId], questionText: conceptRow.name, after: payload });
-                await rec.flush();
-              }
-              await client.query('COMMIT');
-              const attrName = (await pool.query('SELECT name FROM attributes WHERE id = $1', [attributeId])).rows[0].name;
-              return res.status(201).json({
-                message: 'Root concept restored',
-                concept: conceptRow,
-                attribute: { id: parseInt(attributeId), name: attrName },
-                restored: true,
-              });
-            }
-            await client.query('ROLLBACK');
-            return res.status(400).json({
-              error: 'A root concept with this name and attribute already exists'
-            });
-          }
-        } else {
-          const result = await client.query(
-            'INSERT INTO concepts (name, created_by, community_id) VALUES ($1, $2, $3) RETURNING *',
-            [name, req.user.userId, cid]
-          );
-          conceptId = result.rows[0].id;
-          conceptRow = result.rows[0];
+        // Phase 86b: the reuse/create/restore + record core now lives in
+        // applyEdits.applyCreateRoot, shared with the feedback "Accept" endpoint. One
+        // 'add_question' batch per create (curated only); behaviour is unchanged.
+        const rec = isCurated ? changeHistory.startBatch(client, { communityId: cid, userId: req.user.userId, source: 'user', action: 'add_question' }) : null;
+        const r = await applyEdits.applyCreateRoot(client, rec, { name, attributeId, communityId: cid, isCurated, userId: req.user.userId });
+        if (!r.ok) {
+          await client.query('ROLLBACK');
+          return res.status(r.status).json({ error: r.error, ...(r.code ? { code: r.code } : {}) });
         }
-
-        const rootEdgeInsert = await client.query(
-          'INSERT INTO edges (parent_id, child_id, graph_path, attribute_id, created_by) VALUES (NULL, $1, $2, $3, $4) RETURNING id',
-          [conceptId, '{}', attributeId, req.user.userId]
-        );
-
-        // Phase 78a: record a question_added (curated only). Rule 7 — a new question
-        // carries its (empty) tags and raised-by in the added event.
-        if (communityCheck.rows[0] && communityCheck.rows[0].mode === 'curated') {
-          const rec = changeHistory.startBatch(client, { communityId: cid, userId: req.user.userId, source: 'user', action: 'add_question' });
-          rec.add({ kind: 'question_added', conceptId, edgeId: rootEdgeInsert.rows[0].id, path: [conceptId], questionText: conceptRow.name, after: { text: conceptRow.name, tags: [], raisedBy: [] } });
-          await rec.flush();
-        }
-
+        if (rec) await rec.flush();
         await client.query('COMMIT');
 
         const attrName = (await pool.query('SELECT name FROM attributes WHERE id = $1', [attributeId])).rows[0].name;
-
         res.status(201).json({
-          message: 'Root concept created successfully',
-          concept: conceptRow,
-          attribute: { id: parseInt(attributeId), name: attrName }
+          message: r.restored ? 'Root concept restored' : 'Root concept created successfully',
+          concept: r.concept,
+          attribute: { id: parseInt(attributeId), name: attrName },
+          ...(r.restored ? { restored: true } : {}),
         });
       } catch (error) {
         await client.query('ROLLBACK');

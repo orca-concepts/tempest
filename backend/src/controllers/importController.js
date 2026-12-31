@@ -1171,6 +1171,29 @@ const importController = {
           for (const r of ll.rows) liveLinkById.set(r.id, r);
         }
 
+        // Phase 86b: visible, non-legal-held answers already on each resolved edge,
+        // keyed edgeId -> Map(trimmed url -> linkId). Used to CONNECT a file answer to
+        // one a person already added (e.g. an accepted "paper that answers this"),
+        // instead of adding a second copy of the same paper to the same question. One
+        // query over the resolved edges.
+        const existingUrlByEdge = new Map();
+        const resolvedEdgeIds = [...new Set([...resolvedEdge.values()].filter((re) => re && !re.deleted && re.edgeId != null).map((re) => re.edgeId))];
+        if (resolvedEdgeIds.length) {
+          const el = await client.query(
+            `SELECT id, edge_id, btrim(url) AS url FROM concept_links
+              WHERE edge_id = ANY($1::int[]) AND legal_hold = false`,
+            [resolvedEdgeIds]
+          );
+          for (const r of el.rows) {
+            if (!existingUrlByEdge.has(r.edge_id)) existingUrlByEdge.set(r.edge_id, new Map());
+            const m = existingUrlByEdge.get(r.edge_id);
+            if (!m.has(r.url)) m.set(r.url, r.id); // oldest wins (ordered by id implicitly? not guaranteed — first seen)
+          }
+        }
+        // Link ids this source already maps (so a connect never steals another file
+        // answer's link), plus ids claimed by a connect during this run.
+        const claimedLinkIds = new Set(mappedLinkIds);
+
         // Pass 1: classify + collect URLs to Safe-Browsing-check.
         const toCreate = []; const toEdit = []; const toTagOnly = [];
         const urlsToCheck = [];
@@ -1197,7 +1220,24 @@ const importController = {
             continue;
           }
           if (!mapped) {
-            // Never imported before → a new answer.
+            // Phase 86b: before adding a brand-new answer, see whether a person already
+            // added this exact paper (same trimmed URL) to the same question — e.g. by
+            // accepting a "paper that answers this" suggestion. If so, CONNECT the two:
+            // map this source answer to the existing link, keep Orca's text, apply the
+            // file's tags/links/"where" below (via toTagOnly + the mapped link id), and
+            // count it as kept — never a second copy. (In today's files no paper answers
+            // the same question twice, so the address decides without doubt.)
+            const existing = existingUrlByEdge.get(qEdge.edgeId);
+            const connectId = existing ? existing.get(trimmed(a.url)) : null;
+            if (connectId && !claimedLinkIds.has(connectId)) {
+              claimedLinkIds.add(connectId);
+              await upsertMap(client, sourceId, 'answer', a.id, { link_id: connectId, imported_hash: srcHash, imported_parent: a.question });
+              counts.versionsKept++;
+              lists.versionsKept.push({ id: a.id, text: a.title, reason: 'already added in Orca — kept' });
+              toTagOnly.push({ a, linkId: connectId });
+              continue;
+            }
+            // Never imported before and not already present → a new answer.
             toCreate.push({ a, edgeId: qEdge.edgeId, srcHash });
             urlsToCheck.push(a.url);
             continue;

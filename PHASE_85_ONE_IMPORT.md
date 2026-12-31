@@ -1,0 +1,145 @@
+# Phase 85: one import
+
+December 30, 2026. Every field the To-Do List asks for, in one change to the import format, so the live community gets one import. Covers To-Do List tasks 1, 2, 3b, 4c, 4d, 4f, 8b (two fixes), 9 and 11. Miles agreed to all of it on December 30.
+
+**Good enough:** the test file below imports with the counts in the table, a second import of it changes nothing, an owner's changes are kept without being reported as conflicts, and each new thing is visible on one page with real data. Then stop.
+
+**Order.** 85a is specified in full. 85b to 85d are outlines: each is worked out after the one before it is reviewed. Nothing here goes live until all four are done, and nothing is imported into the live community before the new papers are placed.
+
+| Part | What | Where |
+|---|---|---|
+| **85a** | Format, storage, importer, two importer fixes, copies | backend, import preview |
+| **85b** | Links on answers and questions, and the code link | question cards and pages |
+| **85c** | New work or tidy-up; new tag groups not read as edits | "What changed", emails |
+| **85d** | Approaches in color | question pages |
+| Extractor phase | Writes the fields. Needs its own spec, once the search work in `question-extraction` pauses | `question-extraction` |
+
+## Decided
+
+1. **Two more facts from each paper** (evidence behind an answer; what the authors expected) are tested on 30 papers first, in `question-extraction` (`scripts/pilot-fields.js`). Only a field stated by a third of papers, and right 9 times in 10, is added here, as 85e. Hardware, funding and team are left out.
+2. **Code links:** the authors' own repository only. No news, talks or social posts as sources.
+3. **Tags:** "What was measured" and "Tested on", for filtering, not shown on cards. They need no format change.
+4. **Links:** all three. Later work that changes how an answer reads is published only if at least 9 in 10 of those Claude checks are right.
+5. **Cause of a change:** two values, new work and tidy-up. Orca marks owners' own changes itself.
+6. **AI-written summaries for "What changed"** come right after this phase, not in it.
+7. **Approaches** carry "AI-written" once, beside the heading.
+8. **Importer:** the two fixes in 85a. The "Accept" button is a later phase.
+
+## The test file
+
+`question-extraction/tmp-out/orca-import-sample.json` (2.3 MB, not in git). It is the live file of December 28 plus every new field, filled from data the run already holds. Not for the live site: code links come from 14 papers only, and the "later work" links have not been checked.
+
+| Field | In the file |
+|---|---|
+| `drawn_from` | 936 links on 260 questions |
+| `names` | 45 on 45 answers: 37 disputes, 8 replications; 5 with an address |
+| `bears_on` | 164 on 113 answers: 102 `qualifies`, 62 `scope_gap` |
+| `code_url` | 53 answers, 14 repositories |
+| `approaches` | 11 questions, 44 approaches, 109 questions placed |
+| `cause` | 3,311 questions: 2,896 `new_work`, 415 `tidy_up` |
+| tag group `measured` | 11 values, on 1,760 questions (2,336 tags) |
+
+## 85a. Format, storage and importer
+
+### The format
+
+Still `orca-import/1`: every addition is optional, and files without them import as before. `docs/IMPORT_FORMAT.md` is updated in this phase.
+
+**`provides`** (top level, optional array): which of `drawn_from`, `names`, `bears_on`, `code_url`, `approaches` this file carries **in full**. For a set that is listed, the file is the whole truth: what an earlier import of the same source stored and this file does not hold is removed. A set that is not listed is left exactly as it is, and if it appears on an item anyway, it is ignored with one warning. An unknown name in the list is a warning, not an error.
+
+**On a question:**
+- `drawn_from`: 1 to 20 ids of other questions in the file. For an AI-written question: the questions it was drawn from.
+- `cause`: `"new_work"` or `"tidy_up"`: why the question was added or moved to where it is.
+- `approaches`: `{ "kind": "approaches" | "positions", "choice": <1–160>, "items": [ { "id": <string, 1–20>, "name": <1–50>, "description": <1–160>, "questions": [<question id>, ...] } ] }`, with 2 to 8 items. Each listed question must have this question as its `parent` in the file. A question may be in several items. Item ids are unique within the question and stay the same between imports; an item needs at least one question.
+
+**On an answer:**
+- `code_url`: `http(s)`, at most 2,048 characters. The authors' own code.
+- `names`: 1 to 5 of `{ "kind": "disputes" | "replicates", "text": <1–400>, "url"?: <http(s)>, "title"?: <1–255> }`. The earlier work this answer says it disputes or repeats. `text` is always there, because most of these works are not in the graph.
+- `bears_on`: 1 to 20 of `{ "answer": <answer id in the file>, "kind": "qualifies" | "scope_gap", "text": <1–400> }`. This (later) answer changes how the named (earlier) one reads.
+
+A wrong shape or an id that is not in the file is a validation error, like the other fields: the import stops and changes nothing.
+
+### Storage (`migrate.js`, safe to run twice)
+
+- **`graph_links`**: `id`, `community_id`, `source_id` (→ `import_sources`), `kind` (`drawn_from`, `names`, `bears_on`), `from_edge_id`, `from_link_id`, `to_edge_id`, `to_link_id`, `relation` (`disputes`, `replicates`, `qualifies`, `scope_gap`, or NULL), `text`, `url`, `title`, `position`. Every reference is `ON DELETE CASCADE`. `drawn_from` uses the two edges, `names` uses `from_link_id`, `bears_on` uses the two links. Indexes on each of the four ends.
+- **`approach_sets`**: `id`, `edge_id` (unique), `source_id`, `kind`, `choice`. **`approaches`**: `id`, `set_id`, `external_id`, `name`, `description`, `position`, `color` (0 to 7); unique on set and external id. **`approach_questions`**: `approach_id`, `edge_id`; primary key on both. All `ON DELETE CASCADE`.
+- `concept_links.code_url VARCHAR(2048)`, `change_events.cause VARCHAR(12)` (`new_work`, `tidy_up` or NULL), `import_runs.export_id TEXT` and `import_runs.update_number INTEGER`.
+
+**Color:** an approach that was there before keeps its color. A new one gets the lowest color not in use on that question. Work this out before removing the approaches that are gone.
+
+### Importing them
+
+- After the questions and answers, in the same transaction, with set-based statements (as in Phase 82a), never one query for each item. The dry run goes through the same code.
+- New addresses (`code_url`, and `url` in `names`) join the one Safe Browsing check. An unsafe one is left out and listed, and the rest of the item stays.
+- A link whose other end was skipped, is unavailable or was deleted in Orca is left out and counted, with its reason. It is not a conflict and not an error.
+- None of these writes a change event. They are not edits to the graph.
+- `cause` is stored on `question_added`, `question_restored` and `question_moved`, exactly as `reason` is, including filling it in on events an earlier import from the same source wrote, when it is still NULL.
+- `code_url` is not part of the answer's hash, and a changed one does not make an answer "changed".
+- A first import of the real file must not take noticeably longer than today. Report both times.
+
+### Fix 1: a conflict only when both sides changed
+
+Today a question an owner renamed, moved or deleted is reported at every import for ever, even when the file has not changed. In the live community that is the same four items each time: `c166` (deleted, with its answer), `o219` and `o261` (reworded).
+
+Compare three versions: what the last import set, what the file says now, and what Orca says now. For a question, judge the wording and the place separately.
+
+| The file since the last import | Orca since the last import | Result |
+|---|---|---|
+| same | same | nothing |
+| changed | same | applied, as today |
+| same | changed or deleted | **kept, not a conflict** |
+| changed | changed to the same thing | agreed: record it, nothing else |
+| changed | changed differently, or deleted | conflict: listed, the owner's version stays |
+
+- The same rule for an answer's fields, and for a raised-by list.
+- **A conflict is reported once.** A real import then records the file's version as what the last import set, so the next one sees "same / changed". A dry run records nothing.
+- An answer whose question the owner deleted counts as deleted. A **new** question or answer beneath a deleted question stays a conflict.
+- In a copied community, an item that was not copied has no recorded version (Phase 84a). It counts as "same / deleted": kept, and its wording is never written to the record.
+- A question whose wording or place was kept still gets its tags, raised-by list, links and approaches. Today these are skipped.
+- The preview gets a line "Your versions kept" with a list that can be opened, apart from "Conflicts".
+
+### Fix 2: warn about an old file
+
+The extractor already writes `source.export_id`, `source.previous_export_id` and `source.update_number`. Store the first and the last with each import. Compare with the last import from the same source:
+- the same `export_id`: say "This is the file you imported last."
+- a lower `update_number`, or the same number with a different `export_id`: warn "This file is older than your last import, or was made separately from it (update 1; your last import was update 2, on December 28). It may undo newer changes."
+- exactly one number higher, but its `previous_export_id` is not the last one's: warn "This file was not built from your last import."
+- anything missing on either side, or a number more than one higher: no message. Every file is complete, so an update that was never imported does no harm.
+
+A warning never stops the import.
+
+### Import preview
+
+New counts, each shown only when it is not 0: Your versions kept; Drawn-from links; Disputes and replications named; Later-work links; Code links; Questions with approaches; Links left out. A warning about an old file is at the top, above the counts. No other change to the overlay.
+
+### Copies
+
+A copy takes the links whose two ends were both copied, approach sets with their questions and colors, and `code_url`. An approach with no copied question is left out, and so is a set with fewer than two approaches. The new rows point to the copy's own `import_sources` row, so a later import updates them.
+
+### Checked with the test file
+
+In a test community that already holds the December 28 file:
+1. The import gives the counts in the table above, 0 conflicts, and 0 links left out.
+2. Importing it again changes nothing: no new event, no row replaced by an identical one that changes ids or colors.
+3. Delete `c166`, reword `o219` and `o261` as an owner, import again: 0 conflicts, 4 kept, and the one link to `c166` (`o662` was drawn from it) is left out and counted.
+4. Import a file without `provides`: every new row is still there.
+5. Remove one approach, one link of each kind and one code link from a copy of the file: exactly those go, and the remaining approaches keep their colors.
+
+## 85b. Links and code (outline)
+
+- **On an earlier answer:** "Later work bears on this (2)", an expander like `SamePaperExpander`. Each row: the later question, which opens its card in place (`showCardInPlace`), and the sentence. **On the later answer:** "Bears on 3 earlier answers". "AI-written" once in the opened list.
+- **On an answer that names earlier work:** "Disputes: Wu et al. (2025) AxBench found SAE steering substantially worse than..." or "Repeats: ...". The work's title is a link when there is an address. When that paper is in the graph, its questions here can be opened, as with "This paper answers N other questions here".
+- **On an AI-written question:** "Drawn from 4 questions", in the place where a paper-raised question shows "Raised by".
+- **"Code"** beside the answer's date.
+- One visibility rule for both ends (hidden, deleted, legally held), shared by counts and lists, as in `samePaperReads.js`.
+
+## 85c. "What changed" (outline)
+
+- The Grouped and Moved cards say how many came from new work, how many from a tidy-up, and how many an owner did (from the batch's source). The lists can be narrowed to one of them. The email uses the same words.
+- **A new tag group is one line, not thousands of edits.** The events are still written, so the history stays complete. When the week is worked out, tags from a group created in that same week are left out of the comparison, and the page says "New tag group: What was measured, on 1,760 questions".
+
+## 85d. Approaches (outline)
+
+The design is in `ORCA_STATUS.md`, To-Do List task 11: a row for each approach with its dot, name, description and counts above the cards; click to filter; "Group by approach"; colors that stay distinct with color blindness; the name always beside or behind the dot; "AI-written" once beside the heading; "Positions" when the rivals are claims.
+- A question that has moved to another parent loses its dot on the old page. An approach whose questions are all gone is not shown, and a page left with one shows none.
+- Questions without a color are needed whichever approach wins, or fit none. With a filter on, a line says how many of them are hidden.

@@ -22,7 +22,7 @@ Pictures, drawn with the live graph's choices: `docs/mockups/phase87-page.png`, 
 |---|---|
 | **Shared community** | No code. A file of 17 choices, 23 ways and 8 open questions from our own history, imported like any graph |
 | **87a** | The page of choices, its discussion, and the links between it and the shared community |
-| **87b** | Changing a choice: the owner writes it in Orca, tries it on about ten papers, and the extractor uses it |
+| **87b** | Changing a choice: the owner writes it in Orca, and the extractor uses it from the next run on |
 | **87c** | The same papers with different choices, side by side. Worth building once a second tool or community exists |
 
 **87a is good enough when** the page shows the 16 choices from `question-extraction/tmp-out/orca-choices-mechinterp.json`; a guest can read all of it on a phone; a reader can start a discussion on a choice and the owner finds it in the inbox; an answer in the shared community says "Used in …" and the link opens that choice, and the other way round; a second file with a changed choice keeps the old version with its comments; and no question, answer, tag or change-history row changes through any of this.
@@ -151,7 +151,7 @@ A card in the shared community often has several ways, and a comment should say 
 
 ### Not now
 
-Changing a choice (87b). Comparing tools on the same papers (87c). The word "papers" on cards whose answers are tools. Choices in "What changed" and in the emails. Posting a comment in both places at once. Telling the shared community by itself that a graph has changed its way (87b: "Suggest this way there", which fills in a suggestion).
+Changing a choice (87b). Comparing tools on the same papers (87c). The word "papers" on cards whose answers are tools. Choices in "What changed" and in the emails. Posting a comment in both places at once. Telling the shared community by itself that a graph has changed its way (later: "Suggest this way there", which fills in a suggestion).
 
 ## The shared community
 
@@ -176,20 +176,108 @@ What came in through Accept belongs to the owner who accepted it, so the person 
 
 Tools by other people come in as suggestions ("Suggest a paper that answers this") and are added with Accept. Orca does not check their code. Someone who copies another tool's instructions reads them first; nothing is taken over by itself.
 
-## 87b. Changing a choice, in short
+## 87b. Changing a choice
 
-Gets its own section before it is built.
+Specified December 31, 2026. Miles asked whether this needs laborious testing. It does not: a changed choice only means that the extractor is given other words or another value. So there is **no comparison page and no separate trial.** The first run with a changed choice is kept small (`qx update <run> --max-papers 10`), and nothing reaches the graph before the owner has seen the import preview.
 
-**What a change does.** Writing it in Orca changes the page, not the graph. At the next run the tool reads it and handles the papers of that run by it. Papers that are already in stay as they are, so the page has to say since when a choice applies. Redoing the whole graph is a separate step, after seeing the cost and every change.
+Pictures: `docs/mockups/phase87b-change.png` (owner, words), `phase87b-number.png` (owner, a number, and two choices that cannot be changed), `phase87b-reader-phone.png` (reader).
 
-**Three kinds of choice,** because they are not equally easy to change:
+**Two parts, in two repositories.** They meet in two places only: the page's data, `GET /api/communities/:slug/how`, and the choices block in the import file.
+- **87b-1, in `orca-public`:** the owner changes a choice on the page. This section.
+- **87b-2, in `question-extraction`:** the tool reads the change, works by it and reports back. Spec there: `docs/CHOICES.md`.
 
-| Kind | What the owner changes | Choices |
+**Good enough when** an owner can change each of the twelve choices that the tool can take, with the kind of field that fits; everyone sees "From the next run on: …"; the next import turns it into a new version with "Since …" and "Earlier"; an undone change leaves nothing behind; and a change never alters a question, answer, tag or change-history row.
+
+### The way of a change
+
+1. The owner presses **Change** on a choice, writes what should be done instead, and saves.
+2. The page shows it to everyone as **"From the next run on: …"**. Nothing else changes.
+3. At the start of the next run the tool reads the public page, shows the owner the change, and uses it. No key or password is involved, because the page is public and only owners can write on it.
+4. The run's import file carries the choices block. The changed choice has the new text in `here` and the number of the change in `change.followed`.
+5. The import begins a new version, as in 87a, and the "From the next run on" line goes.
+
+### What can be changed
+
+The tool says so in its file, with an optional part `change` for each choice. Orca knows nothing about any particular choice.
+
+| `kind` | What the owner sees | Choices of our tool |
 |---|---|---|
-| Instructions | Plain words that go into the AI's instructions for that step, and for the AI that checks it. The AI mostly follows them, not always, so a trial comes first | reach, split, same, length, under, conflict |
-| Settings | A number, a date or a list | sources (phrases and hand-picked works), age, size, gaps, judge and check (which AI), top (only for a new graph) |
-| Built in | Needs a change in the tool's code. The page says so and links to GitHub | raised (which kinds are kept), order, reword, older |
+| `words` | A text field, "What should be done instead?" | reach, split, same, length, under, conflict |
+| `number` | A number between `min` and `max`, inside its sentence | size, gaps |
+| `date` | A date, inside its sentence | age |
+| `list` | A text field, one entry on each line | sources |
+| `pick` | A choice from `options`, inside its sentence | check, judge |
+| `start` | "Chosen when the graph was started", in gray | top |
+| `code`, or no `change` | "Built into the tool", in gray (with no `change` at all: nothing) | raised, order, reword |
 
-**What the whole graph would cost** differs as much. From this run's records: splitting papers differently means doing nearly everything again (about $400); a new limit for the size of groups means regrouping, and the last tidying up cost $15.
+```json
+"change": {
+  "kind": "number",
+  "value": 10,
+  "min": 4,
+  "max": 50,
+  "text": "A group is split when it passes {value} questions.",
+  "applies": "Groups already in the graph are split only when they grow further or are tidied up.",
+  "note": "…",
+  "own": 10,
+  "followed": 12
+}
+```
 
-**Trying it first** is part of 87b, not a later part: about ten papers with the old and the new wording, side by side. For choices about what is taken from a paper this is about $1.
+| Field | For | Rule |
+|---|---|---|
+| `kind` | all | one of the seven |
+| `value` | number, date, list, pick | the value now: a whole number; `YYYY-MM-DD`; 1 to 60 texts of 1 to 100 characters; the `value` of one of the options |
+| `min`, `max` | number | whole numbers, `min` < `max` |
+| `options` | pick | 2 to 12 of `{ value, label }`, each at most 100 characters, values unique |
+| `text` | number, date, list, pick | the sentence for the page, at most 300, with `{value}` (number, date, pick) or `{count}` (list) exactly once |
+| `text_zero` | number, optional | the sentence when the value is 0, at most 300 |
+| `applies` | optional | what happens to what is already there, at most 200 |
+| `note` | optional | a hint for the form, at most 200 |
+| `own` | optional | the tool's own way: a text for `words`, otherwise a value. Only given when the choice has been changed |
+| `followed` | optional | the number of the change in Orca that this state follows |
+
+A mistake in `change` stops the import like any other mistake in the block.
+
+### What it shows
+
+**The owner** sees "Change" at the end of the row of links, or the gray text instead. It opens a form inside the choice, above the row of links; only one is open at a time.
+- *Words:* "What should be done instead?" and a text field, filled with the change that is waiting, or else empty. At most 500 characters.
+- *Number, date, pick:* the sentence of `text` with the field in the place of `{value}`, and behind it "(now 10)" in gray.
+- *List:* the entries, one on each line, and "13 now".
+- Below, in gray: "Used from the next run on." and `applies` and `note`.
+- "Save", "Cancel", and "Back to the tool's own way" when `own` is given.
+- Cancel closes it, and Escape too as long as nothing has been typed. An error keeps the text. While the open form holds typed text, "Change" on another choice only leads back to it.
+
+**Everyone** sees a change that waits, between the result and the row of links: "From the next run on:" in gray, the new sentence, and `applies` in gray. The owner also sees "Undo", without a question, because nothing is lost: the text can be written again.
+
+**After the import,** "Since January 9, 2027." is followed by "What was there before was not redone." when the version follows a change made in Orca.
+
+**In the inbox,** the hint on a comment about a choice that can be changed reads: "To follow it, open the choice and press Change, then mark this incorporated."
+
+### Rules
+
+- Owners only, curated communities only. Contributors and readers see no "Change".
+- One change waits for each choice. A new one takes its place; the old one is kept as `replaced`.
+- The sentence for the page is made by Orca: for `words` the text itself, otherwise `text` with the value put in (a date as "January 1, 2025", a list as its number of entries, an option by its `label`, 0 as `text_zero` when given).
+- A change that is the same as what is done now is refused with a friendly message.
+- **An import** marks a waiting change as used when a choice has its number in `followed`. Any other file leaves it waiting, for example an older one, or one made before the change. A choice that is no longer in the file takes its waiting change with it (`withdrawn`).
+- Comments written while a change waits belong to the current version.
+- A copy of a community gets the choices with what can be changed, but no waiting changes, and no `followed`.
+- The page sends no name with a change. The person's own data export lists the changes they made. When an account is deleted, the change stays without a person.
+
+### Data and backend
+
+- `community_choice_changes`: `id`, `community_id` (CASCADE), `choice_key`, `words` TEXT, `value` JSONB, `is_reset` BOOLEAN, `here` TEXT (the sentence for the page), `created_by` (users, SET NULL), `created_at`, `status` (CHECK `pending`, `used`, `withdrawn`, `replaced`), `decided_at`. At most one `pending` for each `(community_id, choice_key)`, by a partial unique index.
+
+| Method | Path | Who | What |
+|---|---|---|---|
+| POST | `/api/communities/:id/choices/change` | Owner | `{ key, words }`, `{ key, value }` or `{ key, reset: true }`. 400 `invalid_change` or `same_as_now`, 404 `unknown_choice`, 409 `not_changeable` |
+| POST | `/api/communities/:id/choices/undo` | Owner | `{ key }`. 404 `nothing_waiting` |
+| GET | `/api/communities/:slug/how` | Guest | Gains `sourceKey`, and for each choice `change` (without `followed`, but with `changedInOrca: true` when it is set) and `pending: { id, words, value, reset, here, since }` or null |
+
+This answer is what the tool reads, so its shape must not change without the tool.
+
+### Not now
+
+A comparison of old and new answers in Orca. Choices in "What changed" and the emails. "Suggest this way in the shared community" after a change. Making a choice out of an accepted comment. Changes by contributors. Turning a change into a commit in the tool.

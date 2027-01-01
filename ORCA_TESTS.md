@@ -2982,4 +2982,68 @@ answers, the tags or the change history changes. The 73, 74c, 75c, 77, 82, 84, 8
   `ImportOverlay` shows "… · 1 change made in Orca taken up". The inbox note on a
   changeable choice reads "To follow it, open the choice and press Change, …"
 
+## Phase 88 — Threads (how questions travel through the graph)
+
+Scripted coverage lives in `backend/phase88-test.js` (47 checks, all passing), which
+tests the pure `buildThreads`/`firstPublic`/`answerText` with made-up rows (one test
+per rule), then spawns its OWN backend (reuses `phase87a-launch.js`) on PORT 5198,
+builds a throwaway curated graph with SQL, drives the endpoint, imports the real
+`orca-import-existing-data.json` into a throwaway curated community, compares with the
+numbers under "Check", and cleans up every row. Re-run: `node phase88-test.js` (5198
+free; dev DB migrated). Reading only; curated communities only; no migration, no new
+table, no AI. The phase83 (22), 84 (64), 85a (64), 86b (71), 87a (76) and 87b (72)
+suites still pass; `frontend/ npm run build` passes. The page was browser-checked in
+Microsoft Edge (`playwright-core`, `channel: 'msedge'`, headless) against a production
+build on PORT 5097 at 1280×768 and 375×812, as a guest.
+
+### 88-1 — The pure function (`backend/src/utils/threads.js`)
+- [ ] `firstPublic`: an arXiv month earlier than the stored date wins
+  (`…/abs/2406.04093` + `2025-05-01` → `2024-06-01`); an earlier stored date is kept; a
+  non-arXiv URL keeps the date; no date uses the arXiv month as the 1st
+- [ ] `answerText` reuses `firstSentence`: a first sentence ≥ 60 chars stays one
+  sentence; a first sentence < 60 chars adds the next; "No." stays "No."
+- [ ] A paper answering 29 days later is excluded, 30 days is included (at least 30 days)
+- [ ] The same paper answering a question twice counts once
+- [ ] A paper that answers the very question it asked is excluded (own question)
+- [ ] A question answered two levels below does not count (only the question or a direct
+  child)
+- [ ] A raised-by paper that is not itself in the graph (no answer anywhere) does not
+  make the question "asked"
+- [ ] A circle / revisit in the thread graph terminates, each paper counts once, and a
+  question inside a listed tree is not listed again
+- [ ] One "passed by" per parent — the one with the most besides
+
+### 88-2 — The endpoint (`GET /api/communities/:slug/threads`, optionalAuth)
+- [ ] Registered before the `/:slug` catch-all; 404 for an unknown community; 404
+  `curated_only` for an open community; a guest, a reader and an owner get the identical
+  payload; no user names or ids
+- [ ] An empty curated community returns `asked` 0, `answered` 0 and empty lists
+- [ ] A crafted graph returns the right counts: `asked`, `answered`, one grown tree
+  (with its paper's own question between the paper and its answer, the next branch, and
+  the first answer's first sentence), a picked (≥ 3) question with its papers, and a
+  passed-by question; `Q` carries `conceptId`/`path`/`name` and `P` carries
+  `title`/`url`/`month`
+- [ ] Hidden, deleted and legally-held questions and answers do not show and do not count
+  (absent from the whole payload)
+- [ ] Counts and newest ids of concepts, edges, concept_links and change_events are the
+  same before and after the read
+- [ ] The real graph (`orca-import-existing-data.json` into a throwaway curated
+  community): 439 asked, 110 answered, 21 grown, 16 picked, 40 passed; the first tree is
+  "How can superposition be directly manipulated in real models…" (7 papers, 1 direct)
+
+### 88-3 — The page (`frontend/src/pages/CommunityThreads.jsx`, build + browser)
+- [ ] Mounted in `AppShell` like `/c/:slug/how` (`isFullCommunityPage`: phone menu, back
+  button, no `?gtab=` rewrite); a "Threads" button in `CommunityHeaderControls` before
+  "How this graph is made" (curated, community page, everyone); `getThreads` in
+  `services/api.js`
+- [ ] The three parts render with their leads; a grown row opens into a tree and closes;
+  "Show all N" reveals the rest of each part; a question is a `/concept/:id?path=` link
+  that opens its card; paper titles open in a new tab; the footer links to "How this
+  graph is made"
+- [ ] A part with nothing is left out; with nothing at all: "No paper in this graph has
+  answered a question that an earlier one asked."
+- [ ] On a phone the branches indent 20px a step and stop at the fourth step; no sideways
+  scroll; no console errors; inline styles, explicit `fontFamily`, no colored buttons, no
+  emoji beyond ▸ ▾ ←, no italics
+
 **END OF TESTING CHECKLIST**

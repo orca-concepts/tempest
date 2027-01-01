@@ -301,6 +301,13 @@ const CommunityHeaderControls = ({
           What changed
         </a>
       )}
+      {/* Phase 88: the "Threads" page — curated communities only, on the community page
+          only, before "How this graph is made". Always shown, everyone. */}
+      {communityMode === 'curated' && !onQuestionPage && communitySlug && (
+        <a href={`/c/${communitySlug}/threads`} style={styles.linkButton} title="See how questions travel through this graph">
+          Threads
+        </a>
+      )}
       {/* Phase 87a: the "How this graph is made" page — curated communities only, on the
           community page only, beside "What changed". Always shown, everyone. */}
       {communityMode === 'curated' && !onQuestionPage && communitySlug && (

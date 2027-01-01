@@ -1,6 +1,6 @@
 # Phase 87: Choices
 
-Specified December 31, 2026. **87a live since December 31, with the live graph's choices and the shared community. 87b-1 built and reviewed December 31; 87b-2 is being built.** Curated communities only. Step 2 of the plan "owners run and hone their own graphs" (`ORCA_STATUS.md`, To-Do List). It replaces a first draft of the same day, `PHASE_87_RULES.md`, which listed rules.
+Specified December 31, 2026. **87a live since December 31, with the live graph's choices and the shared community. 87b-1 live since December 31; 87b-2 built and reviewed the same day.** Curated communities only. Step 2 of the plan "owners run and hone their own graphs" (`ORCA_STATUS.md`, To-Do List). It replaces a first draft of the same day, `PHASE_87_RULES.md`, which listed rules.
 
 **Goal:** owners, readers and other tool builders see how a graph is made, as choices that could have been made differently, and can talk about them: about this graph, and about the choice in general.
 
@@ -281,6 +281,10 @@ This answer is what the tool reads, so its shape must not change without the too
 ### As built, the Orca half (December 31)
 
 As specified. An error message says what is allowed ("Please choose a whole number from 4 to 50."). Walked through at 1280 and 375 as owner, reader and guest, with an import that followed five changes: five new versions, the earlier ones under "Earlier", nothing left waiting. `backend/phase87b-test.js`, 72 checks.
+
+### Both halves together (December 31)
+
+A copy of the run `mechinterp-decomposition` read seven waiting changes from a local Orca, and its file was imported: seven new versions, nothing left waiting. Four changed back to the tool's own way: the old settings, results, examples and links to GitHub returned. Both sides write the same sentence for every kind of change. No AI was called; whether the AI follows a changed rule is seen in the first small run.
 
 ### Not now
 

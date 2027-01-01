@@ -19,6 +19,7 @@ import ContactPage from '../components/ContactPage';
 import QuestionExtractionPage from '../components/QuestionExtractionPage';
 import CommunityChanges from '../pages/CommunityChanges';
 import CommunityHow from '../pages/CommunityHow';
+import CommunityThreads from '../pages/CommunityThreads';
 import TermsPage from '../components/TermsPage';
 import PrivacyPage from '../components/PrivacyPage';
 import CopyrightPolicyPage from '../components/CopyrightPolicyPage';
@@ -74,7 +75,9 @@ const AppShell = () => {
   // a new page behaves everywhere like the changes page (no ?gtab= rewrite, phone menu,
   // active link, back button).
   const isHowPage = /^\/c\/[^/]+\/how$/.test(location.pathname);
-  const isFullCommunityPage = isChangesPage || isHowPage;
+  // Phase 88: the "Threads" page, mounted exactly like the how/changes pages.
+  const isThreadsPage = /^\/c\/[^/]+\/threads$/.test(location.pathname);
+  const isFullCommunityPage = isChangesPage || isHowPage || isThreadsPage;
 
   // Graph tabs (new Phase 5c — persistent navigation panes)
   const [graphTabs, setGraphTabs] = useState([]);
@@ -2159,6 +2162,7 @@ const AppShell = () => {
           <div style={styles.contentArea}>
             {isChangesPage && <CommunityChanges onRequestLogin={handleRequestLogin} />}
             {isHowPage && <CommunityHow onRequestLogin={handleRequestLogin} />}
+            {isThreadsPage && <CommunityThreads onRequestLogin={handleRequestLogin} />}
             {infoSlug && <InfoPage slug={infoSlug} onRequestLogin={handleRequestLogin} />}
             {location.pathname === '/contact' && <ContactPage />}
             {location.pathname === '/question-extraction' && <QuestionExtractionPage />}

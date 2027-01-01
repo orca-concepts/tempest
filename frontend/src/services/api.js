@@ -226,6 +226,10 @@ export const communitiesAPI = {
   getHow: (slug) =>
     api.get(`/communities/${slug}/how`),
 
+  // Phase 88: "Threads" — how questions travel through the graph (guest-readable).
+  getThreads: (slug) =>
+    api.get(`/communities/${slug}/threads`),
+
   // Phase 87b: an owner changes a changeable choice (one of words / value / reset).
   // It changes nothing in the graph; the extractor reads it from the next run on.
   changeChoice: (communityId, body) =>

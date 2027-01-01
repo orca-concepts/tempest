@@ -1,6 +1,6 @@
 # Phase 88: Threads
 
-Specified December 31, 2026. Curated communities only. Number 5 of "The list since December 31, 2026" in `ORCA_STATUS.md`.
+Specified, built and reviewed December 31, 2026. Curated communities only. Number 5 of "The list since December 31, 2026" in `ORCA_STATUS.md`.
 
 **Goal:** a public page that shows what exists only because the questions of a graph are linked to each other: a paper asks, a later paper answers and asks the next. It is for people who might become owners of the graph, for authors who find their own paper in it, and later for funders.
 
@@ -77,4 +77,8 @@ Three queries for the whole page and one pure function in `backend/src/utils/thr
 
 ## Before it goes live
 
-Claude reads every tree on the real page. In the first reading of 19 chains nearly all steps held; the weakest were loose rather than wrong.
+Claude read all 21 trees of the real graph on December 31: about 60 steps, none wrong, about six loose.
+
+## As built
+
+As specified, with three small differences. The open thread stands in the same card as the closed ones. Months are short ("Aug 2025"). "Picked up most" opens with "Show which", in the same form as a thread. With more than 50 entries the button reads "Show the first 50 of 120". `backend/phase88-test.js`, 47 checks; walked through at 1280 and 375 as a guest with every row open, and with a made-up thread of eight steps.

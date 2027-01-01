@@ -16,8 +16,7 @@ const path = require('path');
 
 const PORT = 5095;
 const BASE = `http://localhost:${PORT}/api`;
-const REAL = 'C:/Users/17wil/orca/question-extraction/runs/mechinterp-decomposition/orca-import.json';
-const SAMPLE = 'C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-sample.json';
+const testFiles = require('./test-files');
 const pool = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD });
 const results = [];
 let passed = 0, failed = 0;
@@ -72,8 +71,8 @@ async function run() {
   const reader = await mkUser('p85dreader');
   const ownerTok = tokenFor(owner), readerTok = tokenFor(reader);
 
-  const realFile = JSON.parse(fs.readFileSync(REAL, 'utf8'));
-  const sampleFile = JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
+  const realFile = testFiles.graphDec28();
+  const sampleFile = testFiles.sample();
   const cid = await mkCommunity('P85d', 'curated', owner);
   await addOwner(cid, owner);
   await api('POST', `/communities/${cid}/import`, ownerTok, { file: realFile, dryRun: false });

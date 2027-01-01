@@ -43,8 +43,7 @@ let ctr = 0;
 const uniq = () => `${Date.now()}-${ctr++}-${Math.floor(Math.random() * 100000)}`;
 let attrId;
 
-const DIR = 'C:/Users/17wil/orca/question-extraction/tmp-out/';
-const CHOICES = JSON.parse(fs.readFileSync(DIR + 'orca-choices-mechinterp-changeable.json', 'utf8'));
+const CHOICES = require('./test-files').choicesChangeable();
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const byKey = (file, k) => file.choices.find((c) => c.key === k);
 

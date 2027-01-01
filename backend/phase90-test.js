@@ -3,8 +3,7 @@
 //   90b  the import field `orca`, and "No longer in the source"
 // Spawns its OWN backend (phase90-launch.js) on PORT 5190 against the local dev database,
 // builds throwaway users and communities, and removes them again. Part 1 is a small
-// community for every rule; part 2 is the trial with the real graph, which reads
-// ../question-extraction/runs/mechinterp-decomposition/orca-import.json (never writes it).
+// community for every rule; part 2 is the trial with the real graph (test-files).
 // Local only: refuses to run when DATABASE_URL is set.
 // Re-run: node phase90-test.js   (SKIP_TRIAL=1 leaves out part 2, which takes minutes)
 require('dotenv').config();
@@ -19,7 +18,6 @@ const { readOwnerEdits } = require('./src/utils/ownerEdits');
 
 const PORT = 5190;
 const BASE = `http://127.0.0.1:${PORT}/api`;
-const REAL = path.join(__dirname, '..', '..', 'question-extraction', 'runs', 'mechinterp-decomposition', 'orca-import.json');
 
 const results = []; let passed = 0; let failed = 0;
 function check(name, cond, detail) {
@@ -443,7 +441,7 @@ function takeOver(file, d, idOf) {
 
 async function trial(U) {
   const { owner, reader } = U;
-  const F = JSON.parse(fs.readFileSync(REAL, 'utf8'));
+  const F = require('./test-files').existingData();
   const KEY = F.source.key;
   const C = await mkCommunity('real graph', owner);
   let t = Date.now();

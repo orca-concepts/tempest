@@ -30,8 +30,7 @@ const tagsController = require('./src/controllers/tagsController');
 const communityCopy = require('./src/utils/communityCopy');
 const { buildUpdateEmail, digestWorthSending } = require('./src/utils/updateEmail');
 
-const DEC20 = 'C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-dec20.json';
-const SAMPLE = 'C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-sample.json';
+const testFiles = require('./test-files');
 
 const pool = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD });
 
@@ -116,8 +115,8 @@ async function cleanup() {
 
     // ============================ A) REAL HISTORY ============================
     if (!process.env.SKIP_A) {
-      const dec20 = JSON.parse(fs.readFileSync(DEC20, 'utf8'));
-      const sample = JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
+      const dec20 = testFiles.graphDec20();
+      const sample = testFiles.sample();
       const c = await mkCommunity('P85c Real', 'curated'); await addOwner(c.id, owner);
 
       const t0 = Date.now();

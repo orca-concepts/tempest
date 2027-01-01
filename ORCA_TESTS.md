@@ -2280,8 +2280,8 @@ Scripted coverage lives in `backend/phase85a-test.js` (65 checks, all passing), 
 runs `migrate.js` twice, then spawns its OWN backend (`phase85a-launch.js`, which stubs
 Safe Browsing to flag `unsafe-sentinel` URLs and neutralises the per-user import limiter
 so the many back-to-back imports are not rate-limited) on PORT 5091 against the shared
-dev database. It imports the real December-28 file and the sample
-(`..\question-extraction\tmp-out\orca-import-sample.json`, not in the repo), exercises
+dev database. It imports the real December-28 file and the sample (`backend/test-files`,
+`graphDec28()` and `sample()`), exercises
 fix 1 / fix 2 / validation / permissions / a copy, and cleans up every throwaway row.
 Re-run: `node phase85a-test.js` (5091 must be free). Timing (last run): the real
 December-28 import took **58.5 s** before and after this change (no noticeable change);
@@ -2344,8 +2344,7 @@ the first sample import **8.6 s**. The 74c (39), 75b (22), 75c (30), 78a (57), 7
 
 Scripted coverage lives in `backend/phase85b-test.js` (54 checks, all passing), which
 spawns its OWN backend (`phase85a-launch.js`) on PORT 5092 against the shared dev
-database, imports the real December-28 file then the 85b sample
-(`..\question-extraction\tmp-out\orca-import-sample.json`, not in the repo) into a
+database, imports the real December-28 file then the sample (`backend/test-files`) into a
 throwaway curated community, drives the read endpoints, and cleans up every row.
 Re-run: `node phase85b-test.js` (5092 free; dev DB migrated). Reading only — nothing
 here writes. Curated communities only. The 75b (22), 83 (22), 84 (64) and 85a (64)
@@ -2387,7 +2386,7 @@ throwaway owner — 28 checks, all passing; screenshots in `backend/email-previe
   list length (checked for ALL of them, not a sample); guest, reader and owner get the
   same answer
 
-### 85b-3 — The test file (`..\question-extraction\tmp-out\orca-import-sample.json`)
+### 85b-3 — The test file (`sample()` in `backend/test-files`)
 - [ ] `o528` `c35:arxiv-2501.16615`: Disputes once + later work (3); `c94:arxiv-2502.12892`:
   later work (4); `c653:arxiv-2510.07364`: Code + later work (1) + Bears on (1);
   `o800`: Drawn from 2 questions (`c35`, `c349`)
@@ -2430,9 +2429,8 @@ throwaway owner — 28 checks, all passing; screenshots in `backend/email-previe
 
 Scripted coverage lives in `backend/phase85e-test.js` (30 checks, all passing), which
 runs `migrate.js` twice, then spawns its OWN backend (`phase85a-launch.js`) on PORT 5093
-against the shared dev database, imports the sample and sample-where files
-(`..\question-extraction\tmp-out\orca-import-sample.json` and
-`orca-import-sample-where.json`, neither in git) into a throwaway curated community, and
+against the shared dev database, imports the sample without and with `where`
+(`backend/test-files`) into a throwaway curated community, and
 cleans up every row. Re-run: `node phase85e-test.js` (5093 free; dev DB migrated).
 Reading `where` follows `code_url` everywhere; no change event, not part of the answer
 hash. The 84 (64), 85a (64) and 85b (54) suites still pass (85b's one flaky
@@ -2475,8 +2473,7 @@ Scripted coverage lives in `backend/phase85c-test.js` (65 checks, all passing). 
 it REFUSES to run when `DATABASE_URL` is set. It drives the real curated controllers and
 the real importer directly (no HTTP server), builds digests with `changeDigest.buildDigest`
 and emails with `updateEmail.buildUpdateEmail`, and cleans up every row. It imports the real
-Dec-20 and sample files (`question-extraction/tmp-out/orca-import-dec20.json` and
-`orca-import-sample.json`, neither in git). Re-run: `node phase85c-test.js`
+Dec-20 and sample files (`backend/test-files`). Re-run: `node phase85c-test.js`
 (`SKIP_A=1 node phase85c-test.js` skips the slow real-history section). Reading only — no
 change to the importer, the change events, how highlights are picked, or the email-send rule.
 The 79a (42), 80b (106), 80c (66), 82 (68), 84 (64), 85a (64), 85b (54) and 85e (30) suites
@@ -2513,7 +2510,7 @@ deterministic (an `ORDER BY` picks a single-question page that has an answer).
   for a per-question digest).
 
 ### 85c-3 — Real history
-- [ ] Import `orca-import-dec20.json`, backdate its batch 10 days, import `orca-import-sample.json`;
+- [ ] Import `graphDec20()`, backdate its batch 10 days, import `sample()`;
   the digest of the last two days matches the spec table: New questions 210; Grouped 1 under 1
   (from new papers); Moved 1 (from new papers); Tidied 443 grouped under 88 new / 69 moved;
   All-changes rows 115; tag/raised-by changes 0; New tag group "What was measured" on 1760
@@ -2545,8 +2542,7 @@ deterministic (an `ORDER BY` picks a single-question page that has an answer).
 
 Scripted API coverage lives in `backend/phase85d-test.js` (59 checks, all passing), which
 spawns its OWN backend (`phase85a-launch.js`) on PORT 5095 against the shared dev database,
-imports the real Dec-28 file and the sample (`..\question-extraction\tmp-out\orca-import-sample.json`,
-not in git) into a throwaway curated community, drives the read endpoint, and cleans up every
+imports the real Dec-28 file and the sample (`backend/test-files`) into a throwaway curated community, drives the read endpoint, and cleans up every
 throwaway row. Re-run: `node phase85d-test.js` (5095 free; dev DB migrated). Reading only —
 nothing here writes; curated communities only. The 79a (42), 80b (106), 80c (66), 82 (68),
 84 (64), 85a (64), 85b (54) and 85e (30) suites still pass; `frontend/ npm run build` passes.
@@ -2627,7 +2623,7 @@ Scripted API coverage lives in `backend/phase86a-test.js` (32 checks, all passin
 which spawns its OWN backend (`phase86a-launch.js`, stubbing Safe Browsing to flag
 `unsafe-sentinel` URLs and neutralising the per-user limiters) on PORT 5096, builds
 throwaway users/communities/graphs with SQL and the real HTTP endpoints, uses real
-question/answer text from `..\question-extraction\tmp-out\orca-import-sample.json`,
+question/answer text from `backend/test-files`,
 then cleans up every row. Re-run: `node phase86a-test.js` (5096 free; dev DB migrated).
 The phase73 (49), 75c (30), 77 (46), 78a (57), 78b (47), 79a (42), 80b (106), 80c (66),
 82 (68), 84 (64), 85a (64), 85b (54), 85d (59) and security (71) suites still pass;
@@ -2706,7 +2702,7 @@ Scripted API coverage lives in `backend/phase86b-test.js` (71 checks, all passin
 which spawns its OWN backend (`phase86b-launch.js`, stubbing Safe Browsing + the OG
 title fetch and neutralising the per-user/IP limiters) on PORT 5094, builds throwaway
 users/communities/graphs with real question/answer text from
-`..\question-extraction\tmp-out\orca-import-sample.json`, drives the HTTP endpoints,
+`backend/test-files`, drives the HTTP endpoints,
 and cleans up every row. Re-run: `node phase86b-test.js` (5094 free; dev DB migrated).
 Owner-only; curated communities only. The phase73 (49), 75c (30), 77 (46), 78a (57),
 78b (47), 74c, 75b, 79a, 80b, 80c, 82, 84, 85a, 85b, 85d, 85e, 86a and security suites
@@ -2784,8 +2780,8 @@ Scripted API coverage lives in `backend/phase87a-test.js` (76 checks, all passin
 which spawns its OWN backend (`phase87a-launch.js`, stubbing Safe Browsing on
 "unsafe-sentinel" and neutralising limiters) on PORT 5196, builds throwaway
 users/communities/graphs with SQL and the real HTTP endpoints, uses the real choices
-file (`question-extraction/tmp-out/orca-choices-mechinterp.json`, 16 choices) and the
-shared-community file (`orca-import-extraction-choices.json`), then cleans up every row
+file (`choices()` in `backend/test-files`, 16 choices) and a graph about these choices
+(`choicesAsGraph()`), then cleans up every row
 (concepts first — the concepts→communities FK is RESTRICT, not CASCADE). It purges
 leftover `p87-%` communities at startup because the cross-community reads search all
 curated communities. Re-run: `node phase87a-test.js` (5196 free; dev DB migrated).
@@ -2919,7 +2915,7 @@ Scripted API coverage lives in `backend/phase87b-test.js` (72 checks, all passin
 spawns its OWN backend (reuses `phase87a-launch.js`, stubbing Safe Browsing on
 "unsafe-sentinel" and neutralising limiters) on PORT 5197, builds throwaway
 users/communities with SQL and the real HTTP endpoints, uses the real changeable choices
-file (`question-extraction/tmp-out/orca-choices-mechinterp-changeable.json`, 16 choices,
+file (`choicesChangeable()` in `backend/test-files`, 16 choices,
 12 changeable), and cleans up every `p87b-%` row. Re-run: `node phase87b-test.js` (5197
 free; dev DB migrated). Owners only; curated communities only; nothing in the graph, the
 answers, the tags or the change history changes. The 73, 74c, 75c, 77, 82, 84, 85a, 86a,
@@ -3000,7 +2996,7 @@ Scripted coverage lives in `backend/phase88-test.js` (47 checks, all passing), w
 tests the pure `buildThreads`/`firstPublic`/`answerText` with made-up rows (one test
 per rule), then spawns its OWN backend (reuses `phase87a-launch.js`) on PORT 5198,
 builds a throwaway curated graph with SQL, drives the endpoint, imports the real
-`orca-import-existing-data.json` into a throwaway curated community, compares with the
+`existingData()` (`backend/test-files`) into a throwaway curated community, compares with the
 numbers under "Check", and cleans up every row. Re-run: `node phase88-test.js` (5198
 free; dev DB migrated). Reading only; curated communities only; no migration, no new
 table, no AI. The phase83 (22), 84 (64), 85a (64), 86b (71), 87a (76) and 87b (72)
@@ -3039,7 +3035,7 @@ build on PORT 5097 at 1280×768 and 375×812, as a guest.
   (absent from the whole payload)
 - [ ] Counts and newest ids of concepts, edges, concept_links and change_events are the
   same before and after the read
-- [ ] The real graph (`orca-import-existing-data.json` into a throwaway curated
+- [ ] The real graph (`existingData()` into a throwaway curated
   community): 439 asked, 110 answered, 21 grown, 16 picked, 40 passed; the first tree is
   "How can superposition be directly manipulated in real models…" (7 papers, 1 direct)
 
@@ -3124,7 +3120,7 @@ run build` passes.
   `counts.newQuestions`; `new_answer` answers == `counts.newAnswersOnExisting`; grouped and
   moved == the totals; tidied grouped/moved beside them in `counts.tidied` with
   `cause: "tidying"`. Verified on a made-up community and on the real graph
-  (`orca-import-existing-data.json`: 3311 new questions, 595 papers, 37 disagreements; file
+  (`existingData()`: 3311 new questions, 595 papers, 37 disagreements; file
   == page == change rows).
 - [ ] New questions and answers come from `groups` (every answer), so a question with two
   new answers has both. Earlier wording never reaches the file (a question reworded twice →
@@ -3157,7 +3153,7 @@ Scripted coverage lives in `backend/phase90-test.js` (139 checks, all passing). 
 its OWN backend (`phase90-launch.js`) on PORT 5190, refuses to run when `DATABASE_URL` is
 set, and removes everything it made. Part 1 is a small community for every rule; part 2 is
 the trial with the real graph, which only reads
-`..\question-extraction\runs\mechinterp-decomposition\orca-import.json`. Re-run:
+`existingData()` in `backend/test-files`. Re-run:
 `node phase90-test.js` (a few minutes; `SKIP_TRIAL=1` runs part 1 alone). No migration.
 Do not run it beside a test that runs `migrate.js` (85a, 85e): the table locks can stop an import.
 

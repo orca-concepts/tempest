@@ -14,8 +14,7 @@ const path = require('path');
 
 const PORT = 5091;
 const BASE = `http://localhost:${PORT}/api`;
-const REAL = 'C:/Users/17wil/orca/question-extraction/runs/mechinterp-decomposition/orca-import.json';
-const SAMPLE = 'C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-sample.json';
+const testFiles = require('./test-files');
 
 const pool = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD });
 const results = [];
@@ -101,8 +100,8 @@ async function run() {
   const contrib = await mkUser('p85contrib');
   const ownerTok = tokenFor(owner), readerTok = tokenFor(reader), contribTok = tokenFor(contrib);
 
-  const realFile = JSON.parse(fs.readFileSync(REAL, 'utf8'));
-  const sampleFile = JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
+  const realFile = testFiles.graphDec28();
+  const sampleFile = testFiles.sample();
 
   // ===================== THE FIVE CHECKS (big community) =====================
   const cid = await mkCommunity('P85 Big', 'curated', owner);

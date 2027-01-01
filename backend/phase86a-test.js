@@ -44,7 +44,7 @@ const uniq = () => `${Date.now()}-${ctr++}-${Math.floor(Math.random() * 100000)}
 let attrId;
 
 // Real text/answers from the sample file (so tests use genuine content).
-const sample = JSON.parse(fs.readFileSync('C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-sample.json', 'utf8'));
+const sample = require('./test-files').sample();
 const Q_TEXT_1 = sample.questions[0].text;              // o1
 const Q_TEXT_2 = sample.questions[3].text;              // a distinct real question
 const Q_TEXT_3 = sample.questions[10].text;

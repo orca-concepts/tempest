@@ -11,7 +11,6 @@ const fs = require('fs');
 
 const PORT = 5094;
 const BASE = `http://localhost:${PORT}/api`;
-const SAMPLE = 'C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-sample.json';
 
 const pool = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD });
 const results = [];
@@ -81,7 +80,7 @@ function waitFor(url, ms = 20000) {
 }
 
 // For the importer-fix section: load the sample and pick two of its answers.
-const sample = JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
+const sample = require('./test-files').sample();
 
 async function run() {
   // ---- new_answer: a paper that answers a question ----

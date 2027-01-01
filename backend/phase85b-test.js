@@ -15,8 +15,7 @@ const path = require('path');
 
 const PORT = 5092;
 const BASE = `http://localhost:${PORT}/api`;
-const REAL = 'C:/Users/17wil/orca/question-extraction/runs/mechinterp-decomposition/orca-import.json';
-const SAMPLE = 'C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-sample.json';
+const testFiles = require('./test-files');
 
 const pool = new Pool({ host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME, user: process.env.DB_USER, password: process.env.DB_PASSWORD });
 const results = [];
@@ -78,8 +77,8 @@ async function run() {
   const reader = await mkUser('p85breader');
   const ownerTok = tokenFor(owner), readerTok = tokenFor(reader);
 
-  const realFile = JSON.parse(fs.readFileSync(REAL, 'utf8'));
-  const sampleFile = JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
+  const realFile = testFiles.graphDec28();
+  const sampleFile = testFiles.sample();
 
   // ---- import the Dec-28 file, then the 85b sample, into a curated community ----
   const cid = await mkCommunity('P85b', 'curated', owner);
@@ -366,7 +365,7 @@ async function run() {
   {
     const mod = await import('file://' + path.resolve(__dirname, '../frontend/src/utils/trimRepeatedNamedWork.js'));
     const displayComment = mod.displayComment;
-    const sample = JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
+    const sample = testFiles.sample();
     let trimmed = 0; const notTrimmed = [];
     for (const a of sample.answers || []) {
       if (a.names && a.names.length) {

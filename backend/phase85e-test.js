@@ -16,8 +16,7 @@ const path = require('path');
 
 const PORT = 5093;
 const BASE = `http://localhost:${PORT}/api`;
-const SAMPLE = 'C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-sample.json';
-const SAMPLE_WHERE = 'C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-sample-where.json';
+const testFiles = require('./test-files');
 const C93 = 'c93:arxiv-2606.02061';
 const C93_WHERE = 'Sections 5 and 6, Figure 1, Table 3';
 
@@ -113,8 +112,8 @@ async function run() {
 
   const owner = await mkUser('p85eowner');
   const ownerTok = tokenFor(owner);
-  const sampleFile = JSON.parse(fs.readFileSync(SAMPLE, 'utf8'));
-  const whereFile = JSON.parse(fs.readFileSync(SAMPLE_WHERE, 'utf8'));
+  const sampleFile = testFiles.sample();
+  const whereFile = testFiles.sampleWhere();
 
   const cid = await mkCommunity('P85e Big', 'curated', owner);
   await addOwner(cid, owner);

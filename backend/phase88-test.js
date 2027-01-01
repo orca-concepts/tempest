@@ -363,7 +363,7 @@ async function runTests() {
 
   // ── The real graph: import the existing-data file, compare with "Check".
   {
-    const file = JSON.parse(fs.readFileSync('C:/Users/17wil/orca/question-extraction/tmp-out/orca-import-existing-data.json', 'utf8'));
+    const file = require('./test-files').existingData();
     const R = await mkCommunity('Real graph');
     await addOwner(R.id, owner.id);
     const imp = await api('POST', `/communities/${R.id}/import`, ownerT, { file, dryRun: false });

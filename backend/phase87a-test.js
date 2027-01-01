@@ -41,9 +41,9 @@ let ctr = 0;
 const uniq = () => `${Date.now()}-${ctr++}-${Math.floor(Math.random() * 100000)}`;
 let attrId;
 
-const DIR = 'C:/Users/17wil/orca/question-extraction/tmp-out/';
-const choicesFile = JSON.parse(fs.readFileSync(DIR + 'orca-choices-mechinterp.json', 'utf8'));
-const sharedFile = JSON.parse(fs.readFileSync(DIR + 'orca-import-extraction-choices.json', 'utf8'));
+const testFiles = require('./test-files');
+const choicesFile = testFiles.choices();
+const sharedFile = testFiles.choicesAsGraph();
 const byKey = (file, k) => file.choices.find((c) => c.key === k);
 
 function tokenFor(userId) { return jwt.sign({ userId }, process.env.JWT_SECRET); }

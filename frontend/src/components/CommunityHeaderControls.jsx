@@ -165,6 +165,7 @@ const CommunityHeaderControls = ({
     setNewOwner('');
     setNewContributor('');
     setTransferConfirm(null);
+    setRemoveOwnerConfirm(null);
     setLeaveOwnerConfirm(false);
     loadPeople();
   };
@@ -192,6 +193,7 @@ const CommunityHeaderControls = ({
     setOwnerError('');
     try {
       await communitiesAPI.removeOwner(communityId, userId);
+      setRemoveOwnerConfirm(null);
       await loadPeople();
       if (onCommunitiesChanged) onCommunitiesChanged();
     } catch (err) {
@@ -202,7 +204,9 @@ const CommunityHeaderControls = ({
   };
 
   // Phase 78b: lead handoff and owner self-leave (inside the People overlay).
+  // Only one question is open at a time: asking one clears the other.
   const [transferConfirm, setTransferConfirm] = useState(null); // userId awaiting "Make lead?" confirm
+  const [removeOwnerConfirm, setRemoveOwnerConfirm] = useState(null); // userId awaiting "Remove as an owner?" confirm
   const [leaveOwnerConfirm, setLeaveOwnerConfirm] = useState(false);
 
   const handleMakeLead = async (userId) => {
@@ -461,10 +465,16 @@ const CommunityHeaderControls = ({
                               <button style={styles.removeBtn} onClick={() => handleMakeLead(o.userId)} disabled={busy} title="Make this owner the lead">Yes</button>
                               <button style={styles.removeBtn} onClick={() => setTransferConfirm(null)} disabled={busy}>Cancel</button>
                             </>
+                          ) : removeOwnerConfirm === o.userId ? (
+                            <>
+                              <span style={styles.muted}>Remove as an owner?</span>
+                              <button style={styles.removeBtn} onClick={() => handleRemoveOwner(o.userId)} disabled={busy} title="Remove this owner">Yes, remove</button>
+                              <button style={styles.removeBtn} onClick={() => setRemoveOwnerConfirm(null)} disabled={busy}>Cancel</button>
+                            </>
                           ) : (
                             <>
-                              <button style={styles.removeBtn} onClick={() => setTransferConfirm(o.userId)} disabled={busy} title="Make this owner the lead">Make lead</button>
-                              <button style={styles.removeBtn} onClick={() => handleRemoveOwner(o.userId)} disabled={busy} title="Remove this owner">Remove</button>
+                              <button style={styles.removeBtn} onClick={() => { setRemoveOwnerConfirm(null); setTransferConfirm(o.userId); }} disabled={busy} title="Make this owner the lead">Make lead</button>
+                              <button style={styles.removeBtn} onClick={() => { setTransferConfirm(null); setRemoveOwnerConfirm(o.userId); }} disabled={busy} title="Remove this owner">Remove</button>
                             </>
                           )
                         )}
@@ -617,13 +627,15 @@ const styles = {
   leaveConfirmRow: { display: 'flex', alignItems: 'center', gap: '8px' },
   muted: { fontSize: '14px', color: '#888' },
   ownerList: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px' },
+  // Name on the left, controls on the right; the controls go to a second line when
+  // the name leaves too little room (long usernames, phones).
   ownerItem: {
-    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+    display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '6px',
     padding: '6px 10px', border: '1px solid #e0dcd2', borderRadius: '4px', backgroundColor: '#fffdf9',
   },
-  ownerName: { fontSize: '15px', color: '#333', display: 'flex', alignItems: 'center', gap: '6px' },
+  ownerName: { fontSize: '15px', color: '#333', display: 'flex', alignItems: 'center', gap: '6px', marginRight: 'auto' },
   leadTag: { fontSize: '12px', color: '#888', fontFamily: FONT },
-  ownerControls: { display: 'flex', alignItems: 'center', gap: '6px' },
+  ownerControls: { display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap' },
   removeBtn: {
     padding: '3px 10px', fontSize: '13px', fontFamily: FONT,
     backgroundColor: 'transparent', color: '#555', border: '1px solid #ccc',

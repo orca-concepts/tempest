@@ -1275,6 +1275,12 @@ note) was verified by reading the component, not by driving a browser.
   lead's own row (while other owners exist) shows "Choose a new lead before leaving.";
   all controls are `<button>`s, no `window.confirm`/`alert`, inline styles with
   explicit `fontFamily`, no colored buttons / emoji / italics
+- [ ] **Remove** on another owner asks first (January 1, 2027): one click or a double click
+  sends nothing and shows "Remove as an owner?" with **Yes, remove** and **Cancel**;
+  "Yes, remove" removes exactly that owner; a refusal by the server is shown; only one
+  question is open at a time (Make lead or Remove); closing the overlay clears it
+- [ ] At 1280 and 375 wide, a row with a 30-character username and an open question stays
+  inside the overlay (the controls go to a second line); contributor rows too
 
 ## Phase 79a — The weekly "What changed" page (curated communities only)
 

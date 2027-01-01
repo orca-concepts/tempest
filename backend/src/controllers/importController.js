@@ -24,6 +24,7 @@ const safeBrowsing = require('../utils/safeBrowsing');
 const conceptsController = require('./conceptsController');
 const changeHistory = require('../utils/changeHistory');
 const importLinks = require('../utils/importLinks');
+const communityChoices = require('../utils/communityChoices');
 
 const { applyPathRewrite } = conceptsController._restructure;
 
@@ -699,8 +700,25 @@ const importController = {
       const gate = await communityAccess.assertCuratedOwner(commRow.rows[0] || null, userId);
       if (!gate.ok) return res.status(gate.status).json({ error: gate.error, code: gate.code });
 
+      // Phase 87a: a standalone orca-choices/1 file updates only the "How this graph
+      // is made" page — it changes nothing in the graph. Recognized before
+      // validateFile (which is for orca-import/1) and handled on its own.
+      if (file && typeof file === 'object' && !Array.isArray(file) && file.format === 'orca-choices/1') {
+        return importController._importChoicesFile(req, res, { communityId, file, dryRun });
+      }
+
       // Validate the whole file first; no changes on any error.
       const { errors, data } = validateFile(file, removeIds);
+      // Phase 87a: an orca-import/1 file may carry an optional top-level `choices_sheet`
+      // (the same block as orca-choices/1, without format/source). Validate it with the
+      // file so a mistake there refuses the whole import, and apply it in the same
+      // transaction as the graph.
+      let choicesData = null;
+      if (file && file.choices_sheet !== undefined && file.choices_sheet !== null) {
+        const cv = communityChoices.validateChoicesBlock(file.choices_sheet);
+        if (cv.errors.length) for (const e of cv.errors) errors.push({ id: e.key, text: null, reason: e.reason });
+        else choicesData = cv.data;
+      }
       if (errors.length > 0) {
         return res.status(400).json({ error: 'The import file is not valid.', code: 'invalid_import', invalid: errors });
       }
@@ -1639,6 +1657,27 @@ const importController = {
           counts.reasonsFilled = filled;
         }
 
+        // Phase 87a: the optional choices_sheet — applied in the same transaction as
+        // the graph. A dry run previews the counts and writes nothing.
+        if (choicesData) {
+          const addresses = communityChoices.addressesIn(choicesData);
+          const unsafeC = addresses.length ? await safeBrowsing.checkUrls(addresses) : new Set();
+          const cprev = await communityChoices.previewChoices(client, communityId, choicesData);
+          counts.choices = cprev.choices;
+          counts.choicesNew = cprev.newChoices;
+          counts.choicesChanged = cprev.changedChoices;
+          counts.choicesGone = cprev.goneChoices;
+          const droppedC = addresses.filter((u) => unsafeC.has(u));
+          for (const u of droppedC) { counts.unsafeUrls++; lists.unsafeUrls.push({ url: u, reason: 'flagged by Google Safe Browsing' }); }
+          if (!dryRun) {
+            await communityChoices.applyChoices(client, {
+              communityId, data: choicesData, unsafe: unsafeC, importedAt: null,
+              generatedOn: (file.source && file.source.generated_on) ? String(file.source.generated_on) : null,
+              sourceKey: data.sourceKey,
+            });
+          }
+        }
+
         counts.conflicts = lists.conflicts.length;
         counts.notInSource = lists.notInSource.length;
         counts.versionsKept = lists.versionsKept.length;
@@ -1661,7 +1700,7 @@ const importController = {
         }
 
         await client.query('ROLLBACK');
-        return res.json({ dryRun: true, counts, lists, lastImport });
+        return res.json({ dryRun: true, counts, lists, lastImport, askToolLink: await communityChoices.missingToolLink(pool, communityId, choicesData) });
       } catch (error) {
         await client.query('ROLLBACK').catch(() => {});
         throw error;
@@ -1670,6 +1709,65 @@ const importController = {
       }
     } catch (error) {
       console.error('Error importing graph:', error);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // Phase 87a: apply (or preview) a standalone orca-choices/1 file. The caller has
+  // already run the curated-owner gate. Changes nothing in the graph; a dry run rolls
+  // back. The response mirrors the graph import's { counts, lists } so ImportOverlay
+  // can show the same error list and preview.
+  _importChoicesFile: async (req, res, { communityId, file, dryRun }) => {
+    try {
+      const cv = communityChoices.validateChoicesBlock(file);
+      if (cv.errors.length) {
+        return res.status(400).json({
+          error: 'The import file is not valid.', code: 'invalid_import',
+          invalid: cv.errors.map((e) => ({ id: e.key, text: null, reason: e.reason })),
+        });
+      }
+      const data = cv.data;
+      const addresses = communityChoices.addressesIn(data);
+      const unsafe = addresses.length ? await safeBrowsing.checkUrls(addresses) : new Set();
+      const generatedOn = (file.source && file.source.generated_on) ? String(file.source.generated_on) : null;
+      const sourceKey = (file.source && file.source.key) ? String(file.source.key).trim() : null;
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const preview = await communityChoices.previewChoices(client, communityId, data);
+        const dropped = addresses.filter((u) => unsafe.has(u));
+        if (!dryRun) {
+          await communityChoices.applyChoices(client, { communityId, data, unsafe, importedAt: null, generatedOn, sourceKey });
+          await client.query('COMMIT');
+        } else {
+          await client.query('ROLLBACK');
+        }
+        const lists = {
+          unsafeUrls: dropped.map((u) => ({ url: u, reason: 'flagged by Google Safe Browsing' })),
+          warnings: [],
+        };
+        return res.json({
+          format: 'orca-choices/1',
+          dryRun: !!dryRun,
+          ...(dryRun ? { askToolLink: await communityChoices.missingToolLink(pool, communityId, data) } : {}),
+          counts: {
+            choices: preview.choices,
+            choicesNew: preview.newChoices,
+            choicesChanged: preview.changedChoices,
+            choicesGone: preview.goneChoices,
+            unsafeUrls: dropped.length,
+          },
+          lists,
+        });
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    } catch (error) {
+      console.error('Error importing choices file:', error);
       return res.status(500).json({ error: 'Internal server error' });
     }
   },

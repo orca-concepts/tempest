@@ -168,6 +168,13 @@ const createTables = async () => {
     await client.query(`
       ALTER TABLE communities ADD COLUMN IF NOT EXISTS method_updated_at TIMESTAMPTZ;
     `);
+    // Phase 87a: the last imported "choices" block (orca-choices/1, or the
+    // choices_sheet part of an orca-import/1 file), stored whole with the time it
+    // came in. Gives the page its order, groups, examples and plain rules. Lists of
+    // communities must never send it. NULL until a choices file is imported.
+    await client.query(`
+      ALTER TABLE communities ADD COLUMN IF NOT EXISTS choices_sheet JSONB;
+    `);
     await client.query(`
       CREATE TABLE IF NOT EXISTS community_owners (
         community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
@@ -1285,6 +1292,41 @@ const createTables = async () => {
     // Phase 86b: an optional "Published in" venue on a suggested answer inside a
     // branch suggestion (new_child), mirroring concept_links.publisher.
     await client.query(`ALTER TABLE feedback_suggested_nodes ADD COLUMN IF NOT EXISTS answer_publisher VARCHAR(200);`);
+
+    // Phase 87a: "How this graph is made" — choices and their versions. A choice has
+    // versions so changes leave a trace: a new version begins when `here` says
+    // something else; a new number/wording/address updates the current version in
+    // place. `way_key` is the address without the GitHub blob ref (version), so a
+    // graph and the shared community link to each other across versions. `ended_at`
+    // NULL marks the current version; a partial unique index keeps exactly one.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS community_choice_versions (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        choice_key VARCHAR(60) NOT NULL,
+        version INTEGER NOT NULL,
+        question VARCHAR(200),
+        here VARCHAR(500),
+        result VARCHAR(500),
+        way VARCHAR(2048),
+        way_key VARCHAR(2200),
+        started_at DATE NOT NULL DEFAULT CURRENT_DATE,
+        ended_at DATE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (community_id, choice_key, version)
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_choice_versions_community ON community_choice_versions(community_id, choice_key);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_choice_versions_way_key ON community_choice_versions(way_key);`);
+    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_choice_versions_current ON community_choice_versions(community_id, choice_key) WHERE ended_at IS NULL;`);
+
+    // Phase 87a: a discussion comment on a choice is a feedback_item of kind 'general'
+    // with choice_key set and no edge_id; choice_version records the version it was
+    // written about. Everything that reads "no edge_id" as "the root-question list"
+    // must exclude choice_key IS NOT NULL.
+    await client.query(`ALTER TABLE feedback_items ADD COLUMN IF NOT EXISTS choice_key VARCHAR(60);`);
+    await client.query(`ALTER TABLE feedback_items ADD COLUMN IF NOT EXISTS choice_version INTEGER;`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_feedback_items_choice ON feedback_items(community_id, choice_key);`);
 
     // ============================================================
     // Phase 85a: links inside the graph, and approaches (colour groups).

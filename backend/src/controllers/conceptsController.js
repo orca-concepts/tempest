@@ -6,6 +6,7 @@ const { loadRaisedByForEdges, loadRaisedQuestionsForLinks } = require('../utils/
 const { loadSamePaperCounts } = require('../utils/samePaperReads');
 const graphLinkReads = require('../utils/graphLinkReads');
 const approachReads = require('../utils/approachReads');
+const communityChoices = require('../utils/communityChoices');
 const { loadContributorUsernames, attachContributorAttribution } = require('../utils/contributorReads');
 const changeHistory = require('../utils/changeHistory');
 const applyEdits = require('../utils/applyEdits');
@@ -50,6 +51,10 @@ async function attachCuratedRaisedBy(rows, communityId) {
   }
   // Phase 85b: drawnFromCount per question and code/named/bears-on per answer.
   await graphLinkReads.attachGraphLinks(rows, communityId);
+  // Phase 87a: "Used in …" — other curated communities whose choices cite this answer.
+  const usedInAnswers = [];
+  for (const r of rows) for (const a of (r.answers || [])) usedInAnswers.push(a);
+  await communityChoices.attachUsedIn(usedInAnswers, communityId);
 }
 
 // ============================================================
@@ -995,6 +1000,8 @@ const conceptsController = {
           a.samePaperCount = spByLink.get(a.id) || 0;
           graphLinkReads.applyAnswerGraphInfo(a, glByLink.get(a.id));
         }
+        // Phase 87a: "Used in …" on the page's own answers.
+        await communityChoices.attachUsedIn(currentAnswers, concept.community_id);
         // Phase 77: "Added by <username>" for the page's own question and answers
         // when added by a contributor (not an owner).
         const contribMap = await loadContributorUsernames(concept.community_id);

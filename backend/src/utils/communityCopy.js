@@ -15,6 +15,7 @@
 
 const pool = require('../config/database');
 const { writeBaseline } = require('./changeHistory');
+const communityChoices = require('./communityChoices');
 
 // Mutable so tests can lower the cap without a real 20,000-edge community.
 const config = {
@@ -433,6 +434,36 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
          JOIN aidmap am ON am.old_approach = aq.approach_id
          JOIN emap qe ON qe.old_edge = aq.edge_id`
     );
+  }
+
+  // Phase 87a: carry the choices sheet along, with the tool link the original's page
+  // shows (method.tool_url, else the sheet's own tool.url — method itself is not
+  // copied). Each choice starts at version 1 in the copy; comments are never copied.
+  {
+    const srcComm = (await client.query('SELECT choices_sheet, method FROM communities WHERE id = $1', [srcId])).rows[0];
+    const sheet = srcComm && srcComm.choices_sheet ? srcComm.choices_sheet : null;
+    if (sheet && Array.isArray(sheet.choices)) {
+      const method = srcComm.method || {};
+      const toolUrl = (method.tool_url && String(method.tool_url).trim()) || (sheet.tool && sheet.tool.url) || null;
+      const toolName = (method.tool && String(method.tool).trim()) || (sheet.tool && sheet.tool.name) || null;
+      const newSheet = {
+        tool: (toolUrl || toolName) ? { name: toolName || null, url: toolUrl || null } : null,
+        sourceKey: sheet.sourceKey || null,
+        generatedOn: sheet.generatedOn || null,
+        importedAt: sheet.importedAt || null,
+        choices: sheet.choices,
+        basics: Array.isArray(sheet.basics) ? sheet.basics : [],
+      };
+      await client.query('UPDATE communities SET choices_sheet = $1::jsonb WHERE id = $2', [JSON.stringify(newSheet), newCid]);
+      for (const c of sheet.choices) {
+        const wk = c.way ? communityChoices.wayKey(c.way) : null;
+        await client.query(
+          `INSERT INTO community_choice_versions (community_id, choice_key, version, question, here, result, way, way_key)
+           VALUES ($1, $2, 1, $3, $4, $5, $6, $7)`,
+          [newCid, c.key, c.question, c.here, c.result, c.way, wk]
+        );
+      }
+    }
   }
 
   // Phase 78a: seed the copy's change history with one `copy` baseline batch — a

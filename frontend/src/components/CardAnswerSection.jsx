@@ -10,6 +10,50 @@ import { NamedWorkLine, BearsOnExpander } from './GraphLinkControls';
 import { displayComment } from '../utils/trimRepeatedNamedWork';
 import { LINK_AFFIRMATION } from '../config/constants';
 
+const UI_FONT = '"EB Garamond", Georgia, serif';
+function fmtUntil(ymd) {
+  if (!ymd) return '';
+  try { return new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' }); }
+  catch (e) { return ymd; }
+}
+
+// Phase 87a: "Used in …" on a curated answer — the other curated communities whose
+// choices page cites this paper as a "way". Active ones first (up to three, then
+// "and N more"); communities that have moved on stand below, with the date.
+const UsedInLine = ({ usedIn }) => {
+  const [expanded, setExpanded] = useState(false);
+  const active = usedIn.filter((u) => u.until == null);
+  const moved = usedIn.filter((u) => u.until != null);
+  const shownActive = expanded ? active : active.slice(0, 3);
+  const moreActive = active.length - shownActive.length;
+  const link = (u, key) => (
+    <a key={key} href={`/c/${u.slug}/how#${u.key}`} style={usedInStyles.link}>{u.name}</a>
+  );
+  return (
+    <div style={usedInStyles.wrap}>
+      {active.length > 0 && (
+        <div style={usedInStyles.line}>
+          Used in {shownActive.map((u, i) => (
+            <React.Fragment key={i}>{i > 0 ? ', ' : ''}{link(u, i)}</React.Fragment>
+          ))}
+          {moreActive > 0 && (
+            <>{' '}<button type="button" style={usedInStyles.more} onClick={() => setExpanded(true)}>and {moreActive} more</button></>
+          )}
+        </div>
+      )}
+      {moved.map((u, i) => (
+        <div style={usedInStyles.line} key={`m${i}`}>Used before in {link(u, `mv${i}`)}, until {fmtUntil(u.until)}</div>
+      ))}
+    </div>
+  );
+};
+const usedInStyles = {
+  wrap: { marginTop: '4px' },
+  line: { fontSize: '12px', color: '#888', fontFamily: UI_FONT, overflowWrap: 'anywhere' },
+  link: { color: '#555', textDecoration: 'underline', fontFamily: UI_FONT },
+  more: { background: 'transparent', border: 'none', padding: 0, color: '#555', cursor: 'pointer', fontSize: '12px', fontFamily: UI_FONT, textDecoration: 'underline' },
+};
+
 // Phase 72b: the answer section rendered inside a question card in curated
 // communities. Reader view shows each answer's title (external link), publication
 // date, and comment. There are no vote controls here.
@@ -367,6 +411,8 @@ const CardAnswerSection = ({
                   )}
                 />
               )}
+              {/* Phase 87a: other curated communities whose choices cite this paper. */}
+              {Array.isArray(a.usedIn) && a.usedIn.length > 0 && <UsedInLine usedIn={a.usedIn} />}
               {/* Phase 77: attribution for an answer added by a contributor. */}
               {a.addedByUsername && !canEditAnswer(a) && (
                 <div style={styles.addedBy}>Added by {a.addedByUsername}</div>

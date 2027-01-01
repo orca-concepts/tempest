@@ -2,10 +2,11 @@ const express = require('express');
 const router = express.Router();
 const communitiesController = require('../controllers/communitiesController');
 const importController = require('../controllers/importController');
+const choicesController = require('../controllers/choicesController');
 const authenticateToken = require('../middleware/auth');
 const { optionalAuth } = require('../middleware/auth');
 const { importLimiter, tagWriteLimiter } = require('../utils/userRateLimiter');
-const { copyDryRunLimiter, relatedLimiter } = require('../utils/securityLimiters');
+const { copyDryRunLimiter, relatedLimiter, choicesLimiter } = require('../utils/securityLimiters');
 
 // GET routes use optionalAuth — guests can browse read-only.
 // POST requires login.
@@ -37,6 +38,9 @@ router.post('/:id/related/hide', authenticateToken, communitiesController.hideRe
 // Phase 79a: weekly "What changed" digest (guest). Registered before the `/:slug`
 // catch-all so the two-segment path resolves here.
 router.get('/:slug/changes', optionalAuth, communitiesController.getCommunityChanges);
+// Phase 87a: "How this graph is made" (guest). Registered before the `/:slug`
+// catch-all so the two-segment path resolves here, not as a slug.
+router.get('/:slug/how', optionalAuth, choicesLimiter, choicesController.getHow);
 router.get('/:slug', optionalAuth, communitiesController.getCommunityBySlug);
 router.post('/', authenticateToken, communitiesController.createCommunity);
 

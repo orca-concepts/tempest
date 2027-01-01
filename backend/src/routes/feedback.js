@@ -13,6 +13,8 @@ router.get('/edge/:edgeId', optionalAuth, feedbackController.getFeedbackForEdge)
 // Phase 72e-2: a page's new_child (branch) suggestions (guest-accessible), and the
 // owner inbox for a whole community (owners only).
 router.get('/page', optionalAuth, feedbackController.getPageFeedback);
+// Phase 87a: the discussion of one choice (guest-readable).
+router.get('/choice', optionalAuth, feedbackController.getChoiceFeedback);
 router.get('/inbox', authenticateToken, feedbackController.getInbox);
 // Phase 77: contributions (questions + answers added by contributors; owners only).
 router.get('/contributions', authenticateToken, feedbackController.getContributions);

@@ -1,6 +1,6 @@
 # Phase 87: Choices
 
-Specified December 31, 2026. Curated communities only. Step 2 of the plan "owners run and hone their own graphs" (`ORCA_STATUS.md`, To-Do List). It replaces a first draft of the same day, `PHASE_87_RULES.md`, which listed rules.
+Specified December 31, 2026. **87a built, reviewed and corrected December 31.** Curated communities only. Step 2 of the plan "owners run and hone their own graphs" (`ORCA_STATUS.md`, To-Do List). It replaces a first draft of the same day, `PHASE_87_RULES.md`, which listed rules.
 
 **Goal:** owners, readers and other tool builders see how a graph is made, as choices that could have been made differently, and can talk about them: about this graph, and about the choice in general.
 
@@ -41,7 +41,7 @@ From top to bottom:
 
 1. The community's name as a link back, and "How this graph is made".
 2. **"Extraction Tool:"** and the link. Shown is the address without `https://`; for GitHub only owner and repository, also when the link goes to an exact version. A link the owner typed counts first, then the one from the file. With neither: "Extraction Tool: not given".
-3. "Orca cannot verify that this tool was used, or that the choices below were followed. You can check the answers: each one links to its paper." When at least 90% of the visible answers have `source_location`, the last sentence ends "…links to its paper and says where in it to look."
+3. "Orca cannot verify that this tool was used, or that the choices below were followed. You can check the answers: each one links to its paper." When at least 90% of the visible answers have `source_location`, the last sentence ends "…links to its paper and says where in it to look." The first sentence names only what the page shows: with a tool and no choices "…that this tool was used.", with choices and no tool "…that the choices below were followed.", with neither "Orca cannot verify how this graph was made."
 4. "Each choice could have been made differently. Last import December 28, 2026."
 5. The choices in their groups, in the order of the file.
 6. "▸ The tool's other rules (9)": the plain list.
@@ -49,7 +49,7 @@ From top to bottom:
 
 **A choice:** the question; what is done here; what came out, in gray; and a row of links:
 - **"▸ Example"** opens the file's example: one line, and one or two questions of this graph, each a link to its card.
-- **"Discuss here (3)"**: the discussion of this choice for this graph, with the number of open comments on the current version.
+- **"Discuss here (3)"**: the discussion of this choice for this graph, with the number of visible comments on the current version. Decided ones count too, because they are still part of the discussion.
 - **"Other ways of doing this"**: the card in the shared community (see below). Left out when there is none.
 - **"See it on GitHub"**: the address of this way.
 
@@ -75,7 +75,7 @@ It is reader feedback, with everything that has: comments, replies, votes, hidin
 - When the number has changed since a comment was written, the comment shows "When this was written: 8 of 2,255 questions have answers from more than one paper."
 - An owner who changes a choice because of a comment marks the comment incorporated, as for every other suggestion.
 - "Discuss here" opens a panel like the one on a card: the choice, "Add a comment" and the comments. A guest sees them and is asked to log in to write.
-- The owner's inbox shows it as "Comment" with "On a choice" and the choice's question, and "Open the choice".
+- The owner's inbox shows it as "Comment" with "On a choice" and the choice's question, and "Open the choice". Instead of the line about changing the page it says "To follow it, change the choice in your file and import the file, then mark this incorporated."
 - Everything that today reads "no `edge_id`" as "the list of root questions" must leave these out: the page panel's list, its count, and the numbers on the community page.
 - When a later file no longer has the choice, its comments move to "Archived" in the inbox, like those of a deleted question.
 
@@ -133,13 +133,21 @@ A card in the shared community often has several ways, and a comment should say 
 
 | Method | Path | Who | What |
 |---|---|---|---|
-| GET | `/api/communities/:slug/how` | Guest | Everything the page needs, with the examples' questions and links, the number of open comments for each choice, and `isOwner`. No user name or id |
+| GET | `/api/communities/:slug/how` | Guest | Everything the page needs, with the examples' questions and links, the number of visible comments for each version of a choice, and `isOwner`. No user name or id |
 | GET | `/api/feedback/choice?communityId=&key=` | Guest | The comments on one choice, in the same shape as those of a card |
 
 - `POST /api/feedback` takes `{ communityId, choiceKey, kind: 'general', comment }`. 404 `unknown_choice` when the choice has no current version. The server sets the version. The other feedback endpoints work as for every item.
 - The reads of a page's questions add `usedIn: [{ name, slug, key, until }]` to answers, in curated communities.
 - **Import:** `importGraph` recognizes `orca-choices/1` before `validateFile`, with the same owner check and `dryRun`. For `orca-import/1` the block is checked with the file and written in the same transaction as the graph.
 - **Copying** takes the sheet along, with the link that the original's page shows. Each choice starts at version 1 in the copy. Comments are not copied, as for other feedback.
+
+### As built (December 31)
+
+- Backend: `utils/communityChoices.js` (checking, versions, the page, "Used in"), `controllers/choicesController.js`. Frontend: `pages/CommunityHow.jsx`, `components/ChoiceFeedbackPanel.jsx` (the discussion; each comment is the same `FeedbackItem` as on a card), `components/ExtractionToolForm.jsx` (the link, and "What is different" in a copy).
+- "Other ways of doing this" links to the answer (`/link/<id>`), which always opens the card that holds it. A `/concept` link would open the question's own page when it has sub-questions.
+- The ids in an example belong to the `source.key` of the choices file, so they are looked up in that source only.
+- The format is described in `docs/IMPORT_FORMAT.md`, "The choices file".
+- Tests: `backend/phase87a-test.js`, 76 checks. Checked in a browser as guest, reader and owner at 1280 and 375 pixels, with the real graph and both files.
 
 ### Not now
 

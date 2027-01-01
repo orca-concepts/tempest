@@ -52,6 +52,22 @@ const EXTRA_COUNT_LABELS = [
   ['linksLeftOut', 'Links left out'],
 ];
 
+// Phase 87a: the choices block's preview (orca-choices/1, or an orca-import/1's
+// choices_sheet). `graphOnly` true → the file changes nothing in the graph.
+const ChoicesSummary = ({ counts, graphOnly }) => {
+  if (counts.choices == null) return null;
+  const parts = [];
+  if (counts.choicesNew) parts.push(`${counts.choicesNew} new`);
+  if (counts.choicesChanged) parts.push(`${counts.choicesChanged} changed`);
+  if (counts.choicesGone) parts.push(`${counts.choicesGone} gone`);
+  return (
+    <div style={styles.choicesSummary}>
+      <div style={styles.choicesLine}>Choices: {counts.choices}{parts.length ? ` · ${parts.join(', ')}` : ''}</div>
+      {graphOnly && <div style={styles.choicesNote}>Nothing in the graph changes.</div>}
+    </div>
+  );
+};
+
 const CountsGrid = ({ counts }) => (
   <div style={styles.countsGrid}>
     {COUNT_LABELS.map(([key, label]) => (
@@ -90,6 +106,7 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
   const [running, setRunning] = useState(false);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [error, setError] = useState('');
+  const [toolUrl, setToolUrl] = useState(''); // Phase 87a: asked for when no link is known
 
   // Escape closes.
   useEffect(() => {
@@ -157,6 +174,18 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
     if (!parsedFile || confirmBusy) return;
     setConfirmBusy(true);
     setError('');
+    // Phase 87a: save the tool's link first, so that a mistake in it stops here, before
+    // anything is imported.
+    const ask = preview && preview.askToolLink;
+    if (ask && toolUrl.trim()) {
+      try {
+        await communitiesAPI.setMethod(communityId, { ...(ask.method || {}), tool_url: toolUrl.trim() });
+      } catch (err) {
+        setError(`${err.response?.data?.error || 'The link to the tool could not be saved.'} Nothing was imported.`);
+        setConfirmBusy(false);
+        return;
+      }
+    }
     try {
       const res = await communitiesAPI.importGraph(communityId, {
         file: parsedFile,
@@ -164,7 +193,7 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
         removeIds: [...removeChecked],
       });
       setResult(res.data);
-      setLastImport({ createdAt: res.data.createdAt, counts: res.data.counts });
+      if (res.data.createdAt) setLastImport({ createdAt: res.data.createdAt, counts: res.data.counts });
       if (onImported) onImported();
     } catch (err) {
       setError(err.response?.data?.error || 'The import failed.');
@@ -207,7 +236,7 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
           {fileName && <span style={styles.fileName}>{fileName}</span>}
         </div>
         <div style={styles.hint}>
-          An orca-import/1 file. The preview runs automatically; nothing is changed until you confirm.
+          An orca-import/1 or orca-choices/1 file. The preview runs automatically; nothing is changed until you confirm.
         </div>
 
         {fileError && <div style={styles.error}>{fileError}</div>}
@@ -235,12 +264,21 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
             {result && <div style={styles.doneBanner}>Import complete.</div>}
             {/* Phase 85a (fix 2): a warning about an old file, above the counts. */}
             {data.lists.fileWarning && <div style={styles.fileWarning}>{data.lists.fileWarning}</div>}
-            <CountsGrid counts={data.counts} />
-            <ExtraCountsGrid counts={data.counts} />
-            {data.counts.reasonsFilled > 0 && (
-              <div style={styles.reasonsFilled}>
-                Adds reasons to {data.counts.reasonsFilled} {data.counts.reasonsFilled === 1 ? 'change' : 'changes'} already recorded.
-              </div>
+            {/* Phase 87a: a standalone orca-choices/1 file changes only the choices page. */}
+            {data.format === 'orca-choices/1' ? (
+              <ChoicesSummary counts={data.counts} graphOnly={true} />
+            ) : (
+              <>
+                <CountsGrid counts={data.counts} />
+                <ExtraCountsGrid counts={data.counts} />
+                {/* An orca-import/1 file may carry a choices_sheet too. */}
+                <ChoicesSummary counts={data.counts} graphOnly={false} />
+                {data.counts.reasonsFilled > 0 && (
+                  <div style={styles.reasonsFilled}>
+                    Adds reasons to {data.counts.reasonsFilled} {data.counts.reasonsFilled === 1 ? 'change' : 'changes'} already recorded.
+                  </div>
+                )}
+              </>
             )}
 
             <ListBlock
@@ -307,6 +345,16 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
               renderItem={(w, i) => (<div key={i} style={styles.item}>{w}</div>)}
             />
           </>
+        )}
+
+        {/* Phase 87a: no link to the tool from the owner or the file: ask for one. */}
+        {preview && !result && preview.askToolLink && (
+          <label style={styles.toolAsk}>
+            <span style={styles.toolTitle}>Extraction Tool</span>
+            <span>Orca cannot verify how your file was made. A public tool lets readers see for themselves, so they are more likely to trust your graph.</span>
+            <input type="text" value={toolUrl} onChange={(e) => setToolUrl(e.target.value)} maxLength={2048} placeholder="Link to the tool, for example on GitHub" style={styles.toolInput} />
+            <span style={styles.toolNote}>Without a link, readers see “Extraction Tool: not given”.</span>
+          </label>
         )}
 
         <div style={styles.footer}>
@@ -389,6 +437,13 @@ const styles = {
   doneBanner: { fontSize: '15px', color: '#2a2a2a', margin: '6px 0 12px', fontFamily: FONT },
   reasonsFilled: { fontSize: '14px', color: '#444', margin: '0 0 12px', fontFamily: FONT },
   fileWarning: { fontSize: '13px', color: '#5a4a2a', backgroundColor: '#fdf6e3', border: '1px solid #e6dcc0', borderRadius: '4px', padding: '8px 12px', margin: '0 0 12px', fontFamily: FONT },
+  toolAsk: { display: 'flex', flexDirection: 'column', gap: '6px', border: '1px solid #d4d0c8', borderRadius: '5px', backgroundColor: 'white', padding: '12px 14px', margin: '12px 0', fontSize: '14px', lineHeight: 1.45, color: '#444', fontFamily: FONT },
+  toolTitle: { fontSize: '15px', color: '#222', fontFamily: FONT },
+  toolInput: { width: '100%', padding: '8px 10px', fontSize: '14px', fontFamily: FONT, border: '1px solid #ccc', borderRadius: '4px', outline: 'none', color: '#333', backgroundColor: 'white', boxSizing: 'border-box' },
+  toolNote: { fontSize: '13px', color: '#777', fontFamily: FONT },
+  choicesSummary: { margin: '10px 0', fontFamily: FONT },
+  choicesLine: { fontSize: '14px', color: '#333', fontFamily: FONT },
+  choicesNote: { fontSize: '13px', color: '#777', marginTop: '2px', fontFamily: FONT },
   countsGrid: {
     display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px',
     margin: '6px 0 14px',

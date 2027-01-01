@@ -2766,4 +2766,139 @@ and `frontend/ npm run build` still pass.
   `feedback_suggested_nodes.answer_publisher`); the page behind reloads in place after an
   accept, including the root list; `npm run build` passes
 
+## Phase 87a — How this graph is made (choices page, discussion, cross-community links)
+
+Scripted API coverage lives in `backend/phase87a-test.js` (76 checks, all passing),
+which spawns its OWN backend (`phase87a-launch.js`, stubbing Safe Browsing on
+"unsafe-sentinel" and neutralising limiters) on PORT 5196, builds throwaway
+users/communities/graphs with SQL and the real HTTP endpoints, uses the real choices
+file (`question-extraction/tmp-out/orca-choices-mechinterp.json`, 16 choices) and the
+shared-community file (`orca-import-extraction-choices.json`), then cleans up every row
+(concepts first — the concepts→communities FK is RESTRICT, not CASCADE). It purges
+leftover `p87-%` communities at startup because the cross-community reads search all
+curated communities. Re-run: `node phase87a-test.js` (5196 free; dev DB migrated).
+Curated communities only; reading-only for the graph. The 74c (39), 75c (30), 78a (57),
+84 (64), 85a (64), 85b (54), 85d (59), 85e (30), 86a (32), 86b (71) and security (71)
+suites still pass, as do 73, 75a, 75b, 77, 78b, 79a, 80a, 80b, 80c, 81, 82, 83 and 85c; `frontend/ npm run build` passes. No browser driver assertion is
+scripted here; see the browser notes below.
+
+### 87a-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly, also on a database in the live shape (no new
+  columns before the run). `communities` gains `choices_sheet JSONB`. `feedback_items`
+  gains `choice_key VARCHAR(60)` and `choice_version INTEGER` with index
+  `idx_feedback_items_choice (community_id, choice_key)`. `community_choice_versions`
+  exists: `id`, `community_id` (FK CASCADE), `choice_key`, `version`, `question`, `here`,
+  `result`, `way`, `way_key` (indexed), `started_at`, `ended_at` (NULL = current),
+  UNIQUE `(community_id, choice_key, version)`, and the partial unique index
+  `idx_choice_versions_current` keeping exactly one current version per choice
+
+### 87a-2 — The file and the public read (`GET /api/communities/:slug/how`, guest)
+- [ ] The real choices file imported into an empty community and into a community with a
+  graph: 16 choices in the right groups and file order; before and after the choices
+  import the concepts / edges / concept_links / tag_groups / change_events counts and
+  newest ids are unchanged (the import changes nothing in the graph)
+- [ ] A dry run previews `counts.choices / choicesNew / choicesChanged / choicesGone` and
+  writes nothing
+- [ ] An `orca-import/1` file may carry a `choices_sheet` block: the graph and the choices
+  apply in one transaction; a mistake in the block refuses the WHOLE file (graph
+  included); a file with no block leaves the choices page as it is
+- [ ] Validation: a bad key (characters), a duplicate key, a missing `here`, a bad `way`,
+  over-limits — reported together (one message each) with 400 `invalid_import`, nothing
+  created. An unsafe address (Safe Browsing) is left out with a warning and the choice is
+  kept with its `way` cleared
+- [ ] `/how` sends no user name and no user id, as a guest and as an owner; `GET
+  /communities` and `GET /communities/:slug` never carry `choices_sheet`
+- [ ] States: a community that never had an import, a link or a file → `blank`; a tool
+  link but no choices file → `no_choices`; a file present → `full`
+
+### 87a-3 — Versions
+- [ ] A changed file gives a NEW version for each choice whose `here` changed (the old
+  version gets `ended_at`), and updates the others in place (a new number in `result`, a
+  reworded `question`, or a newer address — no version change, no date change)
+- [ ] Re-importing the same changed file changes nothing (0 new / 0 ended)
+- [ ] A choice missing from a later file ends; re-adding it is the next version
+- [ ] The partial unique index keeps exactly one current version per choice (a second
+  current insert is refused)
+
+### 87a-4 — Discussion of a choice
+- [ ] `POST /api/feedback` with `{ communityId, choiceKey, kind: 'general', comment }`
+  creates a comment on the choice's current version (the server sets the version); 401
+  for a guest; 404 `unknown_choice` when the choice has no current version; 403
+  `curated_only` in an open community
+- [ ] `GET /api/feedback/choice?communityId=&key=` returns the comments (same shape as a
+  card) with each item's `choiceVersion` and the choice's `versions`; reply, vote, edit,
+  delete, owner mark-incorporated / decline / reopen / hide all work; an owner reply locks
+  the thread
+- [ ] Comments on version 1 stay with it after the choice changes (a new comment belongs
+  to the new version); the `/how` `comments` count is every visible comment on that version,
+  decided ones included, for the current and for each earlier version; each comment keeps a snapshot of what had come out then (for "When this was
+  written" when the number has changed)
+- [ ] A choice comment appears in NO root-question list or count: the page panel list
+  (`GET /feedback/page`), its count, and the per-card counts all exclude it (they filter
+  `kind = 'new_child'` / `edge_id = ANY`)
+- [ ] The owner inbox shows it with `nav.kind = 'choice'` and the choice's question ("On a
+  choice" / "Open the choice"); when a later file drops the choice, its comments move to
+  Archived and are read-only (409 `archived` on a write)
+
+### 87a-5 — The links between a graph and the shared community
+- [ ] On a choice, "Other ways of doing this" opens the card in another curated community
+  whose answer has the same `way` address (oldest answer wins; the version in a GitHub
+  blob URL does not count, other addresses must be equal); the falls-back-to-an-earlier-
+  version case; a different `#fragment` / file / repo / owner does not match; a non-GitHub
+  address matches only when equal
+- [ ] On an answer (any curated community), `usedIn: [{ name, slug, key, until }]` lists
+  curated communities whose choices cite this paper (active first, then "used before … ,
+  until <date>"); the community itself is excluded; version-insensitive match works with a
+  different blob ref; a hidden / deleted / legally-held answer or question is never matched
+- [ ] Both are found with a fixed number of queries per page (`attachUsedIn` is one query;
+  `cardForWayKey` is one query per choice)
+- [ ] An example resolves its 1–2 question ids to visible cards in this community (both
+  there / one there / none there); a deleted or legally-held example question is left out
+
+### 87a-6 — Examples, comment-on-one-answer, copy, delete, export
+- [ ] The comment form's "About" (a general comment with `targetLinkId`) snapshots that
+  answer's title and shows "On "…""; an answer on another card is refused
+  (`link_not_on_edge`); this is for every curated community
+- [ ] Copying a community carries the choices and the tool link (each choice starts at
+  version 1 in the copy) and no comments; a new choices file imported into the copy does
+  not touch the original's versions
+- [ ] Deleting a community (or a user) with choice comments works; the data export
+  includes a user's choice comment (an authored feedback item)
+- [ ] Saving the tool link keeps the other stored method parts (the `/how` owner form
+  resubmits the whole method set plus the new `tool_url`)
+
+### 87a-7 — Frontend (build + browser)
+- [ ] `frontend/ npm run build` passes. `/c/:slug/how` is mounted in AppShell exactly like
+  `/c/:slug/changes` (shared `isFullCommunityPage` flag: no `?gtab=` rewrite, phone menu,
+  active "Use Orca" link off, back button); "How this graph is made" stands beside "What
+  changed" in the curated community header; `CommunityMethod` keeps only "What is
+  different"; `CardAnswerSection` shows "Used in …" on answers; the choice discussion panel
+  and the `ExtractionToolForm` (page + import window) use inline styles, `<button>`
+  controls, no colored buttons / emoji / italics; links to other pages are `<a>`
+- [ ] Browser (Edge) at 1280×900 and 375×812 — guest: community page → How → back;
+  `#<key>` deep link highlights; an example and "Other ways" open a card; "Used in" →
+  choice and back; "Discuss here" → login prompt. Reader: a comment, reply, vote, edit,
+  delete; a comment about one answer on a card with two. After a changed file: "Since …",
+  "Earlier" and both versions' comments. Owner: the inbox comment, "Open the choice",
+  reply/mark-incorporated; the tool link; the import window with and without a link; a
+  community with no file, one never imported, and a copy. No sideways scroll, no console
+  errors
+- [ ] In the discussion, Escape and a click outside do not lose a text that has been started;
+  deleting asks "Yes / No"; the "2 comments" link at an earlier version opens the panel at
+  that version
+- [ ] The form for a comment on a card ("Something else") has "About" with "The whole
+  question" and every answer; the comment shows "On “…”" on the card and in the inbox
+- [ ] Inbox: a comment on a choice says "On a choice", has "Open the choice", and tells the
+  owner to change the choice in the file; when the choice is no longer listed it is read-only
+  under "Archived"
+- [ ] Import window: with no tool link from the owner or the file it asks for one; a link
+  without http(s) stops before anything is imported; with a link it does not ask
+- [ ] In a copy, "Change the link" also has "What is different from the original"; saving one
+  keeps the other
+- [ ] The sentence under "Extraction Tool" names only what is there: "…that this tool was
+  used, or that the choices below were followed", only one of the two, or "…how this graph
+  was made"
+- [ ] "Used before in …, until <date>" shows the same day as "Until <date>" on the choices
+  page (also in a time zone west of Greenwich)
+
 **END OF TESTING CHECKLIST**

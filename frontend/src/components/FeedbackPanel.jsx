@@ -59,6 +59,8 @@ const FeedbackForm = ({ concept, initial, onSubmit, onCancel }) => {
     initial && initial.kind === 'edit_answer' ? initial.targetLinkId : (answers[0] ? answers[0].id : null)
   );
   const selectedAnswer = answers.find((a) => a.id === targetLinkId) || null;
+  // Phase 87a: a comment can be about one answer. '' = the whole question.
+  const [aboutLinkId, setAboutLinkId] = useState('');
   const initialAns = initial && initial.kind === 'edit_answer' ? (initial.proposal || {}) : null;
   const [ansTitle, setAnsTitle] = useState(initialAns ? (initialAns.title || '') : '');
   const [ansUrl, setAnsUrl] = useState(initialAns ? (initialAns.url || '') : '');
@@ -95,6 +97,7 @@ const FeedbackForm = ({ concept, initial, onSubmit, onCancel }) => {
       if (!editing) payload.targetLinkId = targetLinkId;
     } else if (kind === 'general') {
       if (!payload.comment) { setError('Enter a comment.'); return; }
+      if (!editing && aboutLinkId) payload.targetLinkId = Number(aboutLinkId);
     }
     if (!editing) payload.kind = kind;
     setBusy(true);
@@ -163,6 +166,16 @@ const FeedbackForm = ({ concept, initial, onSubmit, onCancel }) => {
             <input type="date" value={ansDate} onChange={(e) => setAnsDate(e.target.value)} style={styles.dateInput} />
           </label>
         </>
+      )}
+
+      {kind === 'general' && !editing && answers.length > 0 && (
+        <label style={styles.fieldLabel}>
+          <span style={styles.fieldLabelText}>About</span>
+          <select value={aboutLinkId} onChange={(e) => setAboutLinkId(e.target.value)} style={styles.select}>
+            <option value="">The whole question</option>
+            {answers.map((a) => <option key={a.id} value={a.id}>{a.title || a.url}</option>)}
+          </select>
+        </label>
       )}
 
       <label style={styles.fieldLabel}>
@@ -269,7 +282,9 @@ const timeStr = (d) => {
   try { return new Date(d).toLocaleDateString(); } catch { return ''; }
 };
 
-const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, onPageRefresh, onAccepted, onStale, onError, isGuest, onRequestLogin }) => {
+// Also used by the discussion of a choice (ChoiceFeedbackPanel, Phase 87a), which adds
+// `note`, a line below the comment.
+export const FeedbackItem = ({ item, note = null, isOwner, canModerate, currentUserId, onChanged, onPageRefresh, onAccepted, onStale, onError, isGuest, onRequestLogin }) => {
   const [showReply, setShowReply] = useState(false);
   const [replyBody, setReplyBody] = useState('');
   const [editingReplyId, setEditingReplyId] = useState(null);
@@ -319,8 +334,12 @@ const FeedbackItem = ({ item, isOwner, canModerate, currentUserId, onChanged, on
       </div>
 
       <FeedbackChange item={item} showAnswer />
+      {item.kind === 'general' && item.snapshot?.answer && (
+        <div style={styles.onAnswer}>On “{item.snapshot.answer.title || item.snapshot.answer.url}”</div>
+      )}
 
       {item.comment && <LinkifiedText text={item.comment} lines={6} style={styles.comment} />}
+      {note && <div style={styles.onAnswer}>{note}</div>}
 
       <div style={styles.metaRow}>
         <span style={styles.metaAuthor}>
@@ -583,7 +602,7 @@ const FeedbackPanel = ({
   ), document.body);
 };
 
-const styles = {
+export const styles = {
   overlay: {
     position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
     backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center',
@@ -622,6 +641,7 @@ const styles = {
   statusLabel: { fontSize: '12px', color: '#555', fontFamily: FONT, border: '1px solid #cfc9bd', borderRadius: '10px', padding: '1px 9px' },
   hiddenLabel: { fontSize: '12px', color: '#999', fontFamily: FONT },
   comment: { fontSize: '14px', color: '#444', fontFamily: FONT, lineHeight: 1.45, marginTop: '4px', overflowWrap: 'anywhere', wordBreak: 'break-word' },
+  onAnswer: { fontSize: '13px', color: '#777', fontFamily: FONT, lineHeight: 1.4, marginTop: '3px', overflowWrap: 'anywhere' },
   metaRow: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '8px' },
   metaAuthor: { fontSize: '12px', color: '#666', fontFamily: FONT },
   metaTime: { fontSize: '12px', color: '#aaa', fontFamily: FONT },

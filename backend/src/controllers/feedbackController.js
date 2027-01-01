@@ -582,6 +582,13 @@ const feedbackController = {
       const { edgeId, kind, targetLinkId, proposal, comment } = req.body;
       const userId = req.user.userId;
 
+      // Phase 87a: a comment on a choice (the "How this graph is made" page) — a
+      // general comment with choiceKey and no edge. Routed first, since there is no
+      // edge to resolve the community from and it does not depend on `kind`.
+      if (req.body.choiceKey != null && String(req.body.choiceKey).trim() !== '') {
+        return feedbackController._createChoiceComment(req, res);
+      }
+
       if (!KINDS.has(kind)) return res.status(400).json({ error: 'Unknown feedback kind', code: 'invalid_kind' });
       // Phase 72e-2: new_child (branch) suggestions carry a nested node tree and
       // may target a page's parent edge or the community root list (edgeId null).
@@ -614,7 +621,12 @@ const feedbackController = {
       let resolvedLinkId = null;
       let resolvedTargetEdgeId = null;
 
-      if (kind === 'edit_answer') {
+      // edit_answer always targets an answer; Phase 87a lets a general comment name one
+      // answer too ("About" on the card form, for every curated community). The link
+      // must be on this edge either way.
+      const wantsAnswerTarget = kind === 'edit_answer'
+        || (kind === 'general' && targetLinkId != null && String(targetLinkId).trim() !== '');
+      if (wantsAnswerTarget) {
         const lid = parseInt(targetLinkId, 10);
         if (!lid || isNaN(lid)) return res.status(400).json({ error: 'targetLinkId is required', code: 'target_required' });
         const linkRow = await pool.query(
@@ -741,6 +753,117 @@ const feedbackController = {
     }
   },
 
+  // Phase 87a: POST /api/feedback with { communityId, choiceKey, comment } — a
+  // discussion comment on a choice (stored as a general item with choice_key, no edge).
+  // The server sets the version from the choice's current version. 404 unknown_choice
+  // when the choice has no current version.
+  _createChoiceComment: async (req, res) => {
+    try {
+      const userId = req.user.userId;
+      const cid = parseInt(req.body.communityId, 10);
+      if (!cid || isNaN(cid)) return res.status(400).json({ error: 'communityId is required' });
+      const choiceKey = String(req.body.choiceKey).trim();
+      const comm = await loadCommunity(cid);
+      if (!comm) return res.status(404).json({ error: 'Community not found' });
+      if (comm.mode !== 'curated') {
+        return res.status(403).json({ error: 'Choices only exist in curated communities.', code: 'curated_only' });
+      }
+
+      const cur = await pool.query(
+        `SELECT version, question, here, result FROM community_choice_versions
+          WHERE community_id = $1 AND choice_key = $2 AND ended_at IS NULL`,
+        [cid, choiceKey]
+      );
+      if (cur.rows.length === 0) {
+        return res.status(404).json({ error: 'That choice is not part of this graph.', code: 'unknown_choice' });
+      }
+      const v = cur.rows[0];
+
+      const rawComment = req.body.comment != null ? String(req.body.comment).trim() : '';
+      if (!rawComment) return res.status(400).json({ error: 'A comment is required.', code: 'comment_required' });
+      if (rawComment.length > MAX_COMMENT) return res.status(400).json({ error: `Comment is too long (max ${MAX_COMMENT} characters).`, code: 'comment_too_long' });
+
+      // snapshot keeps what was on screen when written: the choice's question, what was
+      // done then, and what had come out by then (so "When this was written" can show
+      // an out-of-date number).
+      const snapshot = { questionText: v.question, here: v.here, result: v.result };
+      const inserted = await pool.query(
+        `INSERT INTO feedback_items (community_id, edge_id, kind, choice_key, choice_version, snapshot, comment, author_id)
+         VALUES ($1, NULL, 'general', $2, $3, $4, $5, $6) RETURNING id`,
+        [cid, choiceKey, v.version, JSON.stringify(snapshot), rawComment, userId]
+      );
+      res.status(201).json({ message: 'Comment posted', id: inserted.rows[0].id });
+    } catch (error) {
+      console.error('Error creating choice comment:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
+  // GET /api/feedback/choice?communityId=&key= — the discussion of one choice
+  // (guest-readable). Same item shape as the card read, plus each item's choiceVersion;
+  // the panel groups current-version comments above earlier-version ones.
+  getChoiceFeedback: async (req, res) => {
+    try {
+      const cid = parseInt(req.query.communityId, 10);
+      if (!cid || isNaN(cid)) return res.status(400).json({ error: 'communityId is required' });
+      const choiceKey = req.query.key != null ? String(req.query.key).trim() : '';
+      if (!choiceKey) return res.status(400).json({ error: 'key is required' });
+      const comm = await loadCommunity(cid);
+      if (!comm) return res.status(404).json({ error: 'Community not found' });
+
+      const userId = req.user ? req.user.userId : -1;
+      const isCommunityOwner = req.user ? await communityAccess.isOwner(cid, userId) : false;
+      const canModerate = req.user ? (isSiteAdmin(userId) || isCommunityOwner) : false;
+
+      // The choice's versions (for headings and the "is it archived" check).
+      const vrows = (await pool.query(
+        `SELECT version, question, here, result,
+                to_char(ended_at, 'YYYY-MM-DD') AS ended_at
+           FROM community_choice_versions
+          WHERE community_id = $1 AND choice_key = $2
+          ORDER BY version`,
+        [cid, choiceKey]
+      )).rows;
+      const current = vrows.find((r) => r.ended_at === null) || null;
+      const archived = !current; // the choice is no longer in the graph
+
+      const itemsResult = await pool.query(
+        `SELECT fi.id, fi.kind, fi.target_link_id, fi.target_edge_id, fi.proposal, fi.snapshot,
+                fi.comment, fi.status, fi.is_hidden, fi.applied_at, fi.choice_version, fi.author_id,
+                fi.created_at, fi.updated_at,
+                u.username AS author_username, u.orcid_id AS author_orcid_id,
+                (SELECT COUNT(*) FROM feedback_votes fv WHERE fv.feedback_id = fi.id)::int AS vote_count,
+                ($2 <> -1 AND EXISTS (SELECT 1 FROM feedback_votes fv WHERE fv.feedback_id = fi.id AND fv.user_id = $2)) AS user_voted
+           FROM feedback_items fi
+           LEFT JOIN users u ON u.id = fi.author_id
+          WHERE fi.community_id = $1 AND fi.choice_key = $3 ${canModerate ? '' : 'AND fi.is_hidden = false'}`,
+        [cid, userId, choiceKey]
+      );
+      const itemIds = itemsResult.rows.map((r) => r.id);
+      const repliesByItem = await loadRepliesByItem(itemIds);
+      const items = shapeItems(itemsResult.rows, { repliesByItem, userId, canModerate, archived });
+      // Carry the choice and the version each comment belongs to (shapeItems does not
+      // know about them).
+      const versionById = new Map(itemsResult.rows.map((r) => [r.id, r.choice_version]));
+      for (const it of items) { it.choiceKey = choiceKey; it.choiceVersion = versionById.get(it.id) || null; }
+
+      res.json({
+        communityId: cid,
+        choiceKey,
+        choiceQuestion: current ? current.question : (vrows.length ? vrows[vrows.length - 1].question : null),
+        currentVersion: current ? current.version : null,
+        archived,
+        canModerate,
+        isOwner: isCommunityOwner,
+        versions: vrows.map((r) => ({ version: r.version, here: r.here, result: r.result, until: r.ended_at })),
+        items,
+      });
+    } catch (error) {
+      console.error('Error fetching choice feedback:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
   // GET /api/feedback/page?communityId=&parentEdgeId= — new_child (branch)
   // suggestions for one page (a question's own edge) or the community root list
   // (parentEdgeId omitted). Guest-readable. Same shape/sort as the card read,
@@ -832,9 +955,13 @@ const feedbackController = {
       const statusFilter = req.query.status;
       const result = await pool.query(
         `SELECT fi.id, fi.kind, fi.edge_id, fi.target_link_id, fi.proposal, fi.snapshot, fi.comment, fi.status, fi.is_hidden, fi.applied_at,
-                fi.author_id, fi.created_at, fi.updated_at,
+                fi.choice_key, fi.choice_version, fi.author_id, fi.created_at, fi.updated_at,
                 u.username AS author_username, u.orcid_id AS author_orcid_id,
                 e.graph_path, e.child_id, e.deleted_at,
+                (fi.choice_key IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM community_choice_versions v
+                    WHERE v.community_id = fi.community_id AND v.choice_key = fi.choice_key AND v.ended_at IS NULL
+                )) AS choice_live,
                 (SELECT COUNT(*) FROM feedback_votes fv WHERE fv.feedback_id = fi.id)::int AS vote_count
            FROM feedback_items fi
            LEFT JOIN users u ON u.id = fi.author_id
@@ -855,7 +982,8 @@ const feedbackController = {
       const newChildIds = result.rows.filter((r) => r.kind === 'new_child' && !r.deleted_at).map((r) => r.id);
       const nodesByItem = await loadSuggestedNodesByItem(newChildIds);
       const decisions = new Map();
-      const openForDecision = result.rows.filter((r) => !r.deleted_at && r.status === 'open' && !r._removed);
+      const openForDecision = result.rows.filter((r) => r.status === 'open' && !r._removed
+        && (r.choice_key != null ? r.choice_live : !r.deleted_at));
       // Phase 86b: the plan needs each row's community and (for a branch) its tree.
       for (const row of openForDecision) { row.community_id = cid; if (row.kind === 'new_child') row._nodes = nodesByItem.get(row.id) || []; }
       if (openForDecision.length) {
@@ -865,16 +993,23 @@ const feedbackController = {
 
       const counts = { open: 0, incorporated: 0, declined: 0, archived: 0, total: 0 };
       const all = result.rows.map((row) => {
-        const archived = !!row.deleted_at; // root-list items (edge_id null) are never archived
+        // Phase 87a: a choice comment is archived when its choice is no longer in the
+        // graph (no current version). Otherwise archived = the target question deleted;
+        // root-list items (edge_id null, new_child) are never archived.
+        const isChoice = row.choice_key != null;
+        const archived = isChoice ? !row.choice_live : !!row.deleted_at;
         const bucket = archived ? 'archived' : row.status;
         if (counts[bucket] !== undefined) counts[bucket] += 1;
         counts.total += 1;
 
         // Navigation target: card items open their parent page's card panel; new_child
-        // items open the page panel (the question's own page, or the root list).
+        // items open the page panel (the question's own page, or the root list); choice
+        // comments open the "How this graph is made" page at that choice.
         const gp = Array.isArray(row.graph_path) ? row.graph_path : [];
         let nav;
-        if (row.kind === 'new_child') {
+        if (isChoice) {
+          nav = { kind: 'choice', choiceKey: row.choice_key };
+        } else if (row.kind === 'new_child') {
           if (row.edge_id == null) {
             nav = { kind: 'page', conceptId: null, path: [], parentEdgeId: null };
           } else {
@@ -903,6 +1038,9 @@ const feedbackController = {
           createdAt: row.created_at,
           updatedAt: row.updated_at,
           nav,
+          // Phase 87a: a choice comment carries its key and the choice's question (from
+          // the snapshot) so the inbox can show "On a choice" and "Open the choice".
+          ...(isChoice ? { choiceKey: row.choice_key, choiceQuestion: (row.snapshot && row.snapshot.questionText) || null } : {}),
           ...(row.kind === 'new_child' ? { nodes: nodesByItem.get(row.id) || [] } : {}),
           ...(decisions.has(row.id) ? { decision: decisions.get(row.id) } : {}),
         };
@@ -1609,10 +1747,26 @@ const feedbackController = {
   // writes that stay allowed while a thread is locked (reply, vote, status, hide).
   // Returns { ok } or { ok:false, status, code, error }.
   _writeGuards: async (item) => {
-    if (item.edge_id == null) return { ok: true };
-    const e = await pool.query('SELECT deleted_at FROM edges WHERE id = $1', [item.edge_id]);
-    if (e.rows.length > 0 && e.rows[0].deleted_at) {
-      return { ok: false, status: 409, code: 'archived', error: 'This question has been removed; its feedback is archived.' };
+    if (item.edge_id != null) {
+      const e = await pool.query('SELECT deleted_at FROM edges WHERE id = $1', [item.edge_id]);
+      if (e.rows.length > 0 && e.rows[0].deleted_at) {
+        return { ok: false, status: 409, code: 'archived', error: 'This question has been removed; its feedback is archived.' };
+      }
+      return { ok: true };
+    }
+    // Phase 87a: no edge — a root-list branch suggestion (never archived) or a choice
+    // comment (archived when its choice is no longer in the graph). Re-read the item's
+    // choice_key, since several callers pass only { id, community_id, edge_id }.
+    const r = await pool.query('SELECT choice_key, community_id FROM feedback_items WHERE id = $1', [item.id]);
+    const row = r.rows[0];
+    if (row && row.choice_key != null) {
+      const v = await pool.query(
+        'SELECT 1 FROM community_choice_versions WHERE community_id = $1 AND choice_key = $2 AND ended_at IS NULL LIMIT 1',
+        [row.community_id, row.choice_key]
+      );
+      if (v.rows.length === 0) {
+        return { ok: false, status: 409, code: 'archived', error: 'This choice is no longer in the graph; its comments are archived.' };
+      }
     }
     return { ok: true };
   },

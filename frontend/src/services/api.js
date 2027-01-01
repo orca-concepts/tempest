@@ -221,6 +221,10 @@ export const communitiesAPI = {
   // removeIds carries the external ids the owner ticked for removal on Confirm.
   importGraph: (communityId, { file, dryRun, removeIds }) =>
     api.post(`/communities/${communityId}/import`, { file, dryRun: !!dryRun, removeIds: removeIds || [] }),
+
+  // Phase 87a: "How this graph is made" — the choices page (guest-readable).
+  getHow: (slug) =>
+    api.get(`/communities/${slug}/how`),
 };
 
 // Phase 74b: tags (curated communities only)
@@ -276,6 +280,12 @@ export const feedbackAPI = {
   // Phase 72e-2: a page's branch suggestions (parentEdgeId omitted = root list).
   getPage: (communityId, parentEdgeId) =>
     api.get('/feedback/page', { params: { communityId, ...(parentEdgeId != null ? { parentEdgeId } : {}) } }),
+
+  // Phase 87a: the discussion of one choice (guest-readable), and posting a comment on it.
+  getChoice: (communityId, key) =>
+    api.get('/feedback/choice', { params: { communityId, key } }),
+  createChoiceComment: ({ communityId, choiceKey, comment }) =>
+    api.post('/feedback', { communityId, choiceKey, kind: 'general', comment }),
 
   // Phase 72e-2: owner inbox (all kinds). status optional filter.
   getInbox: (communityId, status) =>

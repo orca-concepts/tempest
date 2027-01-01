@@ -237,7 +237,8 @@ const FeedbackInboxOverlay = ({ communityId, onBack, onNavigate, onAccepted }) =
                 {item.kind !== 'edit_question' && (
                   <div style={styles.aboutWrap}>
                     <div style={styles.aboutLabel}>
-                      {item.kind === 'edit_answer' ? `On “${item.snapshot?.answer?.title || item.snapshot?.answer?.url || 'an answer'}”, an answer to`
+                      {item.choiceKey ? 'On a choice'
+                        : item.kind === 'edit_answer' || (item.kind === 'general' && item.snapshot?.answer) ? `On “${item.snapshot?.answer?.title || item.snapshot?.answer?.url || 'an answer'}”, an answer to`
                         : item.kind === 'new_child' ? (atTop(item) ? 'At the top of the graph' : 'Under') : item.kind === 'new_answer' ? 'For' : 'About'}
                     </div>
                     {!atTop(item) && <div style={styles.about}>{item.snapshot?.questionText || '(unknown)'}</div>}
@@ -249,14 +250,14 @@ const FeedbackInboxOverlay = ({ communityId, onBack, onNavigate, onAccepted }) =
                 {item.comment && <div style={styles.said}><LinkifiedText text={item.comment} lines={4} style={styles.comment} /></div>}
 
                 {item.archived ? (
-                  <div style={styles.muted}>Read-only, because the question has been removed.</div>
+                  <div style={styles.muted}>{item.choiceKey ? 'Read-only, because the choice is no longer listed.' : 'Read-only, because the question has been removed.'}</div>
                 ) : (
                   <FeedbackDecision
                     item={item}
                     onDecided={handleDecided(item)}
                     onStale={reloadInPlace}
                     onOpenQuestion={item.nav ? () => onNavigate && onNavigate(item.nav) : undefined}
-                    openLabel={item.kind === 'new_child' ? 'Open the page' : 'Open the question'}
+                    openLabel={item.choiceKey ? 'Open the choice' : item.kind === 'new_child' ? 'Open the page' : 'Open the question'}
                   />
                 )}
               </div>

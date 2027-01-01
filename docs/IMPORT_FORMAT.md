@@ -8,8 +8,10 @@ file is the source of truth.
 Phase 74c. December 17, 2026. Phase 85a (December 30, 2026) adds the optional
 top-level `provides` array and the optional `drawn_from`, `cause`, `approaches` fields
 on questions and `code_url`, `names`, `bears_on` fields on answers. Phase 85e
-(December 31, 2026) adds the optional `where` field on answers — all additive, so a
-file without them imports exactly as before.
+(December 31, 2026) adds the optional `where` field on answers. Phase 87a (December 31,
+2026) adds the optional top-level part `choices_sheet`, and a second, small file format,
+`orca-choices/1`, for the page "How this graph is made" (see "The choices file" below).
+All of it is additive, so a file without them imports exactly as before.
 
 ## At a glance
 
@@ -226,6 +228,12 @@ Each group:
 Limits match the in-app tag limits: at most **20 groups per community** and **30
 values per group**. Exceeding them stops the import.
 
+### `choices_sheet` (optional, object; Phase 87a)
+What the page "How this graph is made" shows: `tool`, `choices` and `basics`, with the
+same shape and limits as in "The choices file" below, without `format` and `source`. It is
+checked and applied together with the graph: a mistake in it stops the whole import. A
+file without this part leaves the page as it is.
+
 ### `warnings` (optional, array of strings)
 Free-text notes from the exporter (for example, "question c7 also placed under o2;
 only the first parent was exported"). They are shown to the owner in the import
@@ -259,6 +267,7 @@ with its id, text, and the reason):
    `bears_on` is 1–20 items each naming another answer in the file with a valid `kind`
    and 1–400 `text`; (Phase 85e) `where` is a string of 1–200 characters after trimming.
    A wrong shape or an id not in the file stops the import.
+9. (Phase 87a) `choices_sheet`, when present, keeps the rules under "The choices file".
 
 ## Re-imports (how the importer treats each item)
 
@@ -338,3 +347,86 @@ later import updates them.
 - Once a copy has been updated from its owner's own run, do not import the original's
   files into it any more. Both runs hand each new item the next free id, so the same id
   would come to mean two different questions.
+
+## The choices file — `orca-choices/1` (Phase 87a)
+
+A small file for the page "How this graph is made" (`/c/<community>/how`). It says which
+tool made the graph and what it does where it could have done something else. It goes in
+through the same **Import** button, curated communities only, owners only. **It changes
+nothing in the graph**, so it can be imported at any time, before or after a graph file.
+
+```json
+{
+  "format": "orca-choices/1",
+  "source": {
+    "key": "question-extraction:mechinterp-decomposition",
+    "name": "question-extraction",
+    "generated_on": "2026-12-31"
+  },
+  "tool": {
+    "name": "question-extraction",
+    "url": "https://github.com/orca-concepts/question-extraction"
+  },
+  "choices": [
+    {
+      "key": "same",
+      "group": "What is taken from a paper",
+      "question": "When do two papers answer the same question?",
+      "here": "Only when they tested the same thing in comparable settings.",
+      "result": "8 of 2,255 questions have answers from more than one paper.",
+      "way": "https://github.com/orca-concepts/question-extraction/blob/289a0e1/prompts/place.md#same-comparable-settings",
+      "example": {
+        "note": "Two studies with nearly the same question, kept apart",
+        "questions": ["c941", "c1427"]
+      }
+    }
+  ],
+  "basics": ["A question never gives away its answer."]
+}
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `source.key` | no | The `source.key` of the graph file. The ids in `example.questions` belong to it. Without it, they are looked up in every source of the community. |
+| `source.generated_on` | no | Shown as "as of …". `YYYY-MM-DD`. |
+| `tool.name`, `tool.url` | no | At most 200 and 2048 characters. A link the owner entered in Orca counts before this one. Without any link, readers see the name, or "not given". |
+| `choices` | yes | At most 60, in the order of the page. |
+| `choices[].key` | yes | 1–60 letters, digits, `-` or `_`; unique. Must stay the same from file to file: comments and earlier versions hang on it. |
+| `choices[].group` | yes | The heading it stands under, at most 80 characters. |
+| `choices[].question` | yes | The choice, as a question that could be answered differently. At most 200. |
+| `choices[].here` | yes | What is done in this graph. At most 500. |
+| `choices[].result` | no | What came of it, preferably in numbers. At most 500. |
+| `choices[].way` | no | The address of this way of doing it, usually the lines in the tool that do it. See below. At most 2048. |
+| `choices[].example` | no | `note` (at most 300) and up to two question ids from the graph file. Questions that are not visible are left out. |
+| `basics` | no | At most 60 plain rules of at most 300 characters, for what nobody would do differently. Shown folded up. |
+
+Every link starts with `http://` or `https://` and goes through the same safety check as
+paper links; a flagged one is left out and reported. Any other mistake stops the import
+with `400 invalid_import`, and nothing changes.
+
+### What counts as a change
+
+- **A different `here`** begins a new version. The old one stays on the page under
+  "Earlier", with its comments. A corrected typing mistake counts too, so reword `here`
+  only when something else is done.
+- **A different `question`, `result`, `group`, `way` or `example`** updates the current version:
+  numbers and addresses change with every run.
+- **A choice that is missing from the file** is no longer listed. Its comments can then only
+  be read, in the owner's inbox. If the key comes back, that is the next version, and the
+  comments return with it.
+
+So the file always holds **all** choices, not just the changed ones.
+
+### `way`: the link to other graphs
+
+An answer in any curated community whose address is the same as `way` belongs to this
+choice. The answer's card then says "Used in <this graph>", or "Used before in …, until …"
+after a change, and the choice gets "Other ways of doing this", a link to that card.
+
+- For a GitHub address of the form `github.com/<owner>/<repository>/blob/<version>/<path>#<name>`,
+  the `<version>` does **not** count in the comparison. Each graph can link to the exact
+  version it was made with.
+- So `<path>#<name>` has to stand for one way of doing it. Keep the name as long as the tool
+  does it this way, and use a new name when it does something else.
+- Every other address has to be exactly the same.
+

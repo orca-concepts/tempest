@@ -75,6 +75,11 @@ module.exports = {
     windowMs: MIN, max: 60,
     message: 'Related communities are being requested too quickly. Please wait a moment and try again.',
   }),
+  // Phase 87a: the "How this graph is made" page read (a few queries, no cache). Per IP.
+  choicesLimiter: createLimiter({
+    windowMs: MIN, max: 60,
+    message: 'This page is being requested too quickly. Please wait a moment and try again.',
+  }),
   // Public, unauthenticated POSTs.
   legalFormLimiter: createLimiter({
     windowMs: HOUR, max: 10,

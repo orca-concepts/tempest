@@ -132,7 +132,13 @@ const FeedbackDecision = ({ item, onDecided, onStale, onOpenQuestion, openLabel 
   const multiNeeds = needs.length > 1;
   return (
     <div style={styles.wrap}>
-      {item.kind === 'general' && <div style={styles.note}>A comment has no change that Orca could make. Make it on the page, then mark this incorporated.</div>}
+      {item.kind === 'general' && (
+        <div style={styles.note}>
+          {item.choiceKey
+            ? 'To follow it, change the choice in your file and import the file, then mark this incorporated.'
+            : 'A comment has no change that Orca could make. Make it on the page, then mark this incorporated.'}
+        </div>
+      )}
       {item.isHidden && d && d.action === 'accept' && <div style={styles.note}>This suggestion is hidden. Show it again to accept it.</div>}
       {/* Phase 86b: what is missing for an added answer, asked right here. */}
       {canAccept && needs.map((n) => {

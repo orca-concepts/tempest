@@ -1,6 +1,6 @@
 # Phase 87: Choices
 
-Specified December 31, 2026. **87a built, reviewed and corrected December 31.** Curated communities only. Step 2 of the plan "owners run and hone their own graphs" (`ORCA_STATUS.md`, To-Do List). It replaces a first draft of the same day, `PHASE_87_RULES.md`, which listed rules.
+Specified December 31, 2026. **87a live since December 31, with the live graph's choices and the shared community.** Curated communities only. Step 2 of the plan "owners run and hone their own graphs" (`ORCA_STATUS.md`, To-Do List). It replaces a first draft of the same day, `PHASE_87_RULES.md`, which listed rules.
 
 **Goal:** owners, readers and other tool builders see how a graph is made, as choices that could have been made differently, and can talk about them: about this graph, and about the choice in general.
 
@@ -155,7 +155,7 @@ Changing a choice (87b). Comparing tools on the same papers (87c). The word "pap
 
 ## The shared community
 
-File: `orca-import-extraction-choices.json`, made by Claude from the commits, build notes and records of `question-extraction`; every number was counted again on December 31. Miles creates the curated community, imports the file, and posts the first comments himself (`first-comments.md`). It can go live before 87a; "Used in" appears once 87a is live and the graph's own choices file is imported.
+File: `orca-import-extraction-choices.json`, made by Claude from the commits, build notes and records of `question-extraction`; every number was counted again on December 31. **Live since December 31** at `/c/how-to-extract-questions-from-papers`. The prepared first comments (`first-comments.md`) are not posted for now (Miles, December 31).
 
 **Who can change it**
 

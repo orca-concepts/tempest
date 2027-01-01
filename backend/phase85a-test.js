@@ -427,6 +427,10 @@ async function fix2(ownerTok) {
   await imp(cid, ownerTok, mk(2, 'exp2', 'exp1'), false);
   const same = await imp(cid, ownerTok, mk(2, 'exp2', 'exp1'), true);
   check('fix2: same export_id → "you imported last"', /imported last/.test(same.data.lists.fileWarning || ''), same.data.lists.fileWarning);
+  const details = mk(2, 'exp2', 'exp1');
+  details.source.generated_on = '2027-01-01';
+  const sameQuestions = await imp(cid, ownerTok, details, true);
+  check('fix2: same export_id, other content → not called the same file', /same questions as your last import, on .*but other details/.test(sameQuestions.data.lists.fileWarning || '') && !/file you imported last/.test(sameQuestions.data.lists.fileWarning || ''), sameQuestions.data.lists.fileWarning);
   const older = await imp(cid, ownerTok, mk(1, 'exp1', null), true);
   check('fix2: lower update_number → older/separate warning', /older than your last import/.test(older.data.lists.fileWarning || ''), older.data.lists.fileWarning);
   const notBuilt = await imp(cid, ownerTok, mk(3, 'exp3', 'somethingElse'), true);

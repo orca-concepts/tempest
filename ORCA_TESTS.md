@@ -2264,7 +2264,7 @@ nothing else open, because Edge fails to load the SPA in a second simultaneous c
 
 ## Phase 85a — One import: new fields, two importer fixes, copies
 
-Scripted coverage lives in `backend/phase85a-test.js` (63 checks, all passing), which
+Scripted coverage lives in `backend/phase85a-test.js` (65 checks, all passing), which
 runs `migrate.js` twice, then spawns its OWN backend (`phase85a-launch.js`, which stubs
 Safe Browsing to flag `unsafe-sentinel` URLs and neutralises the per-user import limiter
 so the many back-to-back imports are not rate-limited) on PORT 5091 against the shared

@@ -737,7 +737,7 @@ const importController = {
       let lastRunRow = null;
       const existingSource = await pool.query('SELECT id FROM import_sources WHERE community_id = $1 AND source_key = $2', [communityId, data.sourceKey]);
       if (existingSource.rows.length > 0) {
-        const lr = await pool.query('SELECT created_at, counts, export_id, update_number FROM import_runs WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1', [existingSource.rows[0].id]);
+        const lr = await pool.query('SELECT created_at, counts, export_id, update_number, file_sha256 FROM import_runs WHERE source_id = $1 ORDER BY created_at DESC LIMIT 1', [existingSource.rows[0].id]);
         if (lr.rows.length > 0) { lastRunRow = lr.rows[0]; lastImport = { createdAt: lr.rows[0].created_at, counts: lr.rows[0].counts }; }
       }
 
@@ -778,7 +778,12 @@ const importController = {
         let dateStr = '';
         try { dateStr = new Date(lastRunRow.created_at).toLocaleDateString('en-US', { month: 'long', day: 'numeric' }); } catch (_) { dateStr = ''; }
         if (fileExportId && lastExportId && fileExportId === lastExportId) {
-          lists.fileWarning = 'This is the file you imported last.';
+          // The export id changes only when papers or questions do, so the same id can
+          // come with other details (dates, tags, code links). Only the same content is
+          // the same file.
+          lists.fileWarning = lastRunRow.file_sha256 === fileSha
+            ? 'This is the file you imported last.'
+            : `This file has the same questions as your last import${dateStr ? `, on ${dateStr}` : ''}, but other details. That is fine if it was made after that import.`;
         } else if (fileNum != null && lastNum != null && (fileNum < lastNum || (fileNum === lastNum && fileExportId && lastExportId && fileExportId !== lastExportId))) {
           lists.fileWarning = `This file is older than your last import, or was made separately from it (update ${fileNum}; your last import was update ${lastNum}${dateStr ? `, on ${dateStr}` : ''}). It may undo newer changes.`;
         } else if (fileNum != null && lastNum != null && fileNum === lastNum + 1 && lastExportId && filePrev && filePrev !== lastExportId) {

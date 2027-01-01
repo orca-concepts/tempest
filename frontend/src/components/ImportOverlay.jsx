@@ -277,7 +277,7 @@ const ImportOverlay = ({ communityId, onClose, onImported }) => {
                 <ChoicesSummary counts={data.counts} graphOnly={false} />
                 {data.counts.reasonsFilled > 0 && (
                   <div style={styles.reasonsFilled}>
-                    Adds reasons to {data.counts.reasonsFilled} {data.counts.reasonsFilled === 1 ? 'change' : 'changes'} already recorded.
+                    Adds why it happened (a reason, or new papers or tidying) to {data.counts.reasonsFilled.toLocaleString('en-US')} {data.counts.reasonsFilled === 1 ? 'change' : 'changes'} already recorded.
                   </div>
                 )}
               </>

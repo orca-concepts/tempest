@@ -277,12 +277,24 @@ async function runOnce(now, deps = {}) {
           const digest = await changeDigest.buildDigest(pool, { communityId: spec.communityId, from: spec.from, to: spec.to, scopeEdgeId: spec.scopeEdgeId });
           if (!digestWorthSending(digest)) continue; // covered follows are advance-only (already in advanceTo)
           const wkMon = mondayUTC(new Date(spec.to.getTime() - 1));
+          const spansWeeks = spec.from < wkMon;
+          // Phase 89a: a community section covering one week carries that week's owner
+          // note (its beginning is shown between the dates and the counts). Never for a
+          // question section, and never when the section spans more than one week.
+          let ownerNote = null;
+          if (spec.kind === 'community' && !spansWeeks) {
+            const nr = await pool.query(
+              'SELECT body FROM community_week_notes WHERE community_id = $1 AND week = $2',
+              [spec.communityId, ymd(wkMon)]
+            );
+            ownerNote = nr.rows[0] ? nr.rows[0].body : null;
+          }
           sections.push({
             kind: spec.kind, title: spec.title, slug: spec.slug, communityId: spec.communityId,
             conceptId: spec.conceptId, path: spec.path, frequency: spec.frequency,
             periodFrom: spec.from, periodTo: spec.to,
-            changesWeekMonday: ymd(wkMon), spansWeeks: spec.from < wkMon,
-            digest, coveredFollowIds: spec.covered.map((x) => x.id),
+            changesWeekMonday: ymd(wkMon), spansWeeks,
+            digest, coveredFollowIds: spec.covered.map((x) => x.id), ownerNote,
           });
         }
 

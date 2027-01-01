@@ -162,6 +162,7 @@ const ST = {
   panel: 'background:#ffffff;border:1px solid #e3e1dc;border-radius:4px;padding:24px 20px 28px;',
   title: `${FF}font-size:24px;line-height:30px;color:#1a1a1a;${WRAP}`,
   dates: `${FF}font-size:15px;line-height:22px;color:#6b6b6b;padding:2px 0 14px;`,
+  ownerNote: `${FF}font-size:15px;line-height:22px;color:#333;padding:0 0 14px;${WRAP}`,
   countText: `${FF}font-size:16px;line-height:23px;color:#1a1a1a;${WRAP}`,
   head: `${FF}font-size:20px;line-height:26px;color:#1a1a1a;padding:24px 0 2px;border-bottom:1px solid #e3e1dc;`,
   hLabel: 'font-size:13px;line-height:18px;font-weight:bold;',
@@ -318,6 +319,17 @@ function sectionTopRows(section) {
   const text = `${section.title}\n${formatPeriod(section.periodFrom, section.periodTo)}\n`;
   return { html, text };
 }
+// Phase 89a: the owner's note for the week, shown between the dates and the counts in
+// the full form of a community section only. Its beginning (200 chars, cut at a word
+// with "…"), escaped like all other text, prefixed "From the owners: ".
+function noteRows(section) {
+  const raw = section.ownerNote;
+  if (!raw || !String(raw).trim()) return { html: '', text: '' };
+  const short = shortenName(raw, 200);
+  const html = row(ST.ownerNote, `From the owners: ${e(short)}`);
+  const text = `From the owners: ${short}\n`;
+  return { html, text };
+}
 function buttonRow(section, baseUrl) {
   const url = sectionSeeUrl(section, baseUrl);
   const label = 'See all changes on Orca';
@@ -327,11 +339,12 @@ const panel = (inner) => `<tr><td style="${ST.panel}"><table role="presentation"
 
 function renderSectionFull(section, maxHighlights, baseUrl) {
   const top = sectionTopRows(section);
+  const note = noteRows(section); // Phase 89a
   const counts = renderCounts(section);
   const hi = renderHighlights(section, baseUrl, maxHighlights);
   const btn = buttonRow(section, baseUrl);
-  const html = panel(top.html + counts.html + hi.html + btn);
-  const text = `${top.text}${counts.text}${counts.text ? '\n' : ''}${hi.text}${hi.text ? '\n' : ''}See all changes on Orca: ${sectionSeeUrl(section, baseUrl)}\n\n`;
+  const html = panel(top.html + note.html + counts.html + hi.html + btn);
+  const text = `${top.text}${note.text}${counts.text}${counts.text ? '\n' : ''}${hi.text}${hi.text ? '\n' : ''}See all changes on Orca: ${sectionSeeUrl(section, baseUrl)}\n\n`;
   return { html, text };
 }
 function renderSectionMinimal(section, baseUrl) {

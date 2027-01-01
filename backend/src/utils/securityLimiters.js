@@ -80,6 +80,12 @@ module.exports = {
     windowMs: MIN, max: 60,
     message: 'This page is being requested too quickly. Please wait a moment and try again.',
   }),
+  // Phase 89b: the public change download (builds a digest per week). Per IP,
+  // 20 in 10 minutes.
+  changesDownloadLimiter: createLimiter({
+    windowMs: 10 * MIN, max: 20,
+    message: 'The change download is being requested too quickly. Please wait a few minutes and try again.',
+  }),
   // Public, unauthenticated POSTs.
   legalFormLimiter: createLimiter({
     windowMs: HOUR, max: 10,

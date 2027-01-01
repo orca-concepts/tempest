@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext';
 import useIsPhone from '../utils/useIsPhone';
 import FollowButton from '../components/FollowButton';
 import ChangeIcon, { CHANGE_ICONS } from '../components/ChangeIcon';
+import WeekNote from '../components/WeekNote';
 
 // Phase 82c: the "What changed" dashboard for a curated community. A row of count
 // cards (each opens its complete list in place of the tiles), example tiles, and an
@@ -38,6 +39,44 @@ function fmtShortRange(weekYmd, weekEndYmd) {
 const conceptHref = (conceptId, path) => `/concept/${conceptId}?path=${(path || []).join(',')}`;
 const isHttp = (u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim());
 const plur = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+// Phase 89b: the label for the shown week's download line.
+function downloadWeekLabel(wk, weekEnd, isCurrentWeek) {
+  if (isCurrentWeek) return 'This week so far';
+  const start = new Date(wk + 'T00:00:00Z');
+  const end = new Date(new Date(weekEnd + 'T00:00:00Z').getTime() - 86400000); // last real day
+  const sm = start.getUTCMonth(), sd = start.getUTCDate();
+  const em = end.getUTCMonth(), ed = end.getUTCDate();
+  const y = end.getUTCFullYear();
+  return sm === em ? `${MONTHS[sm]} ${sd} to ${ed}, ${y}` : `${MONTHS[sm]} ${sd} to ${MONTHS[em]} ${ed}, ${y}`;
+}
+
+// The "Download these changes" block at the very end of the page (shown even when a list
+// is open; never when the community has no changes at all).
+function DownloadBlock({ community, wk, weekEnd, isCurrentWeek, weeks, historyStartedOn }) {
+  const weekLabel = downloadWeekLabel(wk, weekEnd, isCurrentWeek);
+  const hasMany = weeks && weeks.length > 1;
+  const csvWeek = communitiesAPI.changesDownloadUrl(community.slug, 'csv', wk);
+  const jsonWeek = communitiesAPI.changesDownloadUrl(community.slug, 'json', wk);
+  const csvAll = communitiesAPI.changesDownloadUrl(community.slug, 'csv');
+  const jsonAll = communitiesAPI.changesDownloadUrl(community.slug, 'json');
+  return (
+    <section style={styles.download}>
+      <h2 style={styles.downloadHead}>Download these changes</h2>
+      <div style={styles.downloadLine}>
+        {weekLabel}: <a href={csvWeek} download style={styles.link}>Spreadsheet (CSV)</a> · <a href={jsonWeek} download style={styles.link}>Data (JSON)</a>
+      </div>
+      {hasMany && historyStartedOn && (
+        <div style={styles.downloadLine}>
+          Everything since {fmtDate(historyStartedOn)}: <a href={csvAll} download style={styles.link}>Spreadsheet (CSV)</a> · <a href={jsonAll} download style={styles.link}>Data (JSON)</a>
+        </div>
+      )}
+      <div style={styles.downloadNote}>
+        Free to reuse with credit to {community.name} and Orca (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer" style={styles.link}>CC BY 4.0</a>). Removed questions, earlier wording and names of people are not in it.
+      </div>
+    </section>
+  );
+}
 
 // Phase 85c: the words for each cause, in one place. `short` goes on a card's second
 // line and in the count breakdown; `because` goes on an opened "Because of:" line.
@@ -123,10 +162,13 @@ function cardConfigs(digest) {
   if (t.moved) cards.push({ key: 'moved', icon: 'moved', number: t.moved, name: 'Moved', line: 'to a different parent', causeLine: causeSummary(t.movedBy) });
   const newTagGroupN = (digest.edits.newTagGroups || []).length;
   const editOnlyN = (t.reworded || 0) + (t.removed || 0) + (t.broughtBack || 0);
-  const otherN = editOnlyN + newTagGroupN;
+  // Corrected dates are one edit, however many papers they touch.
+  const datesN = digest.edits.datesCorrected > 0 ? 1 : 0;
+  const otherN = editOnlyN + newTagGroupN + datesN;
   if (otherN) {
     // When nothing but new tag groups, say so (a new tag group is one edit, not thousands).
-    const line = editOnlyN === 0 ? (newTagGroupN === 1 ? 'new tag group' : 'new tag groups') : 'reworded, edited or removed';
+    const quiet = [newTagGroupN > 0 && (newTagGroupN === 1 ? 'new tag group' : 'new tag groups'), datesN > 0 && 'corrected dates'].filter(Boolean).join(' and ');
+    const line = editOnlyN === 0 ? quiet : 'reworded, edited or removed';
     cards.push({ key: 'other', icon: 'reworded', number: otherN, name: 'Other edits', line });
   }
   return cards;
@@ -328,6 +370,7 @@ function ListOther({ digest }) {
       {e.questionsRemoved > 0 && <div style={styles.editRow}><ChangeIcon kind="removed" size={18} style={{ marginTop: '2px' }} /><span style={styles.editText}>{plur(e.questionsRemoved, 'question')} removed</span></div>}
       {e.answersRemoved > 0 && <div style={styles.editRow}><ChangeIcon kind="removed" size={18} style={{ marginTop: '2px' }} /><span style={styles.editText}>{plur(e.answersRemoved, 'answer')} removed</span></div>}
       {e.questionsBroughtBack > 0 && <div style={styles.editRow}><ChangeIcon kind="added" size={18} style={{ marginTop: '2px' }} /><span style={styles.editText}>{plur(e.questionsBroughtBack, 'question')} brought back</span></div>}
+      {e.datesCorrected > 0 && <div style={styles.editRow}><span style={styles.editText}>{e.datesCorrected === 1 ? 'The date of 1 paper was corrected' : `The dates of ${plur(e.datesCorrected, 'paper')} were corrected`}</span></div>}
       {e.tagsOrRaisedByChanged > 0 && <div style={styles.editRow}><span style={styles.muted}>{e.tagsOrRaisedByChanged} {e.tagsOrRaisedByChanged === 1 ? 'item' : 'items'} with tag or raised-by changes</span></div>}
       {(e.newTagGroups || []).map((g, i) => (
         <div key={`tg-${i}`} style={styles.editRow}>
@@ -537,7 +580,7 @@ function CommunityChanges({ onRequestLogin }) {
   }
   if (state.error) return <div style={styles.page}><div style={styles.muted}>Could not load changes.</div></div>;
 
-  const { community, week: wk, weekEnd, isCurrentWeek, weeks, historyStartedOn, digest } = state.data;
+  const { community, week: wk, weekEnd, isCurrentWeek, weeks, historyStartedOn, digest, note, canEditNote } = state.data;
 
   const goShow = (key) => navigate(`/c/${community.slug}/changes${wk ? `/${wk}` : ''}${key ? `?show=${key}` : ''}`);
   const goWeek = (w) => navigate(`/c/${community.slug}/changes${w ? `/${w}` : ''}`);
@@ -589,6 +632,15 @@ function CommunityChanges({ onRequestLogin }) {
 
       {wk === null ? nothingYet : (
         <>
+          {/* Phase 89a: the owner's note for this week (re-keyed per week). */}
+          <WeekNote
+            key={`${community.id}-${wk}`}
+            communityId={community.id}
+            week={wk}
+            initialNote={note}
+            canEdit={!!canEditNote}
+          />
+
           {/* Count cards */}
           <div style={styles.cards}>
             {cards.map((card) => {
@@ -657,6 +709,16 @@ function CommunityChanges({ onRequestLogin }) {
           {historyStartedOn && wk < historyStartedOn && (
             <p style={styles.note}>Changes have been recorded since {fmtDate(historyStartedOn)}.</p>
           )}
+
+          {/* Phase 89b: the download block, at the very end (also when a list is open). */}
+          <DownloadBlock
+            community={community}
+            wk={wk}
+            weekEnd={weekEnd}
+            isCurrentWeek={isCurrentWeek}
+            weeks={weeks}
+            historyStartedOn={historyStartedOn}
+          />
         </>
       )}
     </div>
@@ -741,6 +803,10 @@ const styles = {
   tidyBtn: { background: 'transparent', border: 'none', color: '#1a1a1a', textDecoration: 'underline', cursor: 'pointer', fontSize: '15px', fontFamily: FONT, padding: '0 2px' },
   chip: { display: 'inline-block', marginLeft: '8px', padding: '1px 8px', fontSize: '14px', color: '#555', backgroundColor: '#eceae4', border: '1px solid #d8d4cc', borderRadius: '10px' },
   moreBtn: { marginTop: '6px', padding: '8px 12px', minHeight: '40px', backgroundColor: 'transparent', color: '#1a1a1a', border: '1px solid #999', borderRadius: '4px', cursor: 'pointer', fontSize: '14px', fontFamily: FONT },
+  download: { marginTop: '28px', paddingTop: '18px', borderTop: '1px solid #dcd8cf' },
+  downloadHead: { fontSize: '19px', fontWeight: 'bold', margin: '0 0 8px', color: '#1a1a1a' },
+  downloadLine: { fontSize: '16px', color: '#1a1a1a', marginBottom: '4px' },
+  downloadNote: { fontSize: '13px', color: '#777', marginTop: '8px' },
 };
 
 export default CommunityChanges;

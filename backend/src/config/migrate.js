@@ -1355,6 +1355,27 @@ const createTables = async () => {
     await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_choice_changes_pending ON community_choice_changes(community_id, choice_key) WHERE status = 'pending';`);
 
     // ============================================================
+    // Phase 89a: an owner's note for one week of the "What changed" page. One note
+    // per (community, week); `week` is that week's Monday (a CHECK enforces it).
+    // Plain text, up to 1,000 characters (enforced in the controller). Only the
+    // current text is kept — changing or removing a note leaves no earlier version
+    // anywhere (not in change history, not in copies, not in the download), because a
+    // person can ask for what they typed to be erased.
+    // ============================================================
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS community_week_notes (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        week DATE NOT NULL CHECK (EXTRACT(ISODOW FROM week) = 1),
+        body TEXT NOT NULL,
+        author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (community_id, week)
+      );
+    `);
+
+    // ============================================================
     // Phase 85a: links inside the graph, and approaches (colour groups).
     // These reference import_sources, edges and concept_links, so they must come
     // AFTER those tables (concept_links is created above; import_sources earlier).

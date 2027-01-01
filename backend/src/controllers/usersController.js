@@ -265,7 +265,7 @@ const usersController = {
         comboSubs, graphTabs,
         feedbackItems, feedbackReplies, feedbackVotes, linkAddenda,
         communitiesGoverned, conceptsCreated, edgesCreated, changeBatches, emailFollows,
-        emailsSent, choiceChanges,
+        emailsSent, choiceChanges, weekNotes,
       ] = await Promise.all([
         // Web links added by user
         pool.query(
@@ -507,6 +507,17 @@ const usersController = {
             ORDER BY cc.created_at DESC`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: choice_changes failed:', e.message); return []; }),
+
+        // Phase 89a: the owner week notes this user wrote last (community, week, text,
+        // dates). Only the current text is kept, so this is what stands now.
+        pool.query(
+          `SELECT wn.week, wn.body, wn.created_at, wn.updated_at, comm.name AS community_name
+             FROM community_week_notes wn
+             LEFT JOIN communities comm ON comm.id = wn.community_id
+            WHERE wn.author_id = $1
+            ORDER BY wn.updated_at DESC`,
+          [userId]
+        ).then(r => r.rows).catch(e => { console.error('export: week_notes failed:', e.message); return []; }),
       ]);
 
       // Record the export request (after successful data collection)
@@ -573,6 +584,14 @@ const usersController = {
             sentence: c.here,
             status: c.status,
             created_at: c.created_at,
+          })),
+          // Phase 89a: the owner week notes this user wrote (only the current text is kept).
+          week_notes: weekNotes.map((w) => ({
+            community_name: w.community_name,
+            week: w.week instanceof Date ? w.week.toISOString().slice(0, 10) : w.week,
+            body: w.body,
+            created_at: w.created_at,
+            updated_at: w.updated_at,
           })),
         },
         votes_and_subscriptions: {

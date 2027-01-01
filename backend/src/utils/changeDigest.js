@@ -359,7 +359,7 @@ function emptyResult() {
     totals: { firstAnswers: 0, disagreements: 0, moved: 0, grouped: 0, intermediates: 0, newAngles: 0, reworded: 0, removed: 0, broughtBack: 0, movedBy: { new_work: 0, by_hand: 0, unknown: 0 }, groupedBy: { new_work: 0, by_hand: 0, unknown: 0 } },
     lists: { disagreements: [], firstAnswers: [], newAngles: [], newQuestions: { papers: [], other: [] }, grouped: [], moved: [], byParent: [] },
     groups: [],
-    edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, tagsOrRaisedByChanged: 0, newTagGroups: [] },
+    edits: { moved: [], reworded: [], editedAnswers: [], questionsRemoved: 0, answersRemoved: 0, questionsBroughtBack: 0, broughtBack: [], datesCorrected: 0, tagsOrRaisedByChanged: 0, newTagGroups: [] },
     // Phase 85c: moves and groupings whose cause is tidy_up, folded out of the above.
     tidied: { grouped: 0, intermediates: 0, moved: 0, lists: { grouped: [], moved: [] } },
     sinceRemoved: 0,
@@ -519,6 +519,10 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
   let answersRemoved = 0;
   let sinceRemovedAnswers = 0;
   const editedAnswers = []; // { edgeId, linkId, fields:[labels] }
+  // Answers where nothing but the paper's date changed (an import that corrects dates
+  // touches every answer of a paper). Counted once per paper and shown as one line, not
+  // as edited answers: keyed by the paper's address, or the answer when it has none.
+  const datesCorrected = new Set();
   for (const [eid, toNode] of stateTo) {
     const fromNode = stateFrom.get(eid);
     if (!fromNode) continue; // the whole question is new; its answers belong to it
@@ -536,7 +540,8 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
         const a0 = answerFields(fromNode.answers.get(lid));
         const a1 = answerFields(ans);
         const fields = Object.keys(FIELD_LABEL).filter((k) => a0[k] !== a1[k]);
-        if (fields.length) editedAnswers.push({ edgeId: eid, linkId: lid, fields: fields.map((k) => FIELD_LABEL[k]) });
+        if (fields.length === 1 && fields[0] === 'publishedOn') datesCorrected.add((ans.url || '').trim() || `link-${lid}`);
+        else if (fields.length) editedAnswers.push({ edgeId: eid, linkId: lid, fields: fields.map((k) => FIELD_LABEL[k]) });
       }
     }
     if (fromIn) {
@@ -1327,6 +1332,10 @@ async function buildDigest(client, { communityId, from, to, scopeEdgeId = null }
       questionsRemoved,
       answersRemoved,
       questionsBroughtBack,
+      // Every question brought back, for the download (topChanges shows only a few).
+      broughtBack: broughtBackQuestions.map((eid) => { const i = edgeInfo.get(eid); const lk = questionLink(i.path); return { edgeId: eid, conceptId: lk.conceptId, path: lk.path, questionText: i.name }; }),
+      // Papers whose date was corrected and nothing else (see datesCorrected above).
+      datesCorrected: datesCorrected.size,
       tagsOrRaisedByChanged,
       // Phase 85c: tag groups created in the period (one line each, not thousands of edits).
       newTagGroups,

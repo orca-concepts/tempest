@@ -174,6 +174,16 @@ export const communitiesAPI = {
   getCommunityChanges: (slug, week) =>
     api.get(`/communities/${slug}/changes`, week ? { params: { week } } : undefined),
 
+  // Phase 89a: set or remove (empty body) the owner's note for one week (owners; the
+  // admin may only remove). Returns { note: { body } | null }.
+  saveWeekNote: (communityId, week, body) =>
+    api.put(`/communities/${communityId}/changes/note`, { week, body }),
+
+  // Phase 89b: the public change download URL (plain link, not axios). `week` omitted
+  // downloads every week with changes.
+  changesDownloadUrl: (slug, format, week) =>
+    `/api/communities/${slug}/changes/download?format=${format}${week ? `&week=${encodeURIComponent(week)}` : ''}`,
+
   // Phase 72a: mode ('open' | 'curated') chosen at creation.
   createCommunity: (name, description, mode) =>
     api.post('/communities', { name, description, mode }),

@@ -3046,4 +3046,97 @@ build on PORT 5097 at 1280×768 and 375×812, as a guest.
   scroll; no console errors; inline styles, explicit `fontFamily`, no colored buttons, no
   emoji beyond ▸ ▾ ←, no italics
 
+## Phase 89 — A note for the week, and the changes as a download
+
+Scripted coverage lives in `backend/phase89-test.js` (116 checks, all passing). It spawns
+its OWN backend (reuses `phase87a-launch.js`) on PORT 5199, builds throwaway
+users/communities/graphs on the shared dev database, and cleans up every `p89-%` row.
+Re-run: `node phase89-test.js` (5199 free; dev DB migrated). Four parts: (1) the
+`changeExport` pure mapping (no DB); (2) the real pipeline (graph built via controllers →
+`buildDigest` → `changeExport`); (3) the HTTP endpoints (server on 5199); (4) the email
+(`updateEmail` pure plus one `updateSender` run). Browser-checked in Microsoft Edge
+(`playwright-core`, `channel: 'msedge'`, headless) against a production build on PORT 5097
+at 1280×900 and 375×812, as a guest and a throwaway owner — 25 checks, all passing;
+screenshots in `docs/mockups/phase89-actual-*.png`. The 79a (42), 80b (106), 80c (66), 81
+(75), 82 (68), 85c (65), 86b (71), 87a (76) and 88 (47) suites still pass; `frontend/ npm
+run build` passes.
+
+### 89-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly; `\d community_week_notes` shows `id`,
+  `community_id` (FK communities CASCADE), `week` DATE with a CHECK `EXTRACT(ISODOW FROM
+  week) = 1` (a Monday), `body` TEXT NOT NULL, `author_id` (FK users SET NULL),
+  `created_at`, `updated_at`, and UNIQUE `(community_id, week)`.
+
+### 89a-2 — The note (`PUT /api/communities/:id/changes/note`, owners; admin may only remove)
+- [ ] Every code: guest → 401; reader, contributor and an owner of another community →
+  403 `curated_owner_only`; an open community → 403 `curated_only`; a non-Monday, a
+  garbage string and a future Monday → 400 `invalid_week`; a real Monday with no changes →
+  400 `no_changes`; a 1001-char body and a non-text body → 400 `invalid_note`; a 1000-char
+  body → 200; the admin setting a note → 403 (admin may only remove); the admin removing
+  (empty body) → 200 `{ note: null }`; the owner removing with a blank body → 200.
+- [ ] Saving a note writes NO `change_events` (the count and max id are unchanged), and is
+  not in the change history, copies or the download (only the current text is kept).
+- [ ] `GET /:slug/changes` gains `note: { body } | null` (no author) and `canEditNote`
+  (true only for an owner, and only on a week that has changes; false for reader and
+  guest); a guest can read the note.
+- [ ] An import that changes nothing but dates shows one line under Other edits ("The
+  dates of 40 papers were corrected"), no edited answers, and `dates_corrected` in the
+  download; an edit of the date and something else is still an edited answer.
+
+### 89a-3 — The note on the page + email
+- [ ] `frontend/ npm run build` passes. `WeekNote.jsx` is mounted under the title
+  (`key={community+week}`, so a form never carries to another week); it shows a grey "From
+  the owners" then the text with `white-space: pre-wrap`; owners get "Edit note" / "Add a
+  note about this week", which opens the form in place ("A note about this week", textarea,
+  "Everyone can read it, …", an "N of 1,000" counter, Save, Cancel). Saving an empty text
+  removes the note; an error keeps the text; focus moves into the field on open and back to
+  the button on close; Escape closes only when nothing changed.
+- [ ] Browser: as an owner add a two-paragraph note, change it and remove it (1280 and
+  375); as a guest read it and see no edit control; the page matches
+  `docs/mockups/phase89-note-download*.png`; no sideways scroll, no console errors.
+- [ ] The email (`updateEmail.js`) shows the note between the dates and the counts, in the
+  FULL form of a community section only, escaped, `$`-safe, shortened to 200 with "…",
+  prefixed "From the owners: "; a section without a note shows none; collapsed (minimal)
+  sections carry no note. The sender (`updateSender.js`) attaches the week's note only for
+  a community section covering ONE week (`spansWeeks` false) — never a question section or
+  a multi-week span (checked with a real `runOnce`).
+
+### 89b — The download (`GET /api/communities/:slug/changes/download?format=csv|json&week=`)
+- [ ] Guest-readable; `invalid_format` (not csv/json), `curated_only` (open community), 404
+  (unknown slug), `invalid_week` (non-Monday/future). Without `week`, every week with
+  changes oldest first; with `week`, that one. `Content-Disposition: attachment`, named
+  `<slug>-changes-<week>.{csv,json}` or `<slug>-changes-all.{csv,json}`. Per-IP limit 20 in
+  10 minutes.
+- [ ] The content comes from `buildDigest` week by week (one `changeExport` pure function),
+  so the file and the page count the same: `new_question` entries without `grouping` ==
+  `counts.newQuestions`; `new_answer` answers == `counts.newAnswersOnExisting`; grouped and
+  moved == the totals; tidied grouped/moved beside them in `counts.tidied` with
+  `cause: "tidying"`. Verified on a made-up community and on the real graph
+  (`orca-import-existing-data.json`: 3311 new questions, 595 papers, 37 disagreements; file
+  == page == change rows).
+- [ ] New questions and answers come from `groups` (every answer), so a question with two
+  new answers has both. Earlier wording never reaches the file (a question reworded twice →
+  `questionText` only, never `from`/`to`). Removed, hidden and legally-held questions and
+  answers, and questions beneath them, are absent (by text and by paper). The owners' note
+  and the reasons for a change are left out.
+- [ ] JSON shape: `format: "orca-changes/1"`, `community { name, url }`, `license` (CC BY
+  4.0, credit, note), `generated_on`, `history_started_on`, `weeks[] { week, week_end,
+  complete, counts, changes }`. `Q = { text, url }` (today's wording + the card address,
+  root-to-parent), `A = { text, paper, disagrees? }`, `under` null at the top level,
+  `previously_under` the name of today or null.
+- [ ] CSV: one line per change and one per answer when a change has several; columns `week,
+  change, question, question_url, under, previously_under, answer, paper_title, paper_url,
+  publisher, published_on, disagrees, first_answer, cause`; UTF-8 with a BOM, every field
+  quoted, quotes doubled, line breaks inside a text flattened to a space, and a field
+  beginning with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`.
+- [ ] The page shows "Download these changes" at the very end (also when a list is open;
+  never when the community has no changes): a line for the week shown and, when more than
+  one week has changes, "Everything since <date>"; each with "Spreadsheet (CSV)" and "Data
+  (JSON)" as plain `<a … download>` links; then the CC BY 4.0 reuse line. Browser: all four
+  files download, open, parse, and do not contain the owner note.
+
+### 89 — Data export
+- [ ] `GET /api/users/me/export` adds `contributions.week_notes` (community, week, text,
+  dates) for the notes the user wrote last; `.catch()` like its neighbours.
+
 **END OF TESTING CHECKLIST**

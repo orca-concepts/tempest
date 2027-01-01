@@ -4,6 +4,7 @@ const communityCopy = require('../utils/communityCopy');
 const pgRateLimitStore = require('../utils/pgRateLimitStore');
 const changeDigest = require('../utils/changeDigest');
 const safeBrowsing = require('../utils/safeBrowsing');
+const { fetchChangeWeeks, parseWeekParam } = require('../utils/changeWeeks');
 
 // Phase 84b: "How this graph is made". The allowed method parts and their character
 // limits. Any other key is refused. `differs` may be set only on a copy.
@@ -189,14 +190,8 @@ const communitiesController = {
       const currentMonday = mondayUTC(new Date());
 
       // Weeks (Mondays, UTC) that have at least one real change (not baseline/copy).
-      const weeksRes = await pool.query(
-        `SELECT DISTINCT to_char(date_trunc('week', cb.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS wk
-           FROM change_batches cb
-          WHERE cb.community_id = $1 AND cb.source IN ('user', 'import')
-          ORDER BY wk`,
-        [community.id]
-      );
-      const changeWeeks = weeksRes.rows.map((r) => r.wk);
+      // Phase 89: the query lives in changeWeeks.js, shared with the note + download.
+      const changeWeeks = await fetchChangeWeeks(pool, community.id);
 
       // lastChangedAt + historyStartedOn.
       const lcRes = await pool.query(
@@ -211,20 +206,31 @@ const communitiesController = {
       );
       const historyStartedOn = hsRes.rows[0].t ? ymdUTC(new Date(hsRes.rows[0].t)) : null;
 
-      // Resolve the week to show.
+      // Resolve the week to show. Phase 89: the Monday/future check is in changeWeeks.js.
       let weekStr;
       if (weekParam !== undefined && weekParam !== null && String(weekParam).length > 0) {
-        const s = String(weekParam);
-        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-        if (!m) return res.status(400).json({ error: 'Invalid week', code: 'invalid_week' });
-        const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-        const roundtrips = d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
-        if (!roundtrips || d.getUTCDay() !== 1) return res.status(400).json({ error: 'Invalid week', code: 'invalid_week' });
-        if (d.getTime() > currentMonday.getTime()) return res.status(400).json({ error: 'Invalid week', code: 'invalid_week' });
-        weekStr = s;
+        const parsed = parseWeekParam(weekParam, currentMonday);
+        if (!parsed.ok) return res.status(400).json({ error: 'Invalid week', code: 'invalid_week' });
+        weekStr = parsed.week;
       } else {
         // Most recent week with changes (or null if the community has no changes yet).
         weekStr = changeWeeks.length ? changeWeeks[changeWeeks.length - 1] : null;
+      }
+
+      // Phase 89a: the owner's note for the resolved week, and whether this requester
+      // may edit it (an owner of the community). Only a week that has a page can carry
+      // a note, so weekStr === null → no note. No author is ever returned.
+      const userId = req.user ? req.user.userId : null;
+      // Only where a note can be saved: a week opened by address may have no changes.
+      const canEditNote = userId && weekStr !== null && changeWeeks.includes(weekStr)
+        ? await isOwner(community.id, userId) : false;
+      let note = null;
+      if (weekStr !== null) {
+        const nr = await pool.query(
+          'SELECT body FROM community_week_notes WHERE community_id = $1 AND week = $2',
+          [community.id, weekStr]
+        );
+        if (nr.rows.length) note = { body: nr.rows[0].body };
       }
 
       if (weekStr === null) {
@@ -232,6 +238,7 @@ const communitiesController = {
           community: { id: community.id, name: community.name, slug: community.slug, mode: community.mode },
           week: null, weekEnd: null, isCurrentWeek: false,
           previousWeek: null, nextWeek: null, lastChangedAt, historyStartedOn, digest: null,
+          note: null, canEditNote,
         });
       }
 
@@ -273,6 +280,8 @@ const communitiesController = {
         lastChangedAt,
         historyStartedOn,
         digest,
+        note,
+        canEditNote,
       });
     } catch (error) {
       console.error('Error building change digest:', error);

@@ -1,13 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const communitiesController = require('../controllers/communitiesController');
+const changesController = require('../controllers/changesController');
 const importController = require('../controllers/importController');
 const choicesController = require('../controllers/choicesController');
 const threadsController = require('../controllers/threadsController');
 const authenticateToken = require('../middleware/auth');
 const { optionalAuth } = require('../middleware/auth');
 const { importLimiter, tagWriteLimiter } = require('../utils/userRateLimiter');
-const { copyDryRunLimiter, relatedLimiter, choicesLimiter } = require('../utils/securityLimiters');
+const { copyDryRunLimiter, relatedLimiter, choicesLimiter, changesDownloadLimiter } = require('../utils/securityLimiters');
 
 // GET routes use optionalAuth — guests can browse read-only.
 // POST requires login.
@@ -38,7 +39,13 @@ router.get('/:id/related', optionalAuth, relatedLimiter, communitiesController.g
 router.post('/:id/related/hide', authenticateToken, communitiesController.hideRelated);
 // Phase 79a: weekly "What changed" digest (guest). Registered before the `/:slug`
 // catch-all so the two-segment path resolves here.
+// Phase 89b: the public change download — registered before `/:slug/changes` so the
+// three-segment `/:slug/changes/download` path resolves here, not as a week param.
+router.get('/:slug/changes/download', optionalAuth, changesDownloadLimiter, changesController.downloadChanges);
 router.get('/:slug/changes', optionalAuth, communitiesController.getCommunityChanges);
+// Phase 89a: an owner's note for one week (owners set/remove; the admin may only
+// remove). Per-user hourly write limit, like the other curated writes.
+router.put('/:id/changes/note', authenticateToken, tagWriteLimiter, changesController.saveWeekNote);
 // Phase 87a: "How this graph is made" (guest). Registered before the `/:slug`
 // catch-all so the two-segment path resolves here, not as a slug.
 router.get('/:slug/how', optionalAuth, choicesLimiter, choicesController.getHow);

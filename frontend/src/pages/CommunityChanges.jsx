@@ -435,7 +435,22 @@ function OpenList({ cardKey, digest }) {
   return null;
 }
 
-// ── Tiles (two entries each) ───────────────────────────────────────────────────
+// Phase 91: the lists of a section cut down to the questions its sentence cites, one
+// entry each, in the sentence's order.
+function onlyCited(lists, key, sentence) {
+  const pick = (entries, idOf) => sentence.questions.map((q) => entries.find((e) => idOf(e) === q.edgeId)).filter(Boolean);
+  if (key === 'newAngles') {
+    const single = lists.newAngles.flatMap((a) => a.questions.map((q) => ({ ...a, questions: [q] })));
+    return { ...lists, newAngles: pick(single, (a) => a.questions[0].edgeId) };
+  }
+  if (key === 'newQuestions') {
+    const single = lists.newQuestions.papers.flatMap((p) => p.entries.filter((e) => !e.onExisting).map((e) => ({ ...p, entries: [e] })));
+    return { ...lists, newQuestions: { papers: pick(single, (p) => p.entries[0].edgeId), other: [] } };
+  }
+  return { ...lists, [key]: pick(lists[key], (e) => e.edgeId) };
+}
+
+// ── Tiles (two entries each, or all that the sentence above them cites) ───────────────────────────────────────────────────
 const TILE_ORDER = ['disagreements', 'newAngles', 'firstAnswers', 'newQuestions', 'grouped', 'moved'];
 
 function TileEntry({ q, line, paper, first }) {
@@ -448,17 +463,78 @@ function TileEntry({ q, line, paper, first }) {
   );
 }
 
-function Tile({ card, digest, onOpen }) {
-  const L = digest.lists;
+// Phase 91: a sentence or two written by AI above a section. The questions it rests on
+// stand right below it: on a tile as the examples, in an opened list as links. `onHide`
+// (owners and the admin) takes it away for good, after a question in place.
+function SectionSentence({ sentence, withLinks, onHide }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const removeRef = useRef(null);
+  const cancelRef = useRef(null);
+  const askedRef = useRef(false);
+  const aliveRef = useRef(true);
+  useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
+  useEffect(() => {
+    if (asking) { askedRef.current = true; if (cancelRef.current) cancelRef.current.focus(); }
+    else if (askedRef.current && removeRef.current) removeRef.current.focus();
+  }, [asking]);
+
+  const hide = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await onHide(sentence.id);
+    } catch (err) {
+      if (aliveRef.current) setError(err.response?.data?.error || 'Could not remove the sentence. Please try again.');
+    } finally {
+      if (aliveRef.current) setBusy(false);
+    }
+  };
+
+  return (
+    <div style={withLinks ? styles.sentenceWide : styles.sentence}>
+      <div style={styles.sentenceHead}>
+        <span style={styles.aiNote}>AI-written</span>
+        {onHide && !asking && <button ref={removeRef} style={styles.sentenceBtn} onClick={() => { setError(''); setAsking(true); }}>Remove</button>}
+        {asking && <span style={styles.sentenceAsk}>Remove this sentence for good?</span>}
+      </div>
+      {/* On a line of their own: a double click on "Remove" must not reach "Yes, remove". */}
+      {asking && (
+        <div style={styles.sentenceAnswers}>
+          <button style={styles.sentenceBtn} onClick={hide} disabled={busy}>Yes, remove</button>
+          <button ref={cancelRef} style={styles.sentenceBtn} onClick={() => setAsking(false)} disabled={busy}>Cancel</button>
+        </div>
+      )}
+      {asking && error && <div style={styles.sentenceError} role="alert">{error}</div>}
+      <div style={styles.sentenceText}>{sentence.text}</div>
+      {withLinks && (
+        <div style={styles.sentenceFrom}>
+          <span>Drawn from:</span>
+          {sentence.questions.map((q) => <div key={q.edgeId} style={styles.sentenceLink}><QLink conceptId={q.conceptId} path={q.path}>{q.text}</QLink></div>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Tile({ card, digest, onOpen, onHide }) {
+  const sentence = digest.sentences && digest.sentences[card.key];
+  const L = sentence ? onlyCited(digest.lists, card.key, sentence) : digest.lists;
+  const limit = sentence ? sentence.questions.length : 2;
   let entries = [];
   if (card.key === 'disagreements' || card.key === 'firstAnswers') {
-    entries = (L[card.key] || []).slice(0, 2).map((en) => ({ q: <QLink conceptId={en.conceptId} path={en.path}>{en.text}</QLink>, line: en.finding, paper: en.paper && (en.paper.title || en.paper.url) }));
+    entries = (L[card.key] || []).slice(0, limit).map((en) => ({ q: <QLink conceptId={en.conceptId} path={en.path}>{en.text}</QLink>, line: en.finding, paper: en.paper && (en.paper.title || en.paper.url) }));
   } else if (card.key === 'newAngles') {
-    entries = (L.newAngles || []).slice(0, 2).map((a) => ({ q: <QLink conceptId={a.parent.conceptId} path={a.parent.path}>{a.parent.text}</QLink>, line: `New angle: ${a.text}`, paper: a.questions[0] && a.questions[0].paper && (a.questions[0].paper.title || a.questions[0].paper.url) }));
+    const shown = (L.newAngles || []).slice(0, limit);
+    // Two cited questions can open the same angle; then each is named itself, so that the
+    // same lines do not stand there twice.
+    const shared = (a) => shown.some((b) => b !== a && b.text === a.text && b.parent.conceptId === a.parent.conceptId);
+    entries = shown.map((a) => ({ q: sentence && shared(a) ? <QLink conceptId={a.questions[0].conceptId} path={a.questions[0].path}>{a.questions[0].text}</QLink> : <QLink conceptId={a.parent.conceptId} path={a.parent.path}>{a.parent.text}</QLink>, line: `New angle: ${a.text}`, paper: a.questions[0] && a.questions[0].paper && (a.questions[0].paper.title || a.questions[0].paper.url) }));
   } else if (card.key === 'newQuestions') {
     const picks = [];
-    for (const p of (L.newQuestions.papers || [])) { if (picks.length >= 2) break; if (p.entries[0]) picks.push({ e: p.entries[0], paper: p }); }
-    if (picks.length < 2 && L.newQuestions.other && L.newQuestions.other[0]) picks.push({ e: L.newQuestions.other[0], paper: null });
+    for (const p of (L.newQuestions.papers || [])) { if (picks.length >= limit) break; if (p.entries[0]) picks.push({ e: p.entries[0], paper: p }); }
+    if (picks.length < limit && L.newQuestions.other && L.newQuestions.other[0]) picks.push({ e: L.newQuestions.other[0], paper: null });
     entries = picks.map(({ e, paper }) => ({ q: <QLink conceptId={e.conceptId} path={e.path}>{e.text}</QLink>, line: e.finding, paper: paper && (paper.title || paper.url) }));
   } else if (card.key === 'grouped') {
     entries = (L.grouped || []).slice(0, 2).map((g) => ({ q: g.parent ? <QLink conceptId={g.parent.conceptId} path={g.parent.path}>{g.parent.text}</QLink> : 'The top level', line: `${g.count} of its questions ${g.count === 1 ? 'is' : 'are'} now grouped under ${g.intermediates.length} new intermediate ${g.intermediates.length === 1 ? 'question' : 'questions'}.` }));
@@ -472,6 +548,7 @@ function Tile({ card, digest, onOpen }) {
         <span style={styles.tileName}>{card.name}</span>
         <button style={styles.seeAll} onClick={() => onOpen(card.key)}>See all {card.number}</button>
       </div>
+      {sentence && <SectionSentence key={sentence.id} sentence={sentence} onHide={onHide} />}
       <div>{entries.map((en, i) => <TileEntry key={i} q={en.q} line={en.line} paper={en.paper} first={i === 0} />)}</div>
     </div>
   );
@@ -580,7 +657,23 @@ function CommunityChanges({ onRequestLogin }) {
   }
   if (state.error) return <div style={styles.page}><div style={styles.muted}>Could not load changes.</div></div>;
 
-  const { community, week: wk, weekEnd, isCurrentWeek, weeks, historyStartedOn, digest, note, canEditNote } = state.data;
+  const { community, week: wk, weekEnd, isCurrentWeek, weeks, historyStartedOn, digest, note, canEditNote, canHideSentences } = state.data;
+
+  // Phase 91: remove a sentence, then read the week again without leaving the page (another
+  // sentence of the same section may now stand there). If that fails, just drop this one.
+  const hideSentence = async (id) => {
+    const gen = reqGen.current;
+    await communitiesAPI.hideSentence(community.id, id);
+    let fresh = null;
+    try { fresh = (await communitiesAPI.getCommunityChanges(slug, wk)).data; } catch { /* drop it below */ }
+    if (gen !== reqGen.current) return;
+    setState((s) => {
+      if (fresh) return { ...s, data: fresh };
+      const sentences = Object.fromEntries(Object.entries(s.data.digest.sentences || {}).filter(([, v]) => v.id !== id));
+      return { ...s, data: { ...s.data, digest: { ...s.data.digest, sentences } } };
+    });
+  };
+  const onHide = canHideSentences ? hideSentence : null;
 
   const goShow = (key) => navigate(`/c/${community.slug}/changes${wk ? `/${wk}` : ''}${key ? `?show=${key}` : ''}`);
   const goWeek = (w) => navigate(`/c/${community.slug}/changes${w ? `/${w}` : ''}`);
@@ -603,6 +696,7 @@ function CommunityChanges({ onRequestLogin }) {
   // Phase 85c: the folded tidying (grouped/moved whose cause is tidy_up).
   const tidied = (wk !== null && digest.tidied) || null;
   const hasTidied = !!(tidied && (tidied.grouped > 0 || tidied.moved > 0));
+  const openSentence = openCard && digest.sentences ? digest.sentences[openCard] : null;
   const showTidied = show === 'tidied' && hasTidied && !openCard;
   const cols = narrow ? '1fr' : 'minmax(0,1fr) 380px';
   const tileCols = narrow ? '1fr' : 'repeat(2, 1fr)';
@@ -677,6 +771,7 @@ function CommunityChanges({ onRequestLogin }) {
                     </h2>
                     <button style={styles.backToOverview} onClick={() => goShow(null)}>{'←'} Back to overview</button>
                   </div>
+                  {openSentence && <SectionSentence key={openSentence.id} sentence={openSentence} withLinks onHide={onHide} />}
                   <OpenList cardKey={openCard} digest={digest} />
                 </section>
               ) : showTidied ? (
@@ -684,7 +779,7 @@ function CommunityChanges({ onRequestLogin }) {
               ) : (
                 <div style={{ ...styles.tiles, gridTemplateColumns: tileCols }}>
                   {cards.filter((c) => TILE_ORDER.includes(c.key)).sort((a, b) => TILE_ORDER.indexOf(a.key) - TILE_ORDER.indexOf(b.key)).map((card) => (
-                    <Tile key={card.key} card={card} digest={digest} onOpen={goShow} />
+                    <Tile key={card.key} card={card} digest={digest} onOpen={goShow} onHide={onHide} />
                   ))}
                   {cards.length === 0 && <div style={styles.muted}>{hasTidied ? 'Nothing new this week.' : 'Nothing changed this week.'}</div>}
                 </div>
@@ -749,6 +844,17 @@ const styles = {
   tileHead: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' },
   tileName: { fontSize: '17px', fontWeight: 'bold', color: '#1a1a1a', flex: 1, minWidth: 0 },
   seeAll: { background: 'transparent', border: 'none', color: '#1a1a1a', textDecoration: 'underline', cursor: 'pointer', fontSize: '14px', fontFamily: FONT, padding: '4px 2px', whiteSpace: 'nowrap' },
+  aiNote: { fontSize: '13px', color: '#777' },
+  sentence: { margin: '2px 0 4px', paddingBottom: '12px', borderBottom: '1px solid #ece8e0' },
+  sentenceWide: { margin: '4px 0 14px', paddingBottom: '14px', borderBottom: '1px solid #ece8e0', maxWidth: '760px' },
+  sentenceHead: { display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: '12px' },
+  sentenceText: { fontSize: '17px', color: '#1a1a1a', lineHeight: 1.4, marginTop: '2px', overflowWrap: 'anywhere' },
+  sentenceFrom: { fontSize: '14px', color: '#777', marginTop: '8px' },
+  sentenceLink: { fontSize: '15px', marginTop: '3px' },
+  sentenceBtn: { background: 'transparent', border: 'none', color: '#1a1a1a', textDecoration: 'underline', cursor: 'pointer', fontSize: '13px', fontFamily: FONT, padding: '2px' },
+  sentenceAsk: { fontSize: '14px', color: '#1a1a1a' },
+  sentenceAnswers: { display: 'flex', gap: '18px', margin: '6px 0 8px' },
+  sentenceError: { fontSize: '14px', color: '#1a1a1a', marginBottom: '6px' },
   tileEntry: { padding: '12px 0', fontSize: '17px' },
   tileEntrySep: { padding: '12px 0', fontSize: '17px', borderTop: '1px solid #ece8e0' },
   tileQ: { fontSize: '17px', ...clamp2 },

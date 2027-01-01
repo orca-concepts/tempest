@@ -24,6 +24,7 @@ const safeBrowsing = require('../utils/safeBrowsing');
 const conceptsController = require('./conceptsController');
 const changeHistory = require('../utils/changeHistory');
 const importLinks = require('../utils/importLinks');
+const { storeSentences } = require('../utils/importSentences');
 const communityChoices = require('../utils/communityChoices');
 const { answerHash } = require('../utils/answerHash');
 const { loadPlacements } = require('../utils/ownerEdits');
@@ -35,7 +36,11 @@ const { applyPathRewrite } = conceptsController._restructure;
 // events like `reason`, never gated by `provides`.
 // Phase 85e: `where` (source_location) joins the list — like code_url, a listed kind
 // makes the file the whole truth for it.
-const KNOWN_PROVIDES = ['drawn_from', 'names', 'bears_on', 'code_url', 'approaches', 'where'];
+// Phase 91: `sentences` — the AI-written sentences above the sections of "What changed".
+const KNOWN_PROVIDES = ['drawn_from', 'names', 'bears_on', 'code_url', 'approaches', 'where', 'sentences'];
+const SENTENCE_SECTIONS = ['disagreements', 'new_angles', 'first_answers', 'new_questions'];
+const MAX_SENTENCES = 400;
+const SENTENCE_MAX = 400;
 
 // Phase 78a: the file's tags object → ordered [{ group, value }] labels for the
 // given side, from the already-validated groupByKey. Used to fold a new item's tags
@@ -477,13 +482,38 @@ function validateFile(file, removeIds) {
     a.bearsOn = out;
   }
 
+  // Phase 91: sentences — at most 400 of { section, text 1–400, questions: 1–3 different
+  // question ids in the file }.
+  const sentences = [];
+  if (file.sentences !== undefined && file.sentences !== null) {
+    if (!Array.isArray(file.sentences)) add(null, null, 'sentences must be an array.');
+    else {
+      if (file.sentences.length > MAX_SENTENCES) add(null, null, `At most ${MAX_SENTENCES} sentences are allowed (got ${file.sentences.length}).`);
+      file.sentences.forEach((s, i) => {
+        const label = `Sentence ${i + 1}`;
+        if (!s || typeof s !== 'object' || Array.isArray(s)) { add(null, null, `${label} must be an object { section, text, questions }.`); return; }
+        const text = typeof s.text === 'string' ? s.text.trim() : '';
+        if (!SENTENCE_SECTIONS.includes(s.section)) add(null, text, `${label} section must be one of ${SENTENCE_SECTIONS.join(', ')}.`);
+        if (text.length < 1 || text.length > SENTENCE_MAX) add(null, text, `${label} text must be 1–${SENTENCE_MAX} characters.`);
+        if (!Array.isArray(s.questions) || s.questions.length < 1 || s.questions.length > 3) {
+          add(null, text, `${label} questions must be an array of 1–3 question ids.`);
+          return;
+        }
+        const ids = s.questions.map((x) => trimmed(x));
+        if (new Set(ids).size !== ids.length) add(null, text, `${label} cites the same question twice.`);
+        for (const id of new Set(ids)) if (!qById.has(id)) add(null, text, `${label} cites a missing question "${id}".`);
+        sentences.push({ section: s.section, text, questions: ids });
+      });
+    }
+  }
+
   if (removeIds != null && !Array.isArray(removeIds)) {
     add(null, null, 'removeIds must be an array of ids.');
   }
 
   return {
     errors,
-    data: { sourceKey, source, qById, aById, groupByKey, provides, providesWarnings },
+    data: { sourceKey, source, qById, aById, groupByKey, provides, providesWarnings, sentences },
   };
 }
 
@@ -765,7 +795,7 @@ const importController = {
       // One warning per kind that appears on items but is not listed in `provides`
       // (it is then ignored).
       {
-        const present = { drawn_from: false, approaches: false, code_url: false, names: false, bears_on: false, where: false };
+        const present = { drawn_from: false, approaches: false, code_url: false, names: false, bears_on: false, where: false, sentences: data.sentences.length > 0 };
         for (const q of data.qById.values()) { if (q.drawnFrom) present.drawn_from = true; if (q.approaches) present.approaches = true; }
         for (const a of data.aById.values()) { if (a.codeUrl) present.code_url = true; if (a.sourceLocation) present.where = true; if (a.names && a.names.length) present.names = true; if (a.bearsOn && a.bearsOn.length) present.bears_on = true; }
         for (const k of KNOWN_PROVIDES) if (present[k] && !provides.has(k)) lists.warnings.push(`The file carries ${k} data but does not list it in "provides", so it was ignored.`);
@@ -1539,6 +1569,8 @@ const importController = {
             aLinkId.set(r.external_id, r.link_id || null);
           }
           await importLinks.applyGraphExtras(client, { sourceId, communityId, userId, provides, data, qEdgeId, aLinkId, unsafe, counts, lists });
+          // Phase 91: no event and no batch, like the kinds above.
+          if (provides.has('sentences')) await storeSentences(client, { sourceId, communityId, data, qEdgeId, aLinkId, counts, lists });
         }
 
         // ── No longer in the source ──

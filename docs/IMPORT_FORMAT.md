@@ -13,6 +13,7 @@ on questions and `code_url`, `names`, `bears_on` fields on answers. Phase 85e
 `orca-choices/1`, for the page "How this graph is made" (see "The choices file" below).
 Phase 90 (January 1, 2027) adds the optional `orca` field on questions, and an address that
 says what people changed since the last import (see "What people changed" below).
+Phase 91 (January 1, 2027) adds the optional top-level array `sentences`.
 All of it is additive, so a file without them imports exactly as before.
 
 ## At a glance
@@ -90,7 +91,7 @@ Must be exactly `"orca-import/1"`. Any other value stops the import.
 
 ### `provides` (optional, top-level array; Phase 85a)
 Lists which of the link/approach/code kinds — `"drawn_from"`, `"names"`, `"bears_on"`,
-`"code_url"`, `"approaches"`, `"where"` — this file carries **in full**. For a listed kind the file
+`"code_url"`, `"approaches"`, `"where"`, `"sentences"` — this file carries **in full**. For a listed kind the file
 is the whole truth for this source: whatever an earlier import of the same source stored
 and this file does not hold is removed. A kind **not** listed is left exactly as it is;
 if items in the file carry that kind anyway, it is ignored with one warning. An unknown
@@ -245,6 +246,38 @@ same shape and limits as in "The choices file" below, without `format` and `sour
 checked and applied together with the graph: a mistake in it stops the whole import. A
 file without this part leaves the page as it is.
 
+### `sentences` (optional, array; Phase 91; gated by `provides`)
+A sentence or two, written by AI, that stands above a section of "What changed" and says
+what its new results say together. Newest first, at most **400**.
+
+```json
+"sentences": [
+  { "section": "new_angles", "text": "Two common tests come into question. …", "questions": ["c2205", "c2234"] }
+]
+```
+
+- `section` (required): `"disagreements"`, `"new_angles"`, `"first_answers"` or
+  `"new_questions"`.
+- `text` (required, string): 1–400 characters after trimming. Plain text: addresses do not
+  become links.
+- `questions` (required, array): the **1–3** different questions of the file that the
+  sentence rests on. Readers see them directly below it, in this order.
+
+**There is no week in the file.** Orca shows a sentence in the week whose list of that
+section holds all the questions it cites, whenever the file is imported. If several fit, the
+first in the file counts. A new answer to an older question does not make that question one
+of the week's new questions.
+
+**A sentence is shown only while what it rests on still stands.** Orca remembers every answer
+that the file has on the cited questions, with its `comment` as it was when the sentence
+first came. If a question or one of those answers is removed, hidden or held for legal
+reasons, or the comment of one is changed, the sentence is not shown. It returns when the old
+state does.
+
+A sentence is left out, and counted under "Links left out", when a question it cites is not
+available in Orca or has no answer in the file, or, for a new sentence, when one of those
+answers is not in Orca (for example because an owner deleted it).
+
 ### `warnings` (optional, array of strings)
 Free-text notes from the exporter (for example, "question c7 also placed under o2;
 only the first parent was exported"). They are shown to the owner in the import
@@ -281,6 +314,9 @@ with its id, text, and the reason):
 9. (Phase 87a) `choices_sheet`, when present, keeps the rules under "The choices file".
 10. (Phase 90) A question's `orca`, when present and not `null`, is a whole number from 1 to
     2147483647 (not a string), and no two questions in the file have the same one.
+11. (Phase 91) `sentences`, when present, is an array of at most 400 objects, each with a
+    valid `section`, a `text` of 1–400 characters, and 1–3 different ids of questions in the
+    file.
 
 ## Re-imports (how the importer treats each item)
 
@@ -327,6 +363,14 @@ behind (the `import_map` bookkeeping). Per item:
 The `provides` link/approach/code kinds are rebuilt from the file on each import (for
 the kinds listed), but an unchanged re-import leaves their rows — and the approach
 colours — exactly in place. None of these writes a change event.
+
+**Sentences** (Phase 91): a later file replaces the earlier ones, so it has to hold the
+sentences of all earlier updates as well; an empty list takes them all away. A sentence with
+the same section, text and questions stays the same sentence. So one that an owner removed
+stays away for as long as the file sends it, and one that stopped being shown because an
+answer was corrected does not come back when the file carries the correction. With a new
+wording it is a new sentence. They are not in copies of a community, the emails or the
+download.
 
 Tag groups and values are created by `key` when missing; existing ones keep their
 owner-edited names. The preview is produced by a **dry run** that performs the whole

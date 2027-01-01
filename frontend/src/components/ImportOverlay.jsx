@@ -50,6 +50,7 @@ const EXTRA_COUNT_LABELS = [
   ['codeLinks', 'Code links'],
   ['sourceLocations', 'Answers that say where in the paper'],
   ['questionsWithApproaches', 'Questions with approaches'],
+  ['sentences', 'AI-written sentences'],
   ['linksLeftOut', 'Links left out'],
 ];
 

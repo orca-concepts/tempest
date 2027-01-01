@@ -3,6 +3,7 @@ const { isOwner, assertCuratedOwner } = require('../utils/communityAccess');
 const communityCopy = require('../utils/communityCopy');
 const pgRateLimitStore = require('../utils/pgRateLimitStore');
 const changeDigest = require('../utils/changeDigest');
+const { loadSentences } = require('../utils/changeSentences');
 const safeBrowsing = require('../utils/safeBrowsing');
 const { fetchChangeWeeks, parseWeekParam } = require('../utils/changeWeeks');
 
@@ -222,8 +223,11 @@ const communitiesController = {
       // a note, so weekStr === null → no note. No author is ever returned.
       const userId = req.user ? req.user.userId : null;
       // Only where a note can be saved: a week opened by address may have no changes.
-      const canEditNote = userId && weekStr !== null && changeWeeks.includes(weekStr)
-        ? await isOwner(community.id, userId) : false;
+      const ownsIt = userId ? await isOwner(community.id, userId) : false;
+      const canEditNote = ownsIt && weekStr !== null && changeWeeks.includes(weekStr);
+      // Phase 91: owners and the site's admin can take an AI-written sentence away.
+      const adminUserId = parseInt(process.env.ADMIN_USER_ID || '0', 10);
+      const canHideSentences = ownsIt || (adminUserId > 0 && userId === adminUserId);
       let note = null;
       if (weekStr !== null) {
         const nr = await pool.query(
@@ -238,7 +242,7 @@ const communitiesController = {
           community: { id: community.id, name: community.name, slug: community.slug, mode: community.mode },
           week: null, weekEnd: null, isCurrentWeek: false,
           previousWeek: null, nextWeek: null, lastChangedAt, historyStartedOn, digest: null,
-          note: null, canEditNote,
+          note: null, canEditNote, canHideSentences,
         });
       }
 
@@ -258,6 +262,8 @@ const communitiesController = {
         // Phase 85c: the folded-up tidying (grouped/moved whose cause is tidy_up).
         tidied: full.tidied,
         sinceRemoved: full.sinceRemoved,
+        // Phase 91: read on every request, never written into the cached digest.
+        sentences: await loadSentences(pool, community.id, full.lists),
       };
 
       const previousWeek = [...changeWeeks].reverse().find((w) => w < weekStr) || null;
@@ -282,6 +288,7 @@ const communitiesController = {
         digest,
         note,
         canEditNote,
+        canHideSentences,
       });
     } catch (error) {
       console.error('Error building change digest:', error);

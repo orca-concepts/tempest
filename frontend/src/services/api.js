@@ -179,6 +179,10 @@ export const communitiesAPI = {
   saveWeekNote: (communityId, week, body) =>
     api.put(`/communities/${communityId}/changes/note`, { week, body }),
 
+  // Phase 91: take an AI-written sentence away for good (owners and the admin).
+  hideSentence: (communityId, sentenceId) =>
+    api.post(`/communities/${communityId}/changes/sentences/${sentenceId}/hide`),
+
   // Phase 89b: the public change download URL (plain link, not axios). `week` omitted
   // downloads every week with changes.
   changesDownloadUrl: (slug, format, week) =>

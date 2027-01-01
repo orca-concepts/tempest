@@ -47,6 +47,8 @@ router.get('/:slug/changes', optionalAuth, communitiesController.getCommunityCha
 // Phase 89a: an owner's note for one week (owners set/remove; the admin may only
 // remove). Per-user hourly write limit, like the other curated writes.
 router.put('/:id/changes/note', authenticateToken, tagWriteLimiter, changesController.saveWeekNote);
+// Phase 91: take an AI-written sentence off the page for good (owners and the admin).
+router.post('/:id/changes/sentences/:sentenceId/hide', authenticateToken, tagWriteLimiter, changesController.hideSentence);
 // Phase 87a: "How this graph is made" (guest). Registered before the `/:slug`
 // catch-all so the two-segment path resolves here, not as a slug.
 router.get('/:slug/how', optionalAuth, choicesLimiter, choicesController.getHow);

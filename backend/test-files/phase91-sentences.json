@@ -1,0 +1,17 @@
+[
+  {
+    "section": "new_questions",
+    "text": "Several new papers read language models from their own neurons, without training a dictionary first, and find that a small part of them carries a behavior. One test, in a single block of an image generator, went the other way: holding such neurons at their average left the object in the picture.",
+    "questions": ["c2184", "c2183", "c2226"]
+  },
+  {
+    "section": "disagreements",
+    "text": "One paper disputes that single neurons are hard to interpret. It finds that most have one main job, and that what a dictionary learned in image models was mostly near-copies of single neurons. Its count for language models is preliminary.",
+    "questions": ["c2168", "c2169"]
+  },
+  {
+    "section": "new_angles",
+    "text": "Two common tests come into question. In looped models, removing a feature at one step understates its effect, because the next step repairs most of it. And in a network that plays Chinese checkers, facts that a probe reads well can still fail tests of whether the network uses them.",
+    "questions": ["c2205", "c2234"]
+  }
+]

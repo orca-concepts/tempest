@@ -72,6 +72,41 @@ const changesController = {
     }
   },
 
+  // POST /api/communities/:id/changes/sentences/:sentenceId/hide  (owners and the admin).
+  // Phase 91: takes an AI-written sentence away for good. It stays away for as long as the
+  // source sends the same sentence (the import keeps the row and its hidden_at). No undo.
+  hideSentence: async (req, res) => {
+    const communityId = parseInt(req.params.id, 10);
+    try {
+      if (!Number.isInteger(communityId)) return res.status(404).json({ error: 'Community not found' });
+      const commRow = await pool.query('SELECT id, mode FROM communities WHERE id = $1', [communityId]);
+      if (!commRow.rows.length) return res.status(404).json({ error: 'Community not found' });
+      const community = commRow.rows[0];
+      const userId = req.user.userId;
+
+      const adminUserId = parseInt(process.env.ADMIN_USER_ID || '0', 10);
+      const isAdmin = adminUserId > 0 && userId === adminUserId;
+      const ownerCheck = await assertCuratedOwner(community, userId);
+      if (!ownerCheck.ok && !(isAdmin && community.mode === 'curated')) {
+        return res.status(ownerCheck.status).json({ error: ownerCheck.error, code: ownerCheck.code });
+      }
+
+      // Anything that is not an id of this community's sentences is simply not found.
+      const sentenceId = /^\d{1,10}$/.test(req.params.sentenceId) ? Number(req.params.sentenceId) : 0;
+      const hidden = sentenceId > 0 && sentenceId <= 2147483647
+        ? await pool.query(
+          'UPDATE import_sentences SET hidden_at = COALESCE(hidden_at, now()) WHERE id = $1 AND community_id = $2',
+          [sentenceId, community.id]
+        )
+        : { rowCount: 0 };
+      if (!hidden.rowCount) return res.status(404).json({ error: 'This sentence is no longer here.', code: 'sentence_not_found' });
+      return res.json({ hidden: true });
+    } catch (err) {
+      console.error('Error hiding a sentence:', err);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  },
+
   // GET /api/communities/:slug/changes/download?format=csv|json&week=YYYY-MM-DD (guest).
   // Without `week`, every week with changes, oldest first. The content comes from
   // buildDigest week by week (never from change_events), so the file and the page count

@@ -1410,6 +1410,33 @@ const createTables = async () => {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_graph_links_to_link ON graph_links(to_link_id);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_graph_links_source ON graph_links(source_id, kind);`);
 
+    // ============================================================
+    // Phase 91: a sentence or two, written by AI, above a section of "What changed".
+    // No week is stored: a sentence belongs to the week whose list of that section
+    // holds all the questions it cites (utils/changeSentences.js).
+    //   edge_ids   the cited questions, in the sentence's order
+    //   basis      [{ link_id, hash }] — the answers it rests on, and the SHA-256 of each
+    //              answer's comment in the file that brought the sentence. Written once.
+    //   position   its place in the file; NULL while the file gives a cited question no
+    //              answer: it is not shown then, but hidden_at and basis are remembered
+    //   hidden_at  an owner (or the admin) removed it for good
+    // ============================================================
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS import_sentences (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        source_id INTEGER NOT NULL REFERENCES import_sources(id) ON DELETE CASCADE,
+        section VARCHAR(20) NOT NULL CHECK (section IN ('disagreements', 'new_angles', 'first_answers', 'new_questions')),
+        text TEXT NOT NULL,
+        edge_ids INTEGER[] NOT NULL,
+        basis JSONB NOT NULL,
+        position INTEGER,
+        hidden_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_import_sentences_community ON import_sentences(community_id);`);
+
     // approach_sets: one per question (edge) that carries approaches/positions.
     await client.query(`
       CREATE TABLE IF NOT EXISTS approach_sets (

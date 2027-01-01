@@ -3197,4 +3197,56 @@ Do not run it beside a test that runs `migrate.js` (85a, 85e): the table locks c
 - [ ] After that import nothing stands there twice, the history has the new question and its
   two answers, and the same file again changes nothing
 
+## Phase 91 — AI-written sentences above a section of "What changed"
+
+Scripted coverage lives in `backend/phase91-test.js` (122 checks, all passing). It spawns its
+OWN backend (`phase90-launch.js`) on PORT 5191 (5192 for part 2 alone), refuses to run when
+`DATABASE_URL` is set, and removes everything it made. Part 1 is a small community for every
+rule; part 2 is the real graph with the three sentences in
+`backend/test-files/phase91-sentences.json`. Both can run side by side:
+`SKIP_TRIAL=1 node phase91-test.js` and `SKIP_SMALL=1 node phase91-test.js`. Do not run them
+beside a test that runs `migrate.js` (85a, 85e).
+
+### 91-1 — Schema and import
+- [ ] `npm run migrate` runs twice cleanly; `\d import_sentences`: `community_id`, `source_id`
+  (both CASCADE), `section` with its CHECK, `text`, `edge_ids`, `basis` JSONB, `position`,
+  `hidden_at`, and the index on `community_id`
+- [ ] Every wrong value → 400 `invalid_import` and nothing changed: not an array, 401 entries,
+  a wrong section, a text that is empty, over 400 characters or not text, no questions, four,
+  the same one twice, one that is not in the file. 400 entries and 400 characters are fine
+- [ ] Without the field the preview is as before (no `counts.sentences`); in the file but not in
+  `provides`: ignored with one warning; an empty list in `provides` takes all away
+- [ ] Left out and counted in `linksLeftOut`: a cited question that is not available here or has
+  no answer in the file; a new sentence on an answer that is not here
+- [ ] The same file again: same rows, no event, no batch, "last updated" does not move. A new
+  wording is a new sentence. A copy does not take them along
+
+### 91-2 — Which week, and when it is shown
+- [ ] In the week whose list of that section holds all cited questions, whenever the file came; a
+  question of another week, or an older question with only a new answer, does not count; of
+  several the first in the file
+- [ ] Gone, and back again: a cited question removed / brought back; the comment of any of its
+  answers changed by an owner / put back (also after the next import carried the correction and
+  the old sentence: it stays away until then); a legal removal of question or answer / restored.
+  Its only answer removed: gone. A reworded question or a further answer changes nothing
+- [ ] `GET /:slug/changes`: `digest.sentences` (`{}` when none), `canHideSentences` true only for
+  an owner and the admin; never the basis, never a hidden sentence. The cached digest is not
+  written to. The download and the emails are byte for byte the same with and without sentences
+
+### 91-3 — Taking one away (`POST /:id/changes/sentences/:sentenceId/hide`)
+- [ ] Guest 401; reader, contributor and an owner of another community 403 `curated_owner_only`;
+  open community 403 `curated_only` (the admin too); unknown, malformed or another community's
+  sentence 404 `sentence_not_found`; owner and admin 200, twice is fine
+- [ ] It stays away when the same file comes again, also when its question was removed at an import
+  in between
+
+### 91-4 — The page (Edge, 1280 and 375 wide; guest, reader, owner)
+- [ ] On the tile: "AI-written", the sentence, then all questions it cites, two or three; in an
+  opened list also "Drawn from:" with the questions as links; the numbers stay as they are
+- [ ] Owners see Remove, with its question in place; a double click on it sends nothing; Cancel;
+  "Yes, remove" → the tile shows its two newest again, also after a reload; a request that fails
+  shows its message
+- [ ] 400 characters without a space do not push the page sideways; no console errors
+- [ ] The import preview shows "AI-written sentences" only when it is not 0
+
 **END OF TESTING CHECKLIST**

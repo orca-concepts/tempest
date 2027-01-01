@@ -19,6 +19,7 @@ const safeBrowsing = require('../utils/safeBrowsing');
 const applyEdits = require('../utils/applyEdits');
 const feedbackPlan = require('../utils/feedbackPlan');
 const changeHistory = require('../utils/changeHistory');
+const communityChoices = require('../utils/communityChoices');
 const { fetchOgTitle } = require('../utils/ogTitleFetcher');
 
 const KINDS = new Set([
@@ -845,7 +846,11 @@ const feedbackController = {
       // Carry the choice and the version each comment belongs to (shapeItems does not
       // know about them).
       const versionById = new Map(itemsResult.rows.map((r) => [r.id, r.choice_version]));
-      for (const it of items) { it.choiceKey = choiceKey; it.choiceVersion = versionById.get(it.id) || null; }
+      // Phase 87b: can this choice be changed on the page? (Its current change.kind is
+      // one of words/number/date/list/pick.) The inbox decision note reads it.
+      const sheetRow = (await pool.query('SELECT choices_sheet FROM communities WHERE id = $1', [cid])).rows[0];
+      const choiceChangeable = communityChoices.changeableKeys(sheetRow && sheetRow.choices_sheet).has(choiceKey);
+      for (const it of items) { it.choiceKey = choiceKey; it.choiceVersion = versionById.get(it.id) || null; it.choiceChangeable = choiceChangeable; }
 
       res.json({
         communityId: cid,
@@ -976,6 +981,12 @@ const feedbackController = {
       // stored row). Also flags row._removed so no decision leaks (Phase 86a).
       await redactRemovedSnapshots(result.rows);
 
+      // Phase 87b: which choices can be changed on the page (current change.kind is
+      // words/number/date/list/pick), so the decision note reads "open the choice and
+      // press Change" rather than "change the choice in your file".
+      const sheetRow = (await pool.query('SELECT choices_sheet FROM communities WHERE id = $1', [cid])).rows[0];
+      const changeableChoiceKeys = communityChoices.changeableKeys(sheetRow && sheetRow.choices_sheet);
+
       // Phase 86a: the inbox is where owners decide, so it carries the suggested
       // questions (new_child) and the accept `decision` for open items. The inbox is
       // owners-only (checked above), so decisions are always computed here.
@@ -1040,7 +1051,7 @@ const feedbackController = {
           nav,
           // Phase 87a: a choice comment carries its key and the choice's question (from
           // the snapshot) so the inbox can show "On a choice" and "Open the choice".
-          ...(isChoice ? { choiceKey: row.choice_key, choiceQuestion: (row.snapshot && row.snapshot.questionText) || null } : {}),
+          ...(isChoice ? { choiceKey: row.choice_key, choiceQuestion: (row.snapshot && row.snapshot.questionText) || null, choiceChangeable: changeableChoiceKeys.has(row.choice_key) } : {}),
           ...(row.kind === 'new_child' ? { nodes: nodesByItem.get(row.id) || [] } : {}),
           ...(decisions.has(row.id) ? { decision: decisions.get(row.id) } : {}),
         };

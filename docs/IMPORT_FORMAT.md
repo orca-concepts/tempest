@@ -430,3 +430,51 @@ after a change, and the choice gets "Other ways of doing this", a link to that c
   does it this way, and use a new name when it does something else.
 - Every other address has to be exactly the same.
 
+### `choices[].change` — what an owner may change (Phase 87b)
+
+A choice may carry an optional `change` part that says whether, and how, an owner can change
+it on the page. Orca knows nothing about any particular choice; the tool says so here. When
+an owner changes a choice, nothing in the graph changes: Orca records a waiting change, which
+the tool reads from the public page and uses **from the next run on**. The run's import file
+then carries the new wording in `here` and the number of the change in `change.followed`,
+which turns the waiting change into a new version.
+
+```json
+"change": {
+  "kind": "number",
+  "value": 10,
+  "min": 4,
+  "max": 50,
+  "text": "A group is split when it passes {value} questions.",
+  "applies": "Groups already in the graph are split only when they grow further or are tidied up.",
+  "note": "…",
+  "own": 10,
+  "followed": 12
+}
+```
+
+| Field | For | Rule |
+|---|---|---|
+| `kind` | all | One of `words`, `number`, `date`, `list`, `pick` (changeable), or `start`, `code` (shown as gray text, not changeable). With no `change` at all, nothing is shown. |
+| `value` | number, date, list, pick | The value now: a whole number; `YYYY-MM-DD`; 1–60 texts of 1–100 characters; one of the option values. |
+| `min`, `max` | number | Whole numbers, `min` < `max`. |
+| `options` | pick | 2–12 of `{ value, label }`, each at most 100 characters, values unique. |
+| `text` | number, date, list, pick | The sentence for the page, at most 300, with `{value}` (number, date, pick) or `{count}` (list) exactly once. |
+| `text_zero` | number (optional) | The sentence when the value is 0, at most 300. |
+| `applies` | optional | What happens to what is already in the graph, at most 200. |
+| `note` | optional | A hint shown under the form, at most 200. |
+| `own` | optional | The tool's own way (a text for `words`, otherwise a value). Only given once the choice has been changed; it lets the owner go "Back to the tool's own way". |
+| `followed` | optional | The number of the Orca change this file's state follows. On import, a waiting change with this id becomes a new version. Not shown on the page. |
+
+The kinds `words`, `number`, `date`, `list`, `pick` are the twelve changeable choices of the
+reference tool (`reach`, `split`, `same`, `length`, `under`, `conflict`; `size`, `gaps`; `age`;
+`sources`; `check`, `judge`). `start` (`top`) and `code` (`raised`, `order`, `reword`) are
+shown but cannot be changed. A mistake in `change` stops the whole file, like any other.
+
+**After a change, the choice has no `way` in the file.** The address in `way` stands for the
+tool's own way of doing it, and that is no longer what happens here. The page then shows no
+link to GitHub for it, the earlier version keeps its link, and "Other ways of doing this"
+still leads to the same card. A change back to the tool's own way brings the `way` back.
+
+An option in `own` that is no longer among the `options` is ignored: there is then no way back
+to it.

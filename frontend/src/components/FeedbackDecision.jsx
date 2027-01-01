@@ -135,7 +135,9 @@ const FeedbackDecision = ({ item, onDecided, onStale, onOpenQuestion, openLabel 
       {item.kind === 'general' && (
         <div style={styles.note}>
           {item.choiceKey
-            ? 'To follow it, change the choice in your file and import the file, then mark this incorporated.'
+            ? (item.choiceChangeable
+              ? 'To follow it, open the choice and press Change, then mark this incorporated.'
+              : 'To follow it, change the choice in your file and import the file, then mark this incorporated.')
             : 'A comment has no change that Orca could make. Make it on the page, then mark this incorporated.'}
         </div>
       )}

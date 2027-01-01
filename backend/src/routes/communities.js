@@ -41,6 +41,10 @@ router.get('/:slug/changes', optionalAuth, communitiesController.getCommunityCha
 // Phase 87a: "How this graph is made" (guest). Registered before the `/:slug`
 // catch-all so the two-segment path resolves here, not as a slug.
 router.get('/:slug/how', optionalAuth, choicesLimiter, choicesController.getHow);
+// Phase 87b: an owner changes a changeable choice (it changes nothing in the graph).
+// Uses the same limiter as /:id/method.
+router.post('/:id/choices/change', authenticateToken, tagWriteLimiter, choicesController.changeChoice);
+router.post('/:id/choices/undo', authenticateToken, tagWriteLimiter, choicesController.undoChoice);
 router.get('/:slug', optionalAuth, communitiesController.getCommunityBySlug);
 router.post('/', authenticateToken, communitiesController.createCommunity);
 

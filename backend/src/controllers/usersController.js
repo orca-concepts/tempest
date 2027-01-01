@@ -265,7 +265,7 @@ const usersController = {
         comboSubs, graphTabs,
         feedbackItems, feedbackReplies, feedbackVotes, linkAddenda,
         communitiesGoverned, conceptsCreated, edgesCreated, changeBatches, emailFollows,
-        emailsSent,
+        emailsSent, choiceChanges,
       ] = await Promise.all([
         // Web links added by user
         pool.query(
@@ -495,6 +495,18 @@ const usersController = {
             ORDER BY created_at DESC`,
           [userId]
         ).then(r => r.rows).catch(e => { console.error('export: update_emails failed:', e.message); return []; }),
+
+        // Phase 87b: changes the user made to a graph's choices (community name, choice
+        // key, the sentence, status, date). They change nothing in the graph; the
+        // extractor reads them from the public page.
+        pool.query(
+          `SELECT cc.choice_key, cc.here, cc.status, cc.created_at, comm.name AS community_name
+             FROM community_choice_changes cc
+             LEFT JOIN communities comm ON comm.id = cc.community_id
+            WHERE cc.created_by = $1
+            ORDER BY cc.created_at DESC`,
+          [userId]
+        ).then(r => r.rows).catch(e => { console.error('export: choice_changes failed:', e.message); return []; }),
       ]);
 
       // Record the export request (after successful data collection)
@@ -553,6 +565,14 @@ const usersController = {
             created_at: b.created_at,
             event_count: b.event_count,
             reasons: b.reasons || [],
+          })),
+          // Phase 87b: choice changes the user made (the sentence, not the raw value).
+          choice_changes: choiceChanges.map((c) => ({
+            community_name: c.community_name,
+            choice_key: c.choice_key,
+            sentence: c.here,
+            status: c.status,
+            created_at: c.created_at,
           })),
         },
         votes_and_subscriptions: {

@@ -1667,6 +1667,7 @@ const importController = {
           counts.choicesNew = cprev.newChoices;
           counts.choicesChanged = cprev.changedChoices;
           counts.choicesGone = cprev.goneChoices;
+          counts.choicesTakenUp = cprev.choicesTakenUp;
           const droppedC = addresses.filter((u) => unsafeC.has(u));
           for (const u of droppedC) { counts.unsafeUrls++; lists.unsafeUrls.push({ url: u, reason: 'flagged by Google Safe Browsing' }); }
           if (!dryRun) {
@@ -1756,6 +1757,7 @@ const importController = {
             choicesNew: preview.newChoices,
             choicesChanged: preview.changedChoices,
             choicesGone: preview.goneChoices,
+            choicesTakenUp: preview.choicesTakenUp,
             unsafeUrls: dropped.length,
           },
           lists,

@@ -225,6 +225,13 @@ export const communitiesAPI = {
   // Phase 87a: "How this graph is made" — the choices page (guest-readable).
   getHow: (slug) =>
     api.get(`/communities/${slug}/how`),
+
+  // Phase 87b: an owner changes a changeable choice (one of words / value / reset).
+  // It changes nothing in the graph; the extractor reads it from the next run on.
+  changeChoice: (communityId, body) =>
+    api.post(`/communities/${communityId}/choices/change`, body),
+  undoChoice: (communityId, key) =>
+    api.post(`/communities/${communityId}/choices/undo`, { key }),
 };
 
 // Phase 74b: tags (curated communities only)

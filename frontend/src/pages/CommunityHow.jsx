@@ -5,6 +5,9 @@ import { useAuth } from '../contexts/AuthContext';
 import useIsPhone from '../utils/useIsPhone';
 import ExtractionToolForm from '../components/ExtractionToolForm';
 import ChoiceFeedbackPanel, { longDate } from '../components/ChoiceFeedbackPanel';
+import ChoiceChangeForm from '../components/ChoiceChangeForm';
+
+const CHANGEABLE = new Set(['words', 'number', 'date', 'list', 'pick']);
 
 // Phase 87a: "How this graph is made" — the public page of a curated community's
 // choices, mounted in AppShell like the "What changed" page. Everything is read from
@@ -38,10 +41,18 @@ const isGitHub = (url) => /^https?:\/\/([^/]+\.)?github\.com\//i.test(url || '')
 const Out = ({ href, children, style }) => <a href={href} target="_blank" rel="noopener noreferrer" style={style}>{children}</a>;
 const wayLink = (way) => <Out href={way} style={styles.textLink}>{isGitHub(way) ? 'See it on GitHub' : 'See it in the tool'}</Out>;
 
-const Choice = ({ choice: c, isPhone, highlighted, onTalk }) => {
+const Choice = ({ choice: c, isPhone, highlighted, onTalk, isOwner, communityId, changeOpen, changeFormRef, onOpenChange, onCancelChange, onChangeSaved, onUndoChange }) => {
   const [example, setExample] = useState(false);
   const [earlier, setEarlier] = useState(false);
   const hasExample = !!c.example && (!!c.example.note || c.example.questions.length > 0);
+  const kind = c.change ? c.change.kind : null;
+  const ownerChangeControl = () => {
+    if (!isOwner) return null;
+    if (CHANGEABLE.has(kind)) return <button type="button" style={styles.textLink} onClick={() => onOpenChange(c.key)}>Change</button>;
+    if (kind === 'start') return <span style={styles.builtIn}>Chosen when the graph was started</span>;
+    if (kind === 'code') return <span style={styles.builtIn}>Built into the tool</span>;
+    return null;
+  };
   return (
     <div id={`choice-${c.key}`} style={{ ...styles.choice, ...(isPhone ? { padding: '14px 16px' } : {}), ...(highlighted ? styles.highlighted : {}) }}>
       <h3 style={styles.question}>{c.question}</h3>
@@ -50,6 +61,7 @@ const Choice = ({ choice: c, isPhone, highlighted, onTalk }) => {
       {c.since && (
         <div style={styles.since}>
           Since {longDate(c.since)}.{' '}
+          {c.change && c.change.changedInOrca && <span>What was there before was not redone.{' '}</span>}
           {c.earlier.length > 0 && (
             <button type="button" style={styles.textLink} onClick={() => setEarlier((v) => !v)} aria-expanded={earlier}>{earlier ? '▾' : '▸'} Earlier ({c.earlier.length})</button>
           )}
@@ -76,11 +88,23 @@ const Choice = ({ choice: c, isPhone, highlighted, onTalk }) => {
           </div>
         </div>
       )}
+      {/* Phase 87b: a waiting change, shown to everyone between the result and the links. */}
+      {c.pending && !changeOpen && (
+        <div style={styles.pending}>
+          <div><span style={styles.pendingLabel}>From the next run on:</span> <span style={styles.pendingHere}>{c.pending.here}</span></div>
+          {c.change && c.change.applies && <div style={styles.small}>{c.change.applies}</div>}
+          {isOwner && <button type="button" style={styles.textLink} onClick={() => onUndoChange(c.key)}>Undo</button>}
+        </div>
+      )}
+      {changeOpen && (
+        <ChoiceChangeForm ref={changeFormRef} communityId={communityId} choice={c} onSaved={onChangeSaved} onCancel={onCancelChange} />
+      )}
       <div style={styles.links}>
         {hasExample && <button type="button" style={styles.textLink} onClick={() => setExample((v) => !v)} aria-expanded={example}>{example ? '▾' : '▸'} Example</button>}
         <button type="button" style={styles.textLink} onClick={() => onTalk(c, null)}>Discuss here{c.comments > 0 ? ` (${c.comments})` : ''}</button>
         {c.otherWay && <a href={`/link/${c.otherWay.linkId}`} style={styles.textLink}>Other ways of doing this</a>}
         {c.way && wayLink(c.way)}
+        {ownerChangeControl()}
       </div>
     </div>
   );
@@ -98,6 +122,8 @@ function CommunityHow({ onRequestLogin }) {
   const [lit, setLit] = useState(null);
   const [basicsOpen, setBasicsOpen] = useState(false);
   const [editingTool, setEditingTool] = useState(false);
+  const [changeKey, setChangeKey] = useState(null); // the choice whose change form is open
+  const changeFormRef = useRef(null);
   const reqGen = useRef(0);
 
   // Reads again without a loading flash, so that the page keeps its place.
@@ -133,6 +159,35 @@ function CommunityHow({ onRequestLogin }) {
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, slug, location.hash]);
+
+  // Phase 87b: only one change form open at a time. Opening another while the current
+  // holds typed text leads back to it instead of switching.
+  const requestOpenChange = (key) => {
+    if (changeKey && changeKey !== key && changeFormRef.current && changeFormRef.current.hasTyped()) {
+      const el = document.getElementById(`choice-${changeKey}`);
+      if (el) el.scrollIntoView({ block: 'center' });
+      if (changeFormRef.current.focus) changeFormRef.current.focus();
+      return;
+    }
+    setChangeKey(key);
+  };
+  const closeChangeIfEmpty = () => {
+    if (changeFormRef.current && changeFormRef.current.hasTyped()) return;
+    setChangeKey(null);
+  };
+  const onChangeSaved = () => { setChangeKey(null); load(); };
+  const onUndoChange = (key) => {
+    if (!state.data) return;
+    communitiesAPI.undoChoice(state.data.community.id, key).then(load, load); // also when it is gone already
+  };
+  // Escape closes the change form only when nothing has been typed.
+  useEffect(() => {
+    if (!changeKey) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') closeChangeIfEmpty(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [changeKey]);
 
   if (state.loading) return <div style={styles.page}><div style={styles.small}>Loading…</div></div>;
   if (state.error) {
@@ -186,7 +241,20 @@ function CommunityHow({ onRequestLogin }) {
           <div style={styles.card}>
             {g.choices.map((c, i) => (
               <div key={c.key} style={i > 0 ? styles.divider : undefined}>
-                <Choice choice={c} isPhone={isPhone} highlighted={lit === c.key} onTalk={(choice, version) => setTalk({ choice, version })} />
+                <Choice
+                  choice={c}
+                  isPhone={isPhone}
+                  highlighted={lit === c.key}
+                  onTalk={(choice, version) => setTalk({ choice, version })}
+                  isOwner={d.isOwner}
+                  communityId={d.community.id}
+                  changeOpen={d.isOwner && changeKey === c.key}
+                  changeFormRef={changeKey === c.key ? changeFormRef : null}
+                  onOpenChange={requestOpenChange}
+                  onCancelChange={() => setChangeKey(null)}
+                  onChangeSaved={onChangeSaved}
+                  onUndoChange={onUndoChange}
+                />
               </div>
             ))}
           </div>
@@ -248,6 +316,10 @@ const styles = {
   here: { fontSize: '16px', lineHeight: 1.42, fontFamily: FONT, whiteSpace: 'pre-line', overflowWrap: 'anywhere' },
   result: { fontSize: '15px', lineHeight: 1.42, color: '#666', fontFamily: FONT, whiteSpace: 'pre-line', overflowWrap: 'anywhere' },
   since: { fontSize: '14px', color: '#777', fontFamily: FONT },
+  pending: { borderLeft: '2px solid #d8d4cc', paddingLeft: '14px', display: 'flex', flexDirection: 'column', gap: '4px', fontFamily: FONT },
+  pendingLabel: { fontSize: '15px', color: '#777', fontFamily: FONT },
+  pendingHere: { fontSize: '16px', color: '#333', fontFamily: FONT, overflowWrap: 'anywhere' },
+  builtIn: { fontSize: '14px', color: '#999', fontFamily: FONT },
   earlier: { borderLeft: '2px solid #d8d4cc', paddingLeft: '14px', display: 'flex', flexDirection: 'column', gap: '4px' },
   small: { fontSize: '14px', color: '#777', fontFamily: FONT, overflowWrap: 'anywhere' },
   example: { display: 'flex', flexDirection: 'column', gap: '6px' },

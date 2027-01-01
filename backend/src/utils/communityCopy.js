@@ -446,12 +446,20 @@ async function performCopy(client, { srcId, srcMode, name, description, userId, 
       const method = srcComm.method || {};
       const toolUrl = (method.tool_url && String(method.tool_url).trim()) || (sheet.tool && sheet.tool.url) || null;
       const toolName = (method.tool && String(method.tool).trim()) || (sheet.tool && sheet.tool.name) || null;
+      // Phase 87b: the copy gets the choices with what can be changed, but no waiting
+      // changes (community_choice_changes rows are never copied) and no `followed` —
+      // each choice starts fresh at version 1, so the state follows no Orca change.
+      const copiedChoices = sheet.choices.map((c) => {
+        if (!c.change) return c;
+        const { followed, ...rest } = c.change;
+        return { ...c, change: rest };
+      });
       const newSheet = {
         tool: (toolUrl || toolName) ? { name: toolName || null, url: toolUrl || null } : null,
         sourceKey: sheet.sourceKey || null,
         generatedOn: sheet.generatedOn || null,
         importedAt: sheet.importedAt || null,
-        choices: sheet.choices,
+        choices: copiedChoices,
         basics: Array.isArray(sheet.basics) ? sheet.basics : [],
       };
       await client.query('UPDATE communities SET choices_sheet = $1::jsonb WHERE id = $2', [JSON.stringify(newSheet), newCid]);

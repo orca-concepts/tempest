@@ -2901,4 +2901,85 @@ scripted here; see the browser notes below.
 - [ ] "Used before in …, until <date>" shows the same day as "Until <date>" on the choices
   page (also in a time zone west of Greenwich)
 
+## Phase 87b — Changing a choice (the Orca side)
+
+Scripted API coverage lives in `backend/phase87b-test.js` (72 checks, all passing), which
+spawns its OWN backend (reuses `phase87a-launch.js`, stubbing Safe Browsing on
+"unsafe-sentinel" and neutralising limiters) on PORT 5197, builds throwaway
+users/communities with SQL and the real HTTP endpoints, uses the real changeable choices
+file (`question-extraction/tmp-out/orca-choices-mechinterp-changeable.json`, 16 choices,
+12 changeable), and cleans up every `p87b-%` row. Re-run: `node phase87b-test.js` (5197
+free; dev DB migrated). Owners only; curated communities only; nothing in the graph, the
+answers, the tags or the change history changes. The 73, 74c, 75c, 77, 82, 84, 85a, 86a,
+86b and 87a suites still pass; `frontend/ npm run build` passes.
+
+### 87b-1 — Schema
+- [ ] `npm run migrate` runs twice cleanly, also on a database in the live shape.
+  `community_choice_changes` exists: `id`, `community_id` (FK CASCADE), `choice_key`,
+  `words` TEXT, `value` JSONB, `is_reset` BOOLEAN, `here` TEXT, `created_by` (users, SET
+  NULL), `created_at`, `status` CHECK (`pending`/`used`/`withdrawn`/`replaced`),
+  `decided_at`; the partial unique index `idx_choice_changes_pending` keeps one `pending`
+  per `(community_id, choice_key)`, and `idx_choice_changes_community` on `community_id`
+
+### 87b-2 — The `change` part and the page data
+- [ ] `validateChoicesBlock` validates each choice's optional `change` (the table under
+  "What can be changed") in both formats (`orca-choices/1` and `choices_sheet`): `kind`
+  one of the seven; `value`/`min`/`max`/`options`/`text`/`text_zero`/`applies`/`note`/
+  `own`/`followed` rules; every mistake reported with the choice's key; unknown extra
+  fields inside `change` ignored; a file without `change` works as before
+- [ ] `GET /:slug/how` gains `sourceKey`, and each choice gains `change` (without
+  `followed`, with `changedInOrca: true` when `followed` is set) and `pending:
+  { id, words, value, reset, here, since }` or null. No user name or id; readable for a
+  guest
+- [ ] `changeSentence` builds the page sentence: for `words` the text itself; otherwise
+  `text` with the value put in (a date as "January 1, 2025", a list as its count, an
+  option by its label, 0 as `text_zero`). `$` in a value is shown as typed (split/join,
+  never `String.replace`)
+
+### 87b-3 — The endpoints
+- [ ] `POST /:id/choices/change` (owners only): `{ key, words }` / `{ key, value }` /
+  `{ key, reset: true }`. Every changeable kind succeeds and the sentence on the page is
+  right (words, number, date → "June 1, 2024", list → count, pick → label); `undo` leaves
+  nothing and sets the row `withdrawn`; a second `undo` → 404 `nothing_waiting`
+- [ ] Permissions/codes: guest 401; reader, contributor and an owner of another community
+  403 `curated_owner_only`; open community 403 `curated_only`; unknown key 404
+  `unknown_choice`; a `code`/`start` kind 409 `not_changeable`; not exactly one of
+  words/value/reset 400 `invalid_change`; the value that is in use (or the current
+  wording) 400 `same_as_now`
+- [ ] Wrong shapes → 400 `invalid_change`: words for a number, a value above/below the
+  limits, a date that does not exist, an empty list, a list of blanks, an unknown option,
+  `reset` without `own`, words shorter than 3. Words holding `{value}`, `$&` and `<b>` are
+  accepted and shown as typed (repeated spaces collapsed)
+- [ ] A second change replaces the first (the old one kept as `replaced`, one `pending`);
+  two saves at the same time both resolve with no 500 and leave exactly one `pending`
+
+### 87b-4 — The whole way, copy, export, deletion
+- [ ] Change → import a file whose choice has a different `here` and `change.followed` =
+  the pending id: `counts.choicesTakenUp` = 1, the pending becomes `used`, a new version
+  begins, the page shows "Since …" with `changedInOrca` true and the comments written
+  before under the earlier version (current-version count 0); `GET /feedback/choice`
+  reports the comment on v1, `currentVersion` 2, and `choiceChangeable` true. The same
+  works when the choices block rides inside an `orca-import/1` file (`choices_sheet`)
+- [ ] An older or unrelated file (no matching `followed`) leaves the change waiting; a
+  file that drops the choice withdraws its waiting change and removes it from the page
+- [ ] The counts and newest ids of concepts, edges, concept_links, tags and change_events
+  are unchanged by every change, undo and re-import
+- [ ] A copy carries the choices (with what can be changed) but no waiting changes and no
+  `followed` (`changedInOrca` false, no `community_choice_changes` rows); the data export
+  lists the user's own changes (community name, choice key, sentence, status, date);
+  deleting the user who made a change leaves the row with `created_by` null and the page
+  still shows it
+
+### 87b-5 — Frontend (build + browser)
+- [ ] `frontend/ npm run build` passes. On `/c/:slug/how` an owner sees "Change" at the
+  end of a changeable choice's links (or "Chosen when the graph was started" / "Built into
+  the tool" in gray for `start`/`code`); the form fits the kind (textarea for words/list,
+  number/date/select inside the sentence with "(now …)"), shows `applies`/`note` in gray,
+  has Save, Cancel and "Back to the tool's own way" when `own` is given; only one form
+  open at a time; Escape closes it only when nothing is typed; an error keeps the text;
+  "Change" on another choice while a form holds typed text leads back to it. Everyone sees
+  a waiting change as "From the next run on: …" with `applies`; the owner also sees "Undo".
+  `ImportOverlay` shows "… · 1 change made in Orca taken up". The inbox note on a
+  changeable choice reads "To follow it, open the choice and press Change, …"
+
 **END OF TESTING CHECKLIST**

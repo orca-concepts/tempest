@@ -1328,6 +1328,32 @@ const createTables = async () => {
     await client.query(`ALTER TABLE feedback_items ADD COLUMN IF NOT EXISTS choice_version INTEGER;`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_feedback_items_choice ON feedback_items(community_id, choice_key);`);
 
+    // Phase 87b: a change an owner makes to a changeable choice. It changes nothing in
+    // the graph; the extractor reads it from the public page and uses it from the next
+    // run on. `words` holds a free-text change, `value` a JSON value (number/date/list/
+    // pick), `is_reset` means "back to the tool's own way". `here` is the sentence Orca
+    // built for the page. One `pending` per (community_id, choice_key) (partial unique
+    // index); an import turns a matching one into `used`, a new save replaces the old
+    // (`replaced`), an undo or a dropped choice makes it `withdrawn`.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS community_choice_changes (
+        id SERIAL PRIMARY KEY,
+        community_id INTEGER NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        choice_key VARCHAR(60) NOT NULL,
+        words TEXT,
+        value JSONB,
+        is_reset BOOLEAN NOT NULL DEFAULT false,
+        here TEXT,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        status VARCHAR(12) NOT NULL DEFAULT 'pending'
+          CHECK (status IN ('pending', 'used', 'withdrawn', 'replaced')),
+        decided_at TIMESTAMP
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_choice_changes_community ON community_choice_changes(community_id);`);
+    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_choice_changes_pending ON community_choice_changes(community_id, choice_key) WHERE status = 'pending';`);
+
     // ============================================================
     // Phase 85a: links inside the graph, and approaches (colour groups).
     // These reference import_sources, edges and concept_links, so they must come

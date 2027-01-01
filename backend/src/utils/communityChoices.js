@@ -25,6 +25,166 @@ const { answerVisibleSql, edgeVisibleSql } = require('./samePaperReads');
 const KEY_RE = /^[A-Za-z0-9_-]{1,60}$/;
 const GH_BLOB_RE = /^(https?:\/\/github\.com\/[^/]+\/[^/]+\/blob\/)[^/]+\/(.*)$/i;
 
+// Phase 87b: a choice may carry a `change` part saying how an owner can change it.
+// The seven kinds; the five an owner can actually change here (start = chosen when the
+// graph was started, code/none = built into the tool).
+const CHANGE_KINDS = ['words', 'number', 'date', 'list', 'pick', 'start', 'code'];
+const CHANGEABLE_KINDS = new Set(['words', 'number', 'date', 'list', 'pick']);
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// A YYYY-MM-DD date as "January 1, 2025", with no time zone (parsed, not new Date()).
+function longDate(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd == null ? '' : ymd).trim());
+  return m ? `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}, ${m[1]}` : '';
+}
+
+// A real calendar date in YYYY-MM-DD, or null.
+function validDateStr(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw == null ? '' : raw).trim());
+  if (!m) return null;
+  const y = +m[1]; const mo = +m[2]; const d = +m[3];
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return `${m[1]}-${m[2]}-${m[3]}`;
+}
+
+// Put `val` in the place of `token` in `text`. Uses split/join, never String.replace,
+// so a `$` in the value is shown as typed (replace reads $& / $1 as patterns).
+function putValue(text, token, val) {
+  return String(text == null ? '' : text).split(token).join(String(val == null ? '' : val));
+}
+
+// Build the sentence shown on the page for a change. For `words` the text itself;
+// otherwise `change.text` with the value put in (a date as "January 1, 2025", a list as
+// its number of entries, an option by its label, 0 as `text_zero` when given). `reset`
+// uses the tool's own way (`change.own`). Used by the endpoint; never repeated on the
+// frontend.
+function changeSentence(change, { words, value, reset } = {}) {
+  if (!change) return '';
+  const kind = change.kind;
+  if (reset) {
+    if (kind === 'words') return String(change.own == null ? '' : change.own);
+    return formatValue(change, change.own);
+  }
+  if (words != null) return String(words);
+  return formatValue(change, value);
+}
+
+function formatValue(change, value) {
+  const kind = change.kind;
+  if (kind === 'number') {
+    const n = Number(value);
+    if (n === 0 && change.text_zero) return String(change.text_zero);
+    return putValue(change.text, '{value}', String(n));
+  }
+  if (kind === 'date') return putValue(change.text, '{value}', longDate(value));
+  if (kind === 'list') {
+    const len = Array.isArray(value) ? value.length : 0;
+    return putValue(change.text, '{count}', String(len));
+  }
+  if (kind === 'pick') {
+    const opt = (change.options || []).find((o) => o.value === value);
+    return putValue(change.text, '{value}', opt ? opt.label : String(value == null ? '' : value));
+  }
+  return '';
+}
+
+// Validate a choice's optional `change` part (the table under "What can be changed").
+// `add(key, reason)` records a problem; returns the normalized change (unknown extra
+// fields dropped) or null. A mistake stops the whole import, like any other.
+function validateChange(key, ch, add) {
+  if (typeof ch !== 'object' || Array.isArray(ch)) { add(key, `Choice "${key}" change must be an object.`); return null; }
+  const kind = ch.kind == null ? '' : String(ch.kind).trim();
+  if (!CHANGE_KINDS.includes(kind)) { add(key, `Choice "${key}" change.kind must be one of ${CHANGE_KINDS.join(', ')}.`); return null; }
+  const out = { kind };
+
+  const applies = ch.applies == null ? '' : String(ch.applies).trim();
+  if (applies) { if (applies.length > 200) add(key, `Choice "${key}" change.applies is too long (max 200).`); else out.applies = applies; }
+  const note = ch.note == null ? '' : String(ch.note).trim();
+  if (note) { if (note.length > 200) add(key, `Choice "${key}" change.note is too long (max 200).`); else out.note = note; }
+
+  if (ch.followed !== undefined && ch.followed !== null) {
+    if (!Number.isInteger(ch.followed) || ch.followed < 1 || ch.followed > 2147483647) add(key, `Choice "${key}" change.followed must be a whole number.`);
+    else out.followed = ch.followed;
+  }
+
+  if (kind === 'start' || kind === 'code') return out;
+
+  if (kind === 'words') {
+    if (ch.own !== undefined && ch.own !== null) {
+      const o = String(ch.own).trim();
+      if (o.length < 1 || o.length > 500) add(key, `Choice "${key}" change.own must be 1–500 characters.`);
+      else out.own = o;
+    }
+    return out;
+  }
+
+  // number / date / list / pick all need a `text` with exactly one token.
+  const token = kind === 'list' ? '{count}' : '{value}';
+  const text = ch.text == null ? '' : String(ch.text);
+  if (!text.trim()) add(key, `Choice "${key}" change.text is required.`);
+  else if (text.length > 300) add(key, `Choice "${key}" change.text is too long (max 300).`);
+  else if (text.split(token).length !== 2) add(key, `Choice "${key}" change.text must contain ${token} exactly once.`);
+  else out.text = text;
+
+  if (kind === 'number') {
+    if (!Number.isInteger(ch.min) || !Number.isInteger(ch.max) || ch.min >= ch.max) add(key, `Choice "${key}" change.min and change.max must be whole numbers with min < max.`);
+    else { out.min = ch.min; out.max = ch.max; }
+    if (!Number.isInteger(ch.value)) add(key, `Choice "${key}" change.value must be a whole number.`);
+    else out.value = ch.value;
+    if (ch.text_zero !== undefined && ch.text_zero !== null) {
+      const tz = String(ch.text_zero);
+      if (!tz.trim() || tz.length > 300) add(key, `Choice "${key}" change.text_zero is too long (max 300).`);
+      else out.text_zero = tz;
+    }
+    if (ch.own !== undefined && ch.own !== null) { if (!Number.isInteger(ch.own)) add(key, `Choice "${key}" change.own must be a whole number.`); else out.own = ch.own; }
+  } else if (kind === 'date') {
+    const dv = validDateStr(ch.value);
+    if (!dv) add(key, `Choice "${key}" change.value must be a date (YYYY-MM-DD).`);
+    else out.value = dv;
+    if (ch.own !== undefined && ch.own !== null) { const ov = validDateStr(ch.own); if (!ov) add(key, `Choice "${key}" change.own must be a date (YYYY-MM-DD).`); else out.own = ov; }
+  } else if (kind === 'list') {
+    if (!Array.isArray(ch.value) || ch.value.length < 1 || ch.value.length > 60) add(key, `Choice "${key}" change.value must be 1–60 text entries.`);
+    else {
+      const vals = []; let bad = false;
+      for (const v of ch.value) { const t = String(v == null ? '' : v).trim(); if (t.length < 1 || t.length > 100) { bad = true; break; } vals.push(t); }
+      if (bad) add(key, `Choice "${key}" change.value entries must each be 1–100 characters.`);
+      else out.value = vals;
+    }
+    if (Array.isArray(ch.own)) { const o = ch.own.map((v) => String(v == null ? '' : v).trim()).filter(Boolean); if (o.length) out.own = o; }
+  } else if (kind === 'pick') {
+    let opts = null;
+    if (!Array.isArray(ch.options) || ch.options.length < 2 || ch.options.length > 12) add(key, `Choice "${key}" change.options must have 2–12 items.`);
+    else {
+      const seen = new Set(); let bad = false; const list = [];
+      for (const o of ch.options) {
+        if (!o || typeof o !== 'object' || Array.isArray(o)) { bad = true; break; }
+        const val = String(o.value == null ? '' : o.value).trim();
+        const label = String(o.label == null ? '' : o.label).trim();
+        if (!val || val.length > 100 || !label || label.length > 100 || seen.has(val)) { bad = true; break; }
+        seen.add(val); list.push({ value: val, label });
+      }
+      if (bad) add(key, `Choice "${key}" change.options must be 2–12 of { value, label }, each at most 100 characters, with unique values.`);
+      else { opts = list; out.options = list; }
+    }
+    const cv = String(ch.value == null ? '' : ch.value).trim();
+    if (!opts || !opts.find((o) => o.value === cv)) add(key, `Choice "${key}" change.value must be one of the option values.`);
+    else out.value = cv;
+    // The tool's own option may be gone (a model that is no longer offered): then there
+    // is no way back to it, and the file is still fine.
+    if (opts && ch.own != null && opts.find((o) => o.value === String(ch.own).trim())) out.own = String(ch.own).trim();
+  }
+  return out;
+}
+
+// The set of choice keys in a stored sheet whose current change can be changed here.
+function changeableKeys(sheet) {
+  const out = new Set();
+  if (!sheet || !Array.isArray(sheet.choices)) return out;
+  for (const c of sheet.choices) if (c.change && CHANGEABLE_KINDS.has(c.change.kind)) out.add(c.key);
+  return out;
+}
+
 // The normalized link key. For a GitHub blob URL the ref (version) segment after
 // /blob/ is dropped; everything else (owner, repo, file path, #fragment) is kept, so
 // two runs of the same tool match but a different file/repo/owner/fragment does not.
@@ -138,7 +298,10 @@ function validateChoicesBlock(block) {
         example = { note: note || null, questions: qs };
       }
     }
-    choices.push({ key, group, question, here, result, way, example });
+    // Phase 87b: the optional `change` part (how an owner may change this choice).
+    let change = null;
+    if (c.change !== undefined && c.change !== null) change = validateChange(key, c.change, add);
+    choices.push({ key, group, question, here, result, way, example, change });
   }
 
   const basics = [];
@@ -187,7 +350,7 @@ async function applyChoices(client, { communityId, data, unsafe, importedAt, gen
   const sheetChoices = data.choices.map((c) => {
     let way = c.way;
     if (way && bad.has(way)) { dropped.push(way); way = null; }
-    return { key: c.key, group: c.group, question: c.question, here: c.here, result: c.result, way, example: c.example };
+    return { key: c.key, group: c.group, question: c.question, here: c.here, result: c.result, way, example: c.example, change: c.change || null };
   });
 
   const sheet = {
@@ -214,11 +377,21 @@ async function applyChoices(client, { communityId, data, unsafe, importedAt, gen
 
   // importedAt drives started_at/ended_at; null → CURRENT_DATE.
   const dateVal = importedAt || null;
-  const counts = { versionsNew: 0, versionsUpdated: 0, versionsEnded: 0 };
+  const counts = { versionsNew: 0, versionsUpdated: 0, versionsEnded: 0, choicesTakenUp: 0 };
   const incoming = new Set();
 
   for (const c of sheetChoices) {
     incoming.add(c.key);
+    // Phase 87b: a file whose change names a waiting change's id in `followed` turns it
+    // into `used`. Any other file (older, or made before the change) leaves it waiting.
+    if (c.change && Number.isInteger(c.change.followed)) {
+      const used = await client.query(
+        `UPDATE community_choice_changes SET status = 'used', decided_at = CURRENT_TIMESTAMP
+          WHERE community_id = $1 AND choice_key = $2 AND id = $3 AND status = 'pending'`,
+        [communityId, c.key, c.change.followed]
+      );
+      if (used.rowCount) counts.choicesTakenUp += 1;
+    }
     const wk = c.way ? wayKey(c.way) : null;
     const cur = currentByKey.get(c.key);
     if (!cur) {
@@ -250,10 +423,16 @@ async function applyChoices(client, { communityId, data, unsafe, importedAt, gen
       counts.versionsUpdated += 1;
     }
   }
-  // A choice the file dropped ends its current version.
+  // A choice the file dropped ends its current version, and takes its waiting change
+  // with it (withdrawn).
   for (const [key, cur] of currentByKey.entries()) {
     if (!incoming.has(key)) {
       await client.query('UPDATE community_choice_versions SET ended_at = COALESCE($2::date, CURRENT_DATE) WHERE id = $1', [cur.id, dateVal]);
+      await client.query(
+        `UPDATE community_choice_changes SET status = 'withdrawn', decided_at = CURRENT_TIMESTAMP
+          WHERE community_id = $1 AND choice_key = $2 AND status = 'pending'`,
+        [communityId, key]
+      );
       counts.versionsEnded += 1;
     }
   }
@@ -280,7 +459,18 @@ async function previewChoices(client, communityId, data) {
   }
   let goneChoices = 0;
   for (const key of currentByKey.keys()) if (!incoming.has(key)) goneChoices += 1;
-  return { choices: data.choices.length, newChoices, changedChoices, goneChoices };
+  // Phase 87b: how many waiting changes this file would turn into a new version
+  // (its change names the pending change's id in `followed`).
+  const pend = (await client.query(
+    "SELECT id, choice_key FROM community_choice_changes WHERE community_id = $1 AND status = 'pending'",
+    [communityId]
+  )).rows;
+  const pendKeyById = new Map(pend.map((r) => [r.id, r.choice_key]));
+  let choicesTakenUp = 0;
+  for (const c of data.choices) {
+    if (c.change && Number.isInteger(c.change.followed) && pendKeyById.get(c.change.followed) === c.key) choicesTakenUp += 1;
+  }
+  return { choices: data.choices.length, newChoices, changedChoices, goneChoices, choicesTakenUp };
 }
 
 // ── The page ─────────────────────────────────────────────────────────────────
@@ -333,6 +523,8 @@ async function readPageData(client, community, { isOwner }) {
     ownerMethod: isOwner ? (method || {}) : undefined,
     isOwner: !!isOwner,
     isCopy: !!community.copied_from_name,
+    // Phase 87b: the source key — the tool reads the page and needs it to match the run.
+    sourceKey: (sheet && sheet.sourceKey) || null,
     lastImport,
     sourceLocationCoverage,
     hasImport,
@@ -379,6 +571,16 @@ async function readPageData(client, community, { isOwner }) {
     commentsByKey.set(`${r.choice_key}:${r.choice_version}`, r.n);
   }
 
+  // Phase 87b: a waiting change per choice (at most one pending), shown as
+  // "From the next run on: …". One query for the whole page.
+  const pendingByKey = new Map();
+  const pr = await client.query(
+    `SELECT id, choice_key, words, value, is_reset, here, to_char(created_at, 'YYYY-MM-DD') AS since
+       FROM community_choice_changes WHERE community_id = $1 AND status = 'pending'`,
+    [community.id]
+  );
+  for (const r of pr.rows) pendingByKey.set(r.choice_key, r);
+
   // Resolve the example questions (external ids → a visible card in THIS community).
   const exIds = new Set();
   for (const c of sheet.choices) if (c.example && Array.isArray(c.example.questions)) for (const q of c.example.questions) exIds.add(q);
@@ -407,6 +609,19 @@ async function readPageData(client, community, { isOwner }) {
       if (otherWay) break;
     }
 
+    // Phase 87b: the `change` part for the owner's form — without `followed` (internal),
+    // with `changedInOrca` true when the current state follows an Orca change. And the
+    // waiting change, shown to everyone as "From the next run on: …".
+    let change = null;
+    if (sc.change) {
+      const { followed, ...rest } = sc.change;
+      change = { ...rest, changedInOrca: followed != null };
+    }
+    const pend = pendingByKey.get(sc.key);
+    const pending = pend
+      ? { id: pend.id, words: pend.words, value: pend.value, reset: pend.is_reset, here: pend.here, since: pend.since }
+      : null;
+
     choices.push({
       key: sc.key,
       group: sc.group,
@@ -420,6 +635,8 @@ async function readPageData(client, community, { isOwner }) {
       comments: current ? (commentsByKey.get(`${sc.key}:${current.version}`) || 0) : 0,
       example: sc.example ? { note: sc.example.note, questions: exampleQuestions } : null,
       otherWay,
+      change,
+      pending,
       earlier: earlier.map((e) => ({
         version: e.version,
         here: e.here,
@@ -560,4 +777,11 @@ module.exports = {
   readPageData,
   missingToolLink,
   attachUsedIn,
+  // Phase 87b
+  CHANGE_KINDS,
+  CHANGEABLE_KINDS,
+  longDate,
+  validDateStr,
+  changeSentence,
+  changeableKeys,
 };

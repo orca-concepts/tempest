@@ -60,6 +60,8 @@ const ChoicesSummary = ({ counts, graphOnly }) => {
   if (counts.choicesNew) parts.push(`${counts.choicesNew} new`);
   if (counts.choicesChanged) parts.push(`${counts.choicesChanged} changed`);
   if (counts.choicesGone) parts.push(`${counts.choicesGone} gone`);
+  // Phase 87b: a change an owner made in Orca that this file takes up.
+  if (counts.choicesTakenUp) parts.push(`${counts.choicesTakenUp} change${counts.choicesTakenUp === 1 ? '' : 's'} made in Orca taken up`);
   return (
     <div style={styles.choicesSummary}>
       <div style={styles.choicesLine}>Choices: {counts.choices}{parts.length ? ` · ${parts.join(', ')}` : ''}</div>

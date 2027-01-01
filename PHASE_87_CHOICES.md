@@ -1,6 +1,6 @@
 # Phase 87: Choices
 
-Specified December 31, 2026. **87a live since December 31, with the live graph's choices and the shared community.** Curated communities only. Step 2 of the plan "owners run and hone their own graphs" (`ORCA_STATUS.md`, To-Do List). It replaces a first draft of the same day, `PHASE_87_RULES.md`, which listed rules.
+Specified December 31, 2026. **87a live since December 31, with the live graph's choices and the shared community. 87b-1 built and reviewed December 31; 87b-2 is being built.** Curated communities only. Step 2 of the plan "owners run and hone their own graphs" (`ORCA_STATUS.md`, To-Do List). It replaces a first draft of the same day, `PHASE_87_RULES.md`, which listed rules.
 
 **Goal:** owners, readers and other tool builders see how a graph is made, as choices that could have been made differently, and can talk about them: about this graph, and about the choice in general.
 
@@ -234,7 +234,7 @@ The tool says so in its file, with an optional part `change` for each choice. Or
 | `text_zero` | number, optional | the sentence when the value is 0, at most 300 |
 | `applies` | optional | what happens to what is already there, at most 200 |
 | `note` | optional | a hint for the form, at most 200 |
-| `own` | optional | the tool's own way: a text for `words`, otherwise a value. Only given when the choice has been changed |
+| `own` | optional | the tool's own way: a text for `words`, otherwise a value. Only given when the choice has been changed. An option that no longer exists is ignored |
 | `followed` | optional | the number of the change in Orca that this state follows |
 
 A mistake in `change` stops the import like any other mistake in the block.
@@ -258,7 +258,7 @@ A mistake in `change` stops the import like any other mistake in the block.
 ### Rules
 
 - Owners only, curated communities only. Contributors and readers see no "Change".
-- One change waits for each choice. A new one takes its place; the old one is kept as `replaced`.
+- One change waits for each choice. A new one takes its place; the old one is kept as `replaced`. Saving what is waiting already changes nothing and keeps its number, because a run may have read it.
 - The sentence for the page is made by Orca: for `words` the text itself, otherwise `text` with the value put in (a date as "January 1, 2025", a list as its number of entries, an option by its `label`, 0 as `text_zero` when given).
 - A change that is the same as what is done now is refused with a friendly message.
 - **An import** marks a waiting change as used when a choice has its number in `followed`. Any other file leaves it waiting, for example an older one, or one made before the change. A choice that is no longer in the file takes its waiting change with it (`withdrawn`).
@@ -277,6 +277,10 @@ A mistake in `change` stops the import like any other mistake in the block.
 | GET | `/api/communities/:slug/how` | Guest | Gains `sourceKey`, and for each choice `change` (without `followed`, but with `changedInOrca: true` when it is set) and `pending: { id, words, value, reset, here, since }` or null |
 
 This answer is what the tool reads, so its shape must not change without the tool.
+
+### As built, the Orca half (December 31)
+
+As specified. An error message says what is allowed ("Please choose a whole number from 4 to 50."). Walked through at 1280 and 375 as owner, reader and guest, with an import that followed five changes: five new versions, the earlier ones under "Earlier", nothing left waiting. `backend/phase87b-test.js`, 72 checks.
 
 ### Not now
 

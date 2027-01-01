@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { communitiesAPI, feedbackAPI } from '../services/api';
 import OrcidBadge from './OrcidBadge';
 import TagSettingsOverlay from './TagSettingsOverlay';
@@ -207,6 +207,13 @@ const CommunityHeaderControls = ({
   // Only one question is open at a time: asking one clears the other.
   const [transferConfirm, setTransferConfirm] = useState(null); // userId awaiting "Make lead?" confirm
   const [removeOwnerConfirm, setRemoveOwnerConfirm] = useState(null); // userId awaiting "Remove as an owner?" confirm
+  // "Yes" appears under part of the "Make lead" button, and a handed-over role cannot be
+  // taken back. So it ignores the second click (or tap) of a double click.
+  const transferAskedAt = useRef(0);
+  const confirmMakeLead = (userId) => {
+    if (Date.now() - transferAskedAt.current < 500) return;
+    handleMakeLead(userId);
+  };
   const [leaveOwnerConfirm, setLeaveOwnerConfirm] = useState(false);
 
   const handleMakeLead = async (userId) => {
@@ -462,18 +469,22 @@ const CommunityHeaderControls = ({
                           transferConfirm === o.userId ? (
                             <>
                               <span style={styles.muted}>Make lead?</span>
-                              <button style={styles.removeBtn} onClick={() => handleMakeLead(o.userId)} disabled={busy} title="Make this owner the lead">Yes</button>
-                              <button style={styles.removeBtn} onClick={() => setTransferConfirm(null)} disabled={busy}>Cancel</button>
+                              <span style={styles.confirmButtons}>
+                                <button style={styles.removeBtn} onClick={() => confirmMakeLead(o.userId)} disabled={busy} title="Make this owner the lead">Yes</button>
+                                <button style={styles.removeBtn} onClick={() => setTransferConfirm(null)} disabled={busy}>Cancel</button>
+                              </span>
                             </>
                           ) : removeOwnerConfirm === o.userId ? (
                             <>
                               <span style={styles.muted}>Remove as an owner?</span>
-                              <button style={styles.removeBtn} onClick={() => handleRemoveOwner(o.userId)} disabled={busy} title="Remove this owner">Yes, remove</button>
-                              <button style={styles.removeBtn} onClick={() => setRemoveOwnerConfirm(null)} disabled={busy}>Cancel</button>
+                              <span style={styles.confirmButtons}>
+                                <button style={styles.removeBtn} onClick={() => handleRemoveOwner(o.userId)} disabled={busy} title="Remove this owner">Yes, remove</button>
+                                <button style={styles.removeBtn} onClick={() => setRemoveOwnerConfirm(null)} disabled={busy}>Cancel</button>
+                              </span>
                             </>
                           ) : (
                             <>
-                              <button style={styles.removeBtn} onClick={() => { setRemoveOwnerConfirm(null); setTransferConfirm(o.userId); }} disabled={busy} title="Make this owner the lead">Make lead</button>
+                              <button style={styles.removeBtn} onClick={() => { transferAskedAt.current = Date.now(); setRemoveOwnerConfirm(null); setTransferConfirm(o.userId); }} disabled={busy} title="Make this owner the lead">Make lead</button>
                               <button style={styles.removeBtn} onClick={() => { setTransferConfirm(null); setRemoveOwnerConfirm(o.userId); }} disabled={busy} title="Remove this owner">Remove</button>
                             </>
                           )
@@ -487,8 +498,10 @@ const CommunityHeaderControls = ({
                           leaveOwnerConfirm ? (
                             <>
                               <span style={styles.muted}>Leave as an owner?</span>
-                              <button style={styles.removeBtn} onClick={handleLeaveOwner} disabled={busy} title="Leave this community">Yes, leave</button>
-                              <button style={styles.removeBtn} onClick={() => setLeaveOwnerConfirm(false)} disabled={busy}>Cancel</button>
+                              <span style={styles.confirmButtons}>
+                                <button style={styles.removeBtn} onClick={handleLeaveOwner} disabled={busy} title="Leave this community">Yes, leave</button>
+                                <button style={styles.removeBtn} onClick={() => setLeaveOwnerConfirm(false)} disabled={busy}>Cancel</button>
+                              </span>
                             </>
                           ) : (
                             <button style={styles.removeBtn} onClick={() => setLeaveOwnerConfirm(true)} disabled={busy} title="Leave this community">Leave</button>
@@ -619,6 +632,8 @@ const styles = {
     padding: '24px',
     maxWidth: '420px',
     width: '90%',
+    maxHeight: '85vh',
+    overflowY: 'auto',
     fontFamily: FONT,
   },
   modalTitle: { fontSize: '18px', color: '#222', marginBottom: '14px' },
@@ -633,9 +648,12 @@ const styles = {
     display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '6px',
     padding: '6px 10px', border: '1px solid #e0dcd2', borderRadius: '4px', backgroundColor: '#fffdf9',
   },
-  ownerName: { fontSize: '15px', color: '#333', display: 'flex', alignItems: 'center', gap: '6px', marginRight: 'auto' },
+  ownerName: { fontSize: '15px', color: '#333', display: 'flex', alignItems: 'center', gap: '6px', marginRight: 'auto', minWidth: 0, overflowWrap: 'anywhere' },
   leadTag: { fontSize: '12px', color: '#888', fontFamily: FONT },
-  ownerControls: { display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap' },
+  // "Yes" and "Cancel" never part, so that "Cancel" stays on the right, where the button
+  // that asked was: a double click on "Remove" or "Leave" then hits "Cancel".
+  confirmButtons: { display: 'inline-flex', alignItems: 'center', gap: '6px' },
+  ownerControls: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '6px', whiteSpace: 'nowrap' },
   removeBtn: {
     padding: '3px 10px', fontSize: '13px', fontFamily: FONT,
     backgroundColor: 'transparent', color: '#555', border: '1px solid #ccc',
@@ -644,7 +662,7 @@ const styles = {
   removeBtnDisabled: { opacity: 0.4, cursor: 'default' },
   addRow: { display: 'flex', gap: '8px', marginBottom: '8px' },
   input: {
-    flex: 1, padding: '8px 10px', fontSize: '14px', fontFamily: FONT,
+    flex: 1, minWidth: 0, padding: '8px 10px', fontSize: '14px', fontFamily: FONT,
     border: '1px solid #ccc', borderRadius: '4px', outline: 'none',
     color: '#333', backgroundColor: 'white',
   },

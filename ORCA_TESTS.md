@@ -1281,6 +1281,12 @@ note) was verified by reading the component, not by driving a browser.
   question is open at a time (Make lead or Remove); closing the overlay clears it
 - [ ] At 1280 and 375 wide, a row with a 30-character username and an open question stays
   inside the overlay (the controls go to a second line); contributor rows too
+- [ ] A double click or double tap anywhere on **Make lead** hands over nothing ("Yes" ignores
+  the first half second); Make lead, then Yes at a normal pace, still works
+- [ ] With 30 owners and contributors, at 1280, 375 and 320 wide: the overlay stays inside the
+  screen and scrolls, **Close** can be reached, nothing sticks out sideways; with few people
+  there is no scroll bar. In a narrow window with a scroll bar, a double click on **Remove**
+  removes nobody ("Cancel" stays on the right)
 
 ## Phase 79a — The weekly "What changed" page (curated communities only)
 

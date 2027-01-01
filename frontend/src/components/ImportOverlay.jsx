@@ -43,6 +43,7 @@ const ListBlock = ({ title, items, renderItem }) => {
 // Phase 85a: extra counts, each shown only when it is not 0.
 const EXTRA_COUNT_LABELS = [
   ['versionsKept', 'Your versions kept'],
+  ['connected', 'Added here, now known to the tool'],
   ['drawnFrom', 'Drawn-from links'],
   ['named', 'Disputes and replications named'],
   ['bearsOn', 'Later-work links'],

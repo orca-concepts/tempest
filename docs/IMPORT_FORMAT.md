@@ -11,6 +11,8 @@ on questions and `code_url`, `names`, `bears_on` fields on answers. Phase 85e
 (December 31, 2026) adds the optional `where` field on answers. Phase 87a (December 31,
 2026) adds the optional top-level part `choices_sheet`, and a second, small file format,
 `orca-choices/1`, for the page "How this graph is made" (see "The choices file" below).
+Phase 90 (January 1, 2027) adds the optional `orca` field on questions, and an address that
+says what people changed since the last import (see "What people changed" below).
 All of it is additive, so a file without them imports exactly as before.
 
 ## At a glance
@@ -172,6 +174,15 @@ Each question:
   A question may appear in several items. Colours are assigned by Orca: an approach that
   was there before keeps its colour; a new one gets the lowest colour (0–7) not in use on
   that question.
+- `orca` (optional, whole number from 1 to 2147483647; Phase 90): the question's number in
+  this community, for a question that a **person added in Orca** and that the exporter took
+  up from "What people changed" (below). The import connects the two by this number before
+  it compares anything, so the question is neither new nor there twice, whatever its wording
+  is by then. It counts as `connected` and writes no change event. Missing or `null` means
+  that there is none. The same number on two questions is an error. Only used while the
+  source has no record of the question yet, so an exporter can keep sending it. A number from
+  another community, or one that another question of this source already has, is ignored, and
+  the question is matched by its text.
 
 The questions form a tree: parents must be acyclic. A question that is its own
 ancestor through the `parent` chain is a validation error.
@@ -268,6 +279,8 @@ with its id, text, and the reason):
    and 1–400 `text`; (Phase 85e) `where` is a string of 1–200 characters after trimming.
    A wrong shape or an id not in the file stops the import.
 9. (Phase 87a) `choices_sheet`, when present, keeps the rules under "The choices file".
+10. (Phase 90) A question's `orca`, when present and not `null`, is a whole number from 1 to
+    2147483647 (not a string), and no two questions in the file have the same one.
 
 ## Re-imports (how the importer treats each item)
 
@@ -279,6 +292,10 @@ behind (the `import_map` bookkeeping). Per item:
   parent's edge; an answer becomes a new `concept_links` row (`added_by` = the
   importer). Answer URLs are checked by Google Safe Browsing; an unsafe URL is skipped
   and listed.
+- **Added in Orca by a person, and now in the file with its number** (`orca`; Phase 90):
+  connected, not created. What the file says is recorded as the last-imported version, and
+  from then on the question is treated like every other. So if a person reworded, moved or
+  removed it while the tool was running, their version stays ("Your versions kept").
 - **Changed in the source, untouched in Orca since the last import**: applied. A text
   change renames the question; a parent change moves it; an answer change edits the
   link; tag changes are set.
@@ -304,7 +321,8 @@ behind (the `import_map` bookkeeping). Per item:
   so it counts as "same / deleted" (kept, and its wording is never written to the record).
 - **No longer in the source**: **listed, and kept** unless the owner ticks it for
   removal in the preview. Removal soft-deletes the question (and its subtree) or hard-
-  deletes the answer.
+  deletes the answer. What is gone in Orca already (a question that was removed or is held
+  for legal reasons, everything beneath it, and their answers) is not listed (Phase 90).
 
 The `provides` link/approach/code kinds are rebuilt from the file on each import (for
 the kinds listed), but an unchanged re-import leaves their rows — and the approach
@@ -325,6 +343,52 @@ tag changes. The comparison is **URL-based**: changing only a raised-by item's `
 in the source (with the same set of URLs) is not treated as a change and does not
 re-apply.
 
+## What people changed — `orca-edits/1` (Phase 90)
+
+`GET /api/communities/<slug>/edits?source=<source.key>`, no login needed, curated
+communities only. It lets an exporter build its next file on what people changed in Orca.
+
+| | |
+|---|---|
+| 200 | the answer below |
+| 400 `invalid_source` | `source` is missing, or longer than 255 characters |
+| 404 | no such community |
+| 404 `curated_only` | an open community |
+| 404 `no_import` | nothing was imported here from this source |
+
+```json
+{
+  "format": "orca-edits/1",
+  "source_key": "question-extraction:mechinterp-decomposition",
+  "last_import": { "export_id": "…", "update_number": 3, "imported_on": "2027-01-01" },
+  "questions": {
+    "reworded": [{ "id": "o261", "text": "…" }],
+    "moved":    [{ "id": "c91", "parent": { "id": "o422" } }, { "id": "o101", "parent": { "orca": 10040 } }],
+    "removed":  [{ "id": "c166" }, { "orca": 13388 }],
+    "added":    [{ "orca": 10040, "text": "…", "parent": { "id": "o16" } }]
+  },
+  "answers": {
+    "edited":  [{ "id": "c476:arxiv-2507.12990", "question": { "id": "c476" }, "url": "…", "title": "…", "published_on": "2025-07-17", "publisher": "arXiv", "text": "…" }],
+    "removed": [{ "id": "c477:arxiv-2507.12990" }],
+    "added":   [{ "orca": 6825, "question": { "orca": 10041 }, "url": "…", "title": "…", "published_on": "2026-12-20", "publisher": "arXiv", "text": "…" }]
+  }
+}
+```
+
+- **It is the full difference** between what the last import of this source set and what
+  stands in Orca now, not a log. Nothing has to be confirmed: a change leaves the list by
+  itself once an import carries it, so the same change can come several times.
+- A question is `{ "id" }` when this source knows it, otherwise `{ "orca" }` with its number
+  in Orca, which is what goes into the `orca` field of the next file. `parent` is `null` at
+  the top level.
+- **`added`** is everything visible that this source did not bring, whoever brought it.
+- **`removed`** is every question that is not visible now, those beneath a removed one
+  included. It has only the id or number, and never says why. Answers that went with their
+  question are not listed again.
+- **`reworded`, `moved` and `edited`** mean what the importer calls changed in Orca.
+  `publisher` alone does not make an answer edited.
+- `last_import` is `null` in a copied community until its first own import.
+
 ## Copies (Phase 84)
 
 A copied community keeps the record of its original's imports, so a newer file with
@@ -344,6 +408,11 @@ later import updates them.
   in the original, or sat beneath one of those) is carried over as a *deleted* item in
   the copy's record: the file cannot bring it back, and the copier never receives its
   wording.
+- The numbers in `orca` (Phase 90) belong to one community. In a copy, those of the original
+  are ignored.
+- In a copy, Orca does not know which question an answer belonged to when that answer was not
+  copied. "What people changed" then reads it from the answer's id, so use ids of the form
+  `<question id>:<paper id>`.
 - Once a copy has been updated from its owner's own run, do not import the original's
   files into it any more. Both runs hand each new item the next free id, so the same id
   would come to mean two different questions.

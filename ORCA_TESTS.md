@@ -3151,4 +3151,54 @@ run build` passes.
 - [ ] `GET /api/users/me/export` adds `contributions.week_notes` (community, week, text,
   dates) for the notes the user wrote last; `.catch()` like its neighbours.
 
+## Phase 90 — What people changed, for the next run
+
+Scripted coverage lives in `backend/phase90-test.js` (139 checks, all passing). It spawns
+its OWN backend (`phase90-launch.js`) on PORT 5190, refuses to run when `DATABASE_URL` is
+set, and removes everything it made. Part 1 is a small community for every rule; part 2 is
+the trial with the real graph, which only reads
+`..\question-extraction\runs\mechinterp-decomposition\orca-import.json`. Re-run:
+`node phase90-test.js` (a few minutes; `SKIP_TRIAL=1` runs part 1 alone). No migration.
+Do not run it beside a test that runs `migrate.js` (85a, 85e): the table locks can stop an import.
+
+### 90a — `GET /api/communities/:slug/edits?source=`
+- [ ] Codes: source missing, empty, given twice or over 255 characters → 400
+  `invalid_source`; unknown community → 404 without a code; open community → 404
+  `curated_only`; nothing imported from this source → 404 `no_import`. Goes through
+  `choicesLimiter`; guest, reader, contributor and owner get the same answer
+- [ ] Right after an import every list is empty. Then each kind of change is listed:
+  reworded; moved (under a known question, under one added by hand, to the top level);
+  removed (by id, or by number when added by hand; all beneath a removed one too); added
+  (a contributor's question and answer as well); answers edited, removed, added
+- [ ] A change that is undone, or carried by an import, leaves the list. Publisher alone is
+  not "edited"
+- [ ] Nothing removed, hidden or legally held comes with its text; no user names, and only the
+  fields of the format. What stands beneath a legally held question is listed as removed, not
+  as moved to the top level
+- [ ] An answer without a row is left out when its question is removed, in the original and in
+  a copy. In a copy `last_import` is null until its first own import
+- [ ] A second source in the community: what the other source brought is "added"
+- [ ] Four queries, whatever the size
+
+### 90b — The import
+- [ ] `orca`: `"12"`, 1.5, 0, -1, true, 99999999999 and the same number on two questions →
+  400 `invalid_import`, nothing changed; missing or null is none
+- [ ] An added question in the file with its number is connected: not new, no change event,
+  `counts.connected`. Reworded, moved or removed while the run was going on: the person's
+  version stays. What was grouped under it is not a conflict
+- [ ] A number from another community (also in a copy), a taken one and an unknown one are
+  ignored, and the question is matched by its text
+- [ ] What is gone here already, and its answers, are not under "No longer in the source"; what
+  is still here and left out of the file is, and ticking it still removes it
+- [ ] A file without `orca` gives the same preview as before, and no `connected` in the counts
+- [ ] The preview shows "Added here, now known to the tool" only when it is not 0 (Edge, 1280
+  and 375 wide, no sideways scrolling, no console errors)
+
+### The trial with the real graph
+- [ ] After the changes of the spec: reworded 1, moved 4, removed 6, added 2; answers edited 1,
+  removed 1, added 2. The file made from them, with two new papers: 1 new question, 2 new
+  answers, 1 version kept, 2 connected, no conflict, nothing no longer in the source
+- [ ] After that import nothing stands there twice, the history has the new question and its
+  two answers, and the same file again changes nothing
+
 **END OF TESTING CHECKLIST**

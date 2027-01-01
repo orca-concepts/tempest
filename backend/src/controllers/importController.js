@@ -25,6 +25,8 @@ const conceptsController = require('./conceptsController');
 const changeHistory = require('../utils/changeHistory');
 const importLinks = require('../utils/importLinks');
 const communityChoices = require('../utils/communityChoices');
+const { answerHash } = require('../utils/answerHash');
+const { loadPlacements } = require('../utils/ownerEdits');
 
 const { applyPathRewrite } = conceptsController._restructure;
 
@@ -61,6 +63,7 @@ const TITLE_MAX = 255;
 const PUBLISHER_MAX = 200;
 const MAX_GROUPS = 20;
 const MAX_VALUES_PER_GROUP = 30;
+const MAX_EDGE_ID = 2147483647; // edges.id is an INTEGER
 
 const str = (v) => (v == null ? '' : String(v));
 const trimmed = (v) => str(v).trim();
@@ -96,16 +99,6 @@ function arraysEqual(a, b) {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
-}
-
-// The hash that decides whether an answer changed. Over the normalized stored
-// fields (url, title, date, comment) — publisher is intentionally not part of it,
-// matching the spec ("hash of the answer's url, title, date and comment").
-function answerHash({ url, title, date, comment }) {
-  return crypto
-    .createHash('sha256')
-    .update(JSON.stringify([str(url), str(title), str(date), comment == null ? '' : String(comment)]))
-    .digest('hex');
 }
 
 // ── Validation ───────────────────────────────────────────────────────────────
@@ -200,6 +193,7 @@ function validateFile(file, removeIds) {
 
   // ── questions
   const qById = new Map();
+  const orcaNumbers = new Map(); // Phase 90b: edge id → the question that carries it
   if (questions) {
     for (const q of questions) {
       const id = q && trimmed(q.id);
@@ -293,7 +287,20 @@ function validateFile(file, removeIds) {
           drawnFrom = q.drawn_from.map((x) => trimmed(x));
         }
       }
-      qById.set(id, { id, text, parent, tags: q.tags || null, raisedBy, reason, newAngle, cause, drawnFrom, approachesRaw: q.approaches, approaches: null });
+      // Phase 90b: orca — the edge id of a question that a person added here and the tool
+      // took up. Connected by this number below, so that it does not come in twice.
+      let orca = null;
+      if (q.orca !== undefined && q.orca !== null) {
+        if (!Number.isInteger(q.orca) || q.orca < 1 || q.orca > MAX_EDGE_ID) {
+          add(id, text, `Question "${id}" orca must be a whole number from 1 to ${MAX_EDGE_ID}.`);
+        } else if (orcaNumbers.has(q.orca)) {
+          add(id, text, `Question "${id}" has the same orca number (${q.orca}) as question "${orcaNumbers.get(q.orca)}".`);
+        } else {
+          orca = q.orca;
+          orcaNumbers.set(orca, id);
+        }
+      }
+      qById.set(id, { id, orca, text, parent, tags: q.tags || null, raisedBy, reason, newAngle, cause, drawnFrom, approachesRaw: q.approaches, approaches: null });
     }
     // parent existence + cycles
     for (const q of qById.values()) {
@@ -870,6 +877,33 @@ const importController = {
             }
           }
         };
+
+        // Phase 90b: connect each question that a person added here, and that the tool
+        // took up, by its number (`orca`), before anything is compared. From then on it
+        // is treated like every question imported before: not new, and a person's wording,
+        // place or removal since then is seen as such. A number from another community, or
+        // one that another question of this source has, is ignored: that question is
+        // matched by its text, as before.
+        const toConnect = [...data.qById.values()].filter((q) => q.orca !== null && !map.has(`question:${q.id}`));
+        if (toConnect.length) {
+          const inCommunity = new Set((await client.query(
+            `SELECT e.id FROM edges e JOIN concepts c ON c.id = e.child_id
+              WHERE c.community_id = $1 AND e.id = ANY($2::int[])`,
+            [communityId, toConnect.map((q) => q.orca)]
+          )).rows.map((r) => r.id));
+          let connected = 0;
+          for (const q of toConnect) {
+            if (!inCommunity.has(q.orca) || edgeToExternal.has(q.orca)) continue;
+            const fields = { edge_id: q.orca, imported_text: q.text, imported_parent: q.parent };
+            await upsertMap(client, sourceId, 'question', q.id, fields);
+            map.set(`question:${q.id}`, { kind: 'question', external_id: q.id, imported_raised_by: null, ...fields });
+            mappedQEdgeIds.push(q.orca);
+            edgeToExternal.set(q.orca, q.id);
+            connected++;
+          }
+          // Only when there are any, so that a file without the field gives the same answer as before.
+          if (connected) counts.connected = connected;
+        }
         await refreshMappedEdges();
 
         // Topological order (parents before children).
@@ -1510,9 +1544,16 @@ const importController = {
         // ── No longer in the source ──
         // One shared delete batch id for every removal this run.
         const removalBatch = (await client.query('SELECT gen_random_uuid() AS id')).rows[0].id;
+        // Phase 90b: what is gone here already (removed, hidden or legally held, or beneath
+        // such a question) is not listed: there is nothing left to remove. Read before the
+        // removals below, so that what they take away is still listed.
+        const leftOut = mapRows.some((r) => (r.kind === 'question' && !data.qById.has(r.external_id))
+          || (r.kind === 'answer' && !data.aById.has(r.external_id)));
+        const hereIds = new Set(leftOut ? (await loadPlacements(client, communityId)).filter((e) => e.here).map((e) => e.id) : []);
         for (const r of mapRows) {
           if (r.kind === 'question') {
             if (data.qById.has(r.external_id)) continue;
+            if (!hereIds.has(r.edge_id)) continue;
             const liveEdge = r.edge_id ? liveEdgeById.get(r.edge_id) : null;
             const text = liveEdge ? liveEdge.name : r.imported_text;
             // Phase 84a-3: an item that no longer exists in the community (e.g. a
@@ -1556,6 +1597,7 @@ const importController = {
           } else if (r.kind === 'answer') {
             if (data.aById.has(r.external_id)) continue;
             const live = r.link_id ? liveLinkById.get(r.link_id) : null;
+            if (live && (live.legal_hold || !hereIds.has(live.edge_id))) continue; // Phase 90b: gone here already
             const text = live ? live.title : r.imported_text;
             // Phase 84a-3: a deleted/copied-empty answer row has nothing to remove and
             // no name — leave it out of "No longer in the source" (answers never store

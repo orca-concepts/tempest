@@ -5,6 +5,7 @@ const changesController = require('../controllers/changesController');
 const importController = require('../controllers/importController');
 const choicesController = require('../controllers/choicesController');
 const threadsController = require('../controllers/threadsController');
+const editsController = require('../controllers/editsController');
 const authenticateToken = require('../middleware/auth');
 const { optionalAuth } = require('../middleware/auth');
 const { importLimiter, tagWriteLimiter } = require('../utils/userRateLimiter');
@@ -52,6 +53,9 @@ router.get('/:slug/how', optionalAuth, choicesLimiter, choicesController.getHow)
 // Phase 88: "Threads" — how questions travel through the graph (guest). Registered
 // before the `/:slug` catch-all so the two-segment path resolves here, not as a slug.
 router.get('/:slug/threads', optionalAuth, choicesLimiter, threadsController.getThreads);
+// Phase 90a: what people changed since the last import of one source, for the tool's next
+// run (guest). Registered before the `/:slug` catch-all, like the two above.
+router.get('/:slug/edits', optionalAuth, choicesLimiter, editsController.getEdits);
 // Phase 87b: an owner changes a changeable choice (it changes nothing in the graph).
 // Uses the same limiter as /:id/method.
 router.post('/:id/choices/change', authenticateToken, tagWriteLimiter, choicesController.changeChoice);
